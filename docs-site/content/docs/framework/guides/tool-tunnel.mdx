@@ -65,6 +65,20 @@ if __name__ == "__main__":
 
 将示例服务地址和操作替换为实际值。设置 `AGENT_URL` 为网关提供的 Agent HTTPS 访问前缀，设置 `GATEWAY_TOKEN` 为网关 Bearer 凭证，再执行 `python connector.py`。Connector 自动使用 WSS 并拼接隧道路由。内网服务如需鉴权，在对应的 `LocalMCPService` 或 `LocalAPIService` 的 `headers` 中提供凭证。
 
+## TLS 与可信证书
+
+HTTPS Agent 地址使用 WSS，Connector 默认校验证书链和主机名。企业 CA 可通过 Python 的 `SSL_CERT_FILE` 指向已信任的 CA 文件；服务端应提供完整证书链。
+
+macOS 或 Windows 应用也可使用系统信任库。安装 `truststore` 后，在 Connector 程序入口、导入 HTTP/WebSocket 库之前执行：
+
+```python
+import truststore
+
+truststore.inject_into_ssl()
+```
+
+这仍保留证书链与主机名校验。客户端报告 `unable to get local issuer certificate` 时，先检查 CA 配置和服务端中间证书链。
+
 ## 工具可见性与多 Pod
 
 - 企业 Connector 对每次 MCP 工具调用执行 `tool_filter` 检查。MCP 工具目录先到达云端，再由云端筛选模型可见的工具。若工具名称、描述或参数也需保密，应在企业 MCP 服务限制 `tools/list` 的返回内容。

@@ -699,12 +699,18 @@ def _normalize_canonical_event(
             part = parts[0] if isinstance(parts, list) and parts else {}
             call_id = part.get("call_id", "")
             result = part.get("result", "")
+            name = normalized_metadata.get("tool_name")
+            if not name and isinstance(source_metadata, Mapping):
+                name = source_metadata.get("tool_name")
+            name = name if isinstance(name, str) else ""
             normalized["EventType"] = "tool_result"
-            normalized["Content"] = {"call_id": call_id, "name": "", "result": result}
+            normalized["Content"] = {"call_id": call_id, "name": name, "result": result}
             normalized_metadata.update({
                 "call_id": call_id, "tool_output": result,
                 "tool_is_error": part.get("is_error") is True,
             })
+            if name:
+                normalized_metadata["tool_name"] = name
         elif item_kind == "data" and source.get("protocol") == "a2ui":
             source_metadata = source.get("metadata")
             if (

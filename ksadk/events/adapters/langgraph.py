@@ -460,6 +460,9 @@ class LangGraphEventAdapter:
                     f"LangGraph tool call {call_id!r} started twice",
                 )
             name = _required_string(payload.get("tool_name"), "tools tool_name")
+            source = source.model_copy(update={"metadata": {
+                **source.metadata, "tool_name": name,
+            }})
             occurrence = self._tool_occurrences.get(state_key, 0)
             self._tool_occurrences[state_key] = occurrence + 1
             item_id = (
@@ -504,6 +507,10 @@ class LangGraphEventAdapter:
                 "tools tool_call_id",
                 f"LangGraph tool call {call_id!r} mutated before tool-started",
             )
+        # Finish frames need not repeat the name; retain this execution's name.
+        source = source.model_copy(update={"metadata": {
+            **source.metadata, "tool_name": state.name,
+        }})
         envelope = lambda event_type, part_id: env(  # noqa: E731
             frame.scope_id, frame.parent_scope_id, state.item_id, event_type, part_id, source
         )

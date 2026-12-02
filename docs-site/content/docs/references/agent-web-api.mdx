@@ -254,6 +254,8 @@ items-v1 返回 Items、NextItemCursor、HasMore、LatestSeqId、HistoryEpoch �
 
 读取会话事件，用于恢复进度、工具结果和原始时间线。
 
+托管入口经过平台参数校验，`Limit` 默认 10、最大 1000；下表中的默认 200、最大 2000 适用于直接访问本地 Runtime。兼容两种入口的客户端可显式传入 1–1000。
+
 | 参数 | 位置 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
 | `AgentId` | body | `string / null` | 否 | `null` | 目标 Agent 标识。 |

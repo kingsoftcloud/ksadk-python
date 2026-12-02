@@ -65,6 +65,20 @@ if __name__ == "__main__":
 
 Replace the service addresses and operations with your own. Set `AGENT_URL` to the agent’s HTTPS gateway prefix and `GATEWAY_TOKEN` to its gateway bearer credential. Run `python connector.py`. The Connector selects WSS and appends the tunnel route. Supply any private service credentials in the corresponding `LocalMCPService` or `LocalAPIService` headers.
 
+## TLS and trusted certificates
+
+An HTTPS Agent URL uses WSS. The Connector verifies the certificate chain and hostname by default. For an enterprise CA, point Python's `SSL_CERT_FILE` to a trusted CA file. The server should provide its complete certificate chain.
+
+macOS and Windows applications can also use the system trust store. Install `truststore` and run this at the Connector application entry point, before importing HTTP/WebSocket libraries:
+
+```python
+import truststore
+
+truststore.inject_into_ssl()
+```
+
+Certificate-chain and hostname verification remain enabled. For `unable to get local issuer certificate`, check the CA configuration and the server's intermediate certificates.
+
 ## Tool visibility and multiple Pods
 
 - The enterprise Connector enforces `tool_filter` on each MCP tool call. The cloud runtime receives the MCP catalog and filters the tools presented to the model. To keep tool names, descriptions or parameter schemas private, restrict the enterprise MCP server’s `tools/list` response.

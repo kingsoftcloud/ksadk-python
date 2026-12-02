@@ -150,6 +150,24 @@ def _result_fact(seq=4, call_id="call-1", is_error=False):
     }])
 
 
+@pytest.mark.parametrize("is_error", [False, True])
+@pytest.mark.parametrize("existing_name", [None, "existing_name"])
+def test_standalone_native_tool_result_keeps_name_without_model_call(is_error, existing_name):
+    event = _result_fact(is_error=is_error)
+    event["Content"]["runtime_event"]["source"]["metadata"] = {
+        "tool_name": "native_lookup",
+    }
+    if existing_name is not None:
+        event["Metadata"]["tool_name"] = existing_name
+    messages = project_session_messages([event], include_tool_events=True)
+    tools = [entry for message in messages for entry in message.get("ToolEvents", [])]
+    assert len(tools) == 1
+    assert tools[0]["Name"] == (existing_name or "native_lookup")
+    assert tools[0]["ToolCallId"] == "call-1"
+    assert tools[0]["Result"] == "real result"
+    assert tools[0]["Status"] == ("failed" if is_error else "completed")
+
+
 def _message_fact(seq, item, text, op=None, *, kind="message"):
     part = {"content_type": "text", "part_id": f"{item}-part", "text": text}
     event = _canonical_tool_fact(seq, "item.updated" if op else "item.completed", kind, [part])

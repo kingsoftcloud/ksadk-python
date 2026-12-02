@@ -254,6 +254,8 @@ items-v1 returns Items, NextItemCursor, HasMore, LatestSeqId, HistoryEpoch and S
 
 Read events for progress recovery, tool results, and the event timeline.
 
+The hosted platform validates `Limit` with a default of 10 and a maximum of 1000. The default of 200 and maximum of 2000 in the table below apply to direct local Runtime requests. Clients supporting both entry points can explicitly request 1–1000 items.
+
 | Parameter | Location | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- | --- |
 | `AgentId` | body | `string / null` | No | `null` | Target Agent identifier. |

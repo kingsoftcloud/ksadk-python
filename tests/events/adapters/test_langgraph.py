@@ -939,6 +939,23 @@ async def test_real_tools_channel_maps_tool_result_with_native_call_id() -> None
     assert isinstance(result, ToolResultContent)
     assert result.call_id == "call-1"
     assert result.result == "result:x"
+    assert started[0].source.metadata["tool_name"] == "lookup"
+    assert completed[0].source.metadata["tool_name"] == "lookup"
+    # Programmatic tool calls have no model tool-call snapshot to supply a name.
+    from ksadk.conversations.message_projection import project_session_messages
+
+    history = [{
+        "EventId": f"tool-event-{index}", "SeqId": index,
+        "InvocationId": event.run_id, "EventType": event.event_type,
+        "Metadata": {"family": "runtime", "ksadk_session_event_envelope": True},
+        "Content": {"runtime_event": dump_runtime_event(event)},
+    } for index, event in enumerate(mapped, start=1)]
+    tools = [entry for message in project_session_messages(history, include_tool_events=True)
+             for entry in message.get("ToolEvents", [])]
+    assert len(tools) == 1
+    assert (tools[0]["Name"], tools[0]["ToolCallId"], tools[0]["Result"]) == (
+        "lookup", "call-1", "result:x",
+    )
     reducer = StreamReducer()
     for event in mapped:
         reducer.apply(event)
