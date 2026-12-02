@@ -23,7 +23,7 @@ Candidate only: source synchronization for 0.8.9; this does not authorize PyPI p
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: candidate runtime source `c33cd6886c8bfaead4ee291b793bf6c5ac41bd30`, version 0.8.9; verification is recorded below, and publication approval is determined by the sign-off table.
+- `ksadk-python`: candidate runtime source `c33cd6886c8bfaead4ee291b793bf6c5ac41bd30`, version 0.8.9; verification is recorded below, and publication approval is resolved from the real PR sign-offs under the policy below.
 - `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.21`, source `0ab3cb0af83e24fce5ebebc37a2a0e1a11dd543b`; consumed by ksadk-python runtime source `c33cd6886c8bfaead4ee291b793bf6c5ac41bd30` without a new npm publication.
 
 ## Verification and Review Scope
@@ -38,7 +38,7 @@ Review the final source snapshot, legacy history preservation, progress filterin
 
 复用三个预发 Agent，验证了聊天、真实 API key MCP、旧 session/checkpoint 保留、快照分页与会话隔离、AG-UI 流式/回放/去重/取消、模型生成 A2UI 表单及校验恢复、有审批的 A2A 委托、带 TLS/鉴权/断线重连的 Tunnel MCP/HTTP 工具、RunAgent 传输回退和无 Kernel 普通 Agent。OAuth MCP 与 A2A 分阶段验证；最终 wheel 实际执行授权复用及 SearchApis/GetApiDefinition，首次浏览器授权在同轮前一候选完成，两者的 24 个 OAuth runtime Python 文件逐字节一致。未操作生产资源。
 
-后续签核归档及发布文档变更只有在运行时、依赖、协议契约、构建/发布 workflow 均未改变时，才可沿用上述运行时代码的实测证据。任何此类代码变化都需要重新验证和真实审核；最终 PR 提交仍须独立 Approve。
+后续准备没有改变 SDK 运行时、依赖或协议契约；上述预发功能实测仍对应同一运行时代码。评论签核门禁属于发布路径改动，须单独通过门禁回归、真实 GitHub API 权限检查及最终 CI；不能把旧运行时实测当作新发布门禁的验证。最终 PR 提交仍须独立审核。
 
 ### 合并前必须明确的决定
 
@@ -46,10 +46,62 @@ Review the final source snapshot, legacy history preservation, progress filterin
 - Security reviewer 需对现有 Studio npm 告警给出处置结论：11 high、5 moderate、5 low。测试通过不代表接受安全风险。
 - Release owner 需确认 0.8.9、上述已验收运行时代码、两个 Python 发行名及复用 Web 0.3.21。正式 tag 必须指向已审核并合入 GitHub main 的提交。
 
-真实角色账号、决定、ISO 日期及确认链接必须在最终独立 Approve/合并之前归档到同一个 PR。GitHub Approve 不会自动填写此文件。同一获授权的人可以担任多个角色，但不能替代由非作者完成的独立 PR 审核。
+合并前，获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在本 PR 的 Conversation 按模板发布真实签核评论。可由同一人明确承担三个角色。评论绑定最终 PR head 的完整 SHA、版本、角色及下列两个已知限制的接受结论；不同意时不得照抄 Approved，应要求先修复。仍按现有分支保护完成独立审核和合并。
 
-收到真实签核后，更新仓库变量 `KSADK_APPROVED_SOURCE_COMMIT=c33cd6886c8bfaead4ee291b793bf6c5ac41bd30`，并在合并前通过 `make public-publish-gate`。当前仓库变量仍需更新；本候选记录没有把它代为批准。正式发布和既有 PyPI environment 审批另行执行。
+发布 workflow 会读取实际评论及权限，核对已合并 PR、main 归属、合并树与已签核 head 一致、全部要求的 CI 成功，再于首次上传前重新核验。它在 runner 临时目录生成已签核记录，通过原有 `check_approval_record.py` 门禁，并归档 GitHub 审批凭据；不把签核写回源码、不增加合并后收尾提交，也不需要手动更新旧 `KSADK_APPROVED_SOURCE_COMMIT` 仓库变量。源码中的 Pending 表示尚未把人工批准静态写入文件，不代表可绕过审批。没有真实签核、旧 head、权限不足、缺少告警处置、撤回或拒绝均阻止发布。
 
+正式发布仍须明确执行，保留既有 PyPI environment 审批。实际签核、main/tag、制品和工作流执行记录保存在 GitHub Release 及审批证据中，不为记录发布日期另开源码 PR。
+
+## GitHub Sign-Off Policy
+
+`hosted-ui-cancel-notice`：接受 Web 0.3.21 中本地取消流时通用 AG-UI 失败提示这一已知限制；SDK 后台取消、历史及后续聊天已实测正常。
+
+`studio-npm-audit-20261202`：接受本次审阅的 Studio 固定依赖锁告警处置（11 high、5 moderate、5 low，0 critical；具体 advisory 见 PR 审阅材料）。这是人工安全决定，不由测试结果自动推定。
+
+```json
+{
+  "schema_version": 1,
+  "repository": "kingsoftcloud/ksadk-python",
+  "version": "0.8.9",
+  "pull_request": 127,
+  "runtime_source": "c33cd6886c8bfaead4ee291b793bf6c5ac41bd30",
+  "required_limitations": [
+    "hosted-ui-cancel-notice",
+    "studio-npm-audit-20261202"
+  ],
+  "required_checks": [
+    "CodeQL",
+    "PostgreSQL 11 persistence gates",
+    "PostgreSQL 15 persistence gates",
+    "PostgreSQL 12 persistence gates",
+    "PostgreSQL 13 persistence gates",
+    "local-process heavy tests (google-adk 1.34.3)",
+    "PostgreSQL 10 persistence gates",
+    "full pytest (google-adk 2.5.0)",
+    "PostgreSQL persistence gates",
+    "Codex native ManagedRuntime (macos-latest)",
+    "full pytest (google-adk 1.34.3)",
+    "local-process heavy tests (google-adk 2.5.0)",
+    "CLI smoke (windows-latest, a2a -h 注册回归)",
+    "full pytest (google-adk 2.14.0)",
+    "Tunnel TLS on Python 3.14",
+    "PostgreSQL 14 persistence gates",
+    "Codex native ManagedRuntime (windows-latest)",
+    "React Studio responsive browser gate",
+    "test",
+    "scan",
+    "artifacts",
+    "PostgreSQL 9.6.21 persistence gates",
+    "Codex native ManagedRuntime (ubuntu-latest)",
+    "MCP compat (mcp 1.26.0)",
+    "local-process heavy tests (google-adk 2.14.0)",
+    "DSH/Codex plugin E2E (real toolchain + upstream plugin)",
+    "MCP compat (mcp 2.3.0)",
+    "Tunnel TLS on Python 3.13",
+    "analyze"
+  ]
+}
+```
 
 ## Approval Sign-Off
 

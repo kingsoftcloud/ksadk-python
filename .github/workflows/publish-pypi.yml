@@ -11,7 +11,7 @@ on:
         required: false
         default: "0.3.21"
       approved_source_commit:
-        description: Reviewed source commit SHA recorded in docs/maintainer-approval-record.md
+        description: Legacy file-based approval source (not used by PR comment sign-off policy)
         required: false
       publish_target:
         description: Publish target
@@ -24,6 +24,8 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
+  checks: read
   id-token: write
 
 concurrency:
@@ -41,6 +43,8 @@ jobs:
       PUBLISH_TARGET: ${{ github.event.inputs.publish_target || 'full' }}
     permissions:
       contents: read
+      pull-requests: read
+      checks: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
@@ -48,6 +52,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+
+      - name: Resolve real PR release sign-offs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/resolve_release_approval.py --output-dir "$RUNNER_TEMP/ksadk-release-approval"
 
       - uses: actions/setup-node@v7
         with:
@@ -79,12 +88,27 @@ jobs:
         if: env.PUBLISH_TARGET == 'alias-only'
         run: make public-audit public-test public-build-alias-check
 
-      - name: Verify release approval gate
-        run: make public-publish-gate
-
       - name: Build alias distribution
         if: env.PUBLISH_TARGET == 'full'
         run: make public-build-alias-check
+
+      # Re-read comments immediately before uploads, so a withdrawal during the
+      # build does not reuse the earlier approval snapshot.
+      - name: Revalidate real PR release sign-offs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/resolve_release_approval.py --output-dir "$RUNNER_TEMP/ksadk-release-approval"
+
+      - name: Verify release approval gate
+        run: make public-publish-gate
+
+      - name: Archive verified release approval evidence
+        if: env.KSADK_RELEASE_APPROVAL_RECORD != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-approval-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ksadk-release-approval/
+          if-no-files-found: error
 
       - name: Publish to PyPI
         if: env.PUBLISH_TARGET == 'full'

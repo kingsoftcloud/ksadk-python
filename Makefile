@@ -416,6 +416,7 @@ PUBLIC_TEST_TARGETS += tests/runners/test_adk_a2a_stream_review.py
 PUBLIC_TEST_TARGETS += tests/events/adapters/test_adk.py
 PUBLIC_TEST_TARGETS += tests/agui/test_foreground_local_interactions.py
 PUBLIC_TEST_TARGETS += tests/memory/test_agent_user_scope_id.py tests/memory/test_memory_namespace_compat.py
+PUBLIC_TEST_TARGETS += tests/test_check_approval_record.py tests/test_resolve_release_approval.py
 
 public-status:
 	@echo "==> internal worktree"
@@ -621,7 +622,9 @@ public-release-approval-check:
 		echo "   Set it to the reviewed source commit recorded in docs/maintainer-approval-record.md"; \
 		exit 1; \
 	fi
-	@uv run python scripts/check_approval_record.py --expected-current-commit "$$KSADK_APPROVED_SOURCE_COMMIT"
+	@uv run python scripts/check_approval_record.py \
+		--approval-record "$${KSADK_RELEASE_APPROVAL_RECORD:-docs/maintainer-approval-record.md}" \
+		--expected-current-commit "$$KSADK_APPROVED_SOURCE_COMMIT"
 
 public-publish-gate: public-release-approval-check
 	@echo "✅ public publish gate passed"

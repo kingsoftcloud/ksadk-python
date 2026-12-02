@@ -39,14 +39,29 @@
 
 已验证的运行时代码来源为 `c33cd6886c8bfaead4ee291b793bf6c5ac41bd30`。对应候选 wheel、完整公开预检、数据库/框架矩阵和三个预发 Agent 的验证范围见 `docs/maintainer-approval-record.md`。测试通过不等于正式发布批准；前端取消提示和既有依赖告警须有实际负责人的处置结论。
 
-为避免合并后再开收尾 PR，以下事项全部在同一个公开候选 PR 内、最终 Approve 之前完成：
+本候选采用真实 GitHub 评论签核；所有代码、文档、版本和发布门禁准备均在同一个 PR 完成。最后只需同事签核、按保护规则审核并合并，无需再回写审批文件：
 
-1. 源码、版本元数据、README、CHANGELOG、接入/API/环境变量文档、发布说明草稿及已知限制齐备；内部候选与公开导出的功能代码一致。
-2. 实际负责人明确记录 Maintainer、Security reviewer、Release owner 的账号、决定和日期，并确认已知限制/安全告警的处理结论。角色可以由同一获授权的人承担，但不能把历史版本的批准自动用于 0.8.9。
-3. 把真实确认链接和签核归档到 `docs/maintainer-approval-record.md`，仍在原 PR 更新。没有真实确认，不代填 Approved。
-4. 将仓库变量 `KSADK_APPROVED_SOURCE_COMMIT` 更新为上述已审核运行时来源，运行 `make public-publish-gate` 确认通过；若运行时代码后来改变，重新测试并确认来源。
-5. 对最终差异检查 CI 和工作区状态，然后转为 Ready for review。由有权限的非作者对最终提交点 Approve，解决讨论并合入 main；不能先合并 Pending 签核文件，再补一个收尾 PR。
+1. 源码、版本元数据、README、CHANGELOG、接入/API/环境变量文档、发布说明草稿及已知限制齐备；内部候选与公开导出的功能代码一致，最终 CI 全部成功。
+2. 获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在 PR Conversation 留一条完整签核评论。PR 描述给出已填入最终 head SHA 的模板；同一人可承担三个角色。必须真实确认前端取消提示与既有安全告警的处理结论，不能复制历史版本批准。
+3. 按现有保护完成独立 Approve、解决讨论并合入 main。签核后若有新提交，须更新签核到新 head 并重新审核；不能用旧 head 的评论放行。
+4. 可信发布 workflow 用只读 GitHub API 验证评论作者的实际权限、版本/角色/限制决定、精确 head、已合并 PR 的 main 归属及树内容、最终 PR CI；上传前重读评论，撤回或拒绝会阻止发布。有效审批记录在 runner 外置文件生成并通过原有门禁，证据作为工作流 artifact 保存，在正式 Release 归档。不提交 Approved 行，不需要更新旧来源仓库变量，不增加收尾 PR。
 
+评论必须以 `<!-- ksadk-release-signoff:v1 -->` 开始，包含一个 JSON 代码块。以下为格式说明；实际操作直接使用 PR 描述中已填最终 SHA 的模板。评论账号就是实际签核人，日期取 GitHub 记录，不代填其他人的账号：
+
+````text
+<!-- ksadk-release-signoff:v1 -->
+```json
+{
+  "version": "0.8.9",
+  "head_sha": "<最终 PR head 的完整 40 位 SHA>",
+  "roles": ["Maintainer", "Security reviewer", "Release owner"],
+  "decision": "Approved",
+  "accepted_limitations": ["hosted-ui-cancel-notice", "studio-npm-audit-20261202"]
+}
+```
+````
+
+上述两项限制的含义在 `docs/maintainer-approval-record.md`，具体依赖告警附在 PR。不同意时改为 `Rejected` 或要求先修复；撤回用同一格式的 `Withdrawn` 新评论或编辑原评论。门禁不会把测试通过视为风险接受，也不会把 PR 作者或只读账号的评论作为独立签核。
 合并后只执行既有发布动作：确认 main/合并提交的 CI 与 Pages，基于该 main 提交创建 `v0.8.9` tag 和 GitHub Release，使用 Trusted Publishing 发布两个 Python 发行包，并完成环境审批与发布后制品核验。发布负责人在 GitHub Release 记录 main SHA、tag、Web 版本、两份 Python 制品、测试结论和工作流链接；实际发布日期以 GitHub/PyPI 为准，不为补日期而另提源码 PR。发布流程不得跳过门禁。
 
 当前 `pypi` environment 的实际审批人应在发版前读取确认。2026-12-02 核对到的审批人为 `@AgentArcLab`；PR Approve 不代替 environment 的 Approve and deploy。受保护规则如果变化，按最新规则执行，不自行修改保护。
@@ -74,8 +89,7 @@ SDK 发布证据 schema v3 仅包含实际执行的 SDK 门禁；已移出的 St
 覆盖都阻止候选交付。分支、现有工作目录和原工作区的未提交内容不在清理范围内。
 
 `docs/maintainer-approval-record.md` 必须记录当前版本；候选初始化时各正式 sign-off 保持
-Pending，不能复制上一版本的 Approved 行。真实负责人明确签核后，才可记录其账号、
-Approved、日期和审核依据。存在 Pending 时 `make public-publish-gate` 必须拒绝发布；
+Pending，不能复制上一版本的 Approved 行。使用 GitHub Sign-Off Policy 时，可信 workflow 从真实评论生成外置审批记录，经原门禁校验并归档；静态 Pending 文件或旧来源变量本身仍不能放行。未采用此策略的历史版本继续使用原来的文件签核门禁。
 签核不代替或跳过源码、构建、安装、完整预检及最终 PR 审核，也不授权自动发布。
 
 ## PostgreSQL 兼容检查
@@ -283,12 +297,12 @@ git push github v<version>
 正式发布只走 `.github/workflows/publish-pypi.yml`：
 
 - 触发条件：GitHub Release `published` 或手动 `workflow_dispatch`。
-- 输入：`ksadk_web_version`、`approved_source_commit` 和 `publish_target`。
+- 输入：`ksadk_web_version`、`approved_source_commit` 和 `publish_target`。0.8.9 的评论签核策略自动从已签核合并 PR 解析实际发布来源，`approved_source_commit` 和旧仓库来源变量不作为该策略的放行依据；该输入仅保留给历史文件签核策略。
 - 正常发版使用 `publish_target=full`：公开候选须先通过完整本地 `make public-preflight`；workflow 再运行 `make public-preflight-publish` 和审批门禁，在首次上传前完成主包、`agentengine-sdk-python` 别名包的构建审计，然后发布两个发行包；文档独立部署。
 - 补发别名包使用 `publish_target=alias-only`：workflow 只跑公开审计、公开测试、别名包构建审计和 approval gate，只发布 `agentengine-sdk-python`，不重发 `ksadk`，也不部署 GitHub Pages。
 - workflow 先同步 npm registry 中的 UI 静态资源。
 - workflow 再按 `publish_target` 运行对应发布前检查。
-- workflow 再运行 `make public-publish-gate`，校验 approval record。
+- workflow 先解析真实 PR 签核，首次上传前再次解析并运行 `make public-publish-gate`，校验生成的审批记录；归档实际作者、权限、评论链接/摘要、源码与 CI 证据。发布执行时把审批证据保存在正式 Release Assets，避免只依赖有保留期限的 workflow artifact。
 - PyPI 上传使用 OIDC Trusted Publishing。
 - GitHub Pages 独立使用 `.github/workflows/pages.yml`，保留原来的 `docs-site` 构建步骤、目录和线上地址，不调用包发布任务。
 - 文档变更推送到 `main` 或已有部署权限的 `gh-pages` 分支时部署；候选文档通过专用 `gh-pages` 文档源分支更新，不修改 `main`，不改变现有 environment 规则。

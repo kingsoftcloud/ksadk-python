@@ -547,7 +547,10 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
     web_version = reviewed_web["package_version"]
     assert f'default: "{web_version}"' in workflow
     assert "approved_source_commit:" in workflow
-    assert "Reviewed source commit SHA recorded in docs/maintainer-approval-record.md" in workflow
+    assert "Legacy file-based approval source" in workflow
+    assert "Resolve real PR release sign-offs" in workflow
+    assert "Revalidate real PR release sign-offs" in workflow
+    assert "KSADK_RELEASE_APPROVAL_RECORD" in makefile
     assert ("KSADK_WEB_VERSION: ${{ github.event.inputs.ksadk_web_version || '" + web_version + "' }}") in workflow
     assert (
         "KSADK_APPROVED_SOURCE_COMMIT: "
