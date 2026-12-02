@@ -370,7 +370,7 @@ def test_pyproject_declares_validated_framework_dependency_windows():
     for extra in ("langgraph", "deepagents"):
         assert "langgraph==1.2.15" in optional_dependencies[extra]
     assert (
-        "deepagents>=0.6.2,<1.0.0; python_version >= '3.11'" in optional_dependencies["deepagents"]
+        "deepagents>=0.6.8,<1.0.0; python_version >= '3.11'" in optional_dependencies["deepagents"]
     )
     assert "fastapi>=0.100.0,<0.124.0" not in dependencies
 

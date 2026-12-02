@@ -838,6 +838,30 @@ class ResilientSessionService(BaseSessionService):
             return value
         return await self.get_session_header(session_id), await self.get_max_seq_id(session_id)
 
+    async def get_history_item_manifest_window(self, query: SessionEventQuery, *, byte_limit: int):
+        session_id, = query.session_ids
+        if session_id in self._deleted_session_ids:
+            return []
+        if session_id in self._dirty_session_ids:
+            return await self.fallback.get_history_item_manifest_window(query, byte_limit=byte_limit)
+        ok, result = await self._call_primary(
+            "get_history_item_manifest_window", query, byte_limit=byte_limit,
+        )
+        if not ok:
+            self._clean_read_unavailable()
+        return result
+
+    async def get_history_item_content(self, session_id: str, seq_id: int, offset: int, limit: int):
+        if session_id in self._deleted_session_ids:
+            return None
+        args = (session_id, seq_id, offset, limit)
+        if session_id in self._dirty_session_ids:
+            return await self.fallback.get_history_item_content(*args)
+        ok, result = await self._call_primary("get_history_item_content", *args)
+        if not ok:
+            self._clean_read_unavailable()
+        return result
+
     async def get_message_event_window(
         self, session_id: str, *, limit: int, from_start: bool = False,
         after_seq_id: int | None = None, before_seq_id: int | None = None,

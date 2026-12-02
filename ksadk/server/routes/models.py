@@ -72,6 +72,7 @@ class ListSessionEventsActionRequest(BaseModel):
     AgentId: Optional[str] = None
     SessionId: Optional[str] = None
     UserId: Optional[str] = None
+    InvocationId: Optional[str] = None
     CheckpointIds: list[str] = Field(default_factory=list)
     EventTypes: list[str] = Field(default_factory=list)
     Offset: Optional[int] = Field(None, ge=0)
@@ -94,6 +95,8 @@ class ListSessionEventsActionRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_cursor_scope(self):
+        if self.InvocationId and not self.SessionId:
+            raise ValueError("InvocationId requires SessionId")
         if self.SessionId is None and (self.AfterSeqId is not None or self.BeforeSeqId is not None):
             raise ValueError("Seq cursors require SessionId")
         if self.EventOrder == "session_seq":
@@ -105,6 +108,11 @@ class ListSessionEventsActionRequest(BaseModel):
 
 
 class ListSessionMessagesActionRequest(BaseModel):
+    HistoryView: Optional[Literal["items-v1"]] = None
+    ItemCursor: Optional[str] = Field(None, min_length=1, max_length=768)
+    ContentPart: Optional[Literal["inbox"]] = None
+    ContentSeqId: Optional[int] = Field(None, ge=1)
+    ContentOffset: Optional[int] = Field(None, ge=0, lt=2**31 - 1)
     AgentId: Optional[str] = None
     UserId: Optional[str] = None
     SessionId: str
@@ -117,6 +125,24 @@ class ListSessionMessagesActionRequest(BaseModel):
     HistoryEpoch: Optional[str] = None
     CursorSource: Optional[Literal["runtime", "control"]] = None
     SnapshotSeqId: Optional[int] = Field(None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_item_cursor(self):
+        has_content_parameters = self.ContentOffset is not None or self.ContentPart is not None
+        if has_content_parameters and self.ContentSeqId is None:
+            raise ValueError("ContentOffset or ContentPart requires ContentSeqId")
+        if self.ContentSeqId is not None and (
+            self.HistoryView != "items-v1" or not self.HistoryEpoch or self.SnapshotSeqId is None
+            or self.ContentSeqId > self.SnapshotSeqId or self.ItemCursor is not None
+            or self.AfterSeqId is not None or self.BeforeSeqId is not None
+        ):
+            raise ValueError("Item content requires its source epoch, snapshot and sequence")
+        if self.ItemCursor is not None and (
+            self.HistoryView != "items-v1" or self.AfterSeqId is not None
+            or self.BeforeSeqId is not None
+        ):
+            raise ValueError("ItemCursor requires items-v1 and is exclusive with sequence bounds")
+        return self
 
 
 class ListSessionCheckpointsActionRequest(BaseModel):

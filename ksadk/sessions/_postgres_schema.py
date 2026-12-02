@@ -11,14 +11,30 @@ from typing import Any
 
 from ksadk.sessions._postgres_tables import (
     _PG_SCHEMA_ADVISORY_LOCK_KEY,
+    ITEM_CHUNK_BYTES,
+    ITEM_CHUNK_THRESHOLD,
     KSADK_PG_EVENTS_TABLE,
+    KSADK_PG_ITEM_CHUNKS,
     KSADK_PG_SESSIONS_TABLE,
     KSADK_PG_STATES_TABLE,
     PG_READABLE_EVENTS_VIEW,
     pg_tool_receipts_table,
 )
+from ksadk.sessions.history_tool_refs import postgres_tool_facts_body
 
 logger = logging.getLogger(__name__)
+
+
+async def history_item_insert_fields(connection) -> tuple[str, str]:
+    available = await connection.fetchval(f"""
+        SELECT EXISTS (
+            SELECT FROM pg_attribute
+            WHERE attrelid=to_regclass('{KSADK_PG_EVENTS_TABLE}')
+              AND attname='history_body_bytes' AND NOT attisdropped
+              AND has_column_privilege(current_user, attrelid, attnum, 'INSERT')
+        )
+    """)
+    return (", history_body_bytes", ", -1") if available else ("", "")
 
 
 async def install_kernel_session_delete_trigger(connection) -> None:
@@ -135,6 +151,11 @@ class _PostgresSchemaMixin:
                     SELECT
                         to_regclass('{KSADK_PG_SESSIONS_TABLE}') IS NOT NULL
                         AND to_regclass('{KSADK_PG_EVENTS_TABLE}') IS NOT NULL
+                        AND to_regclass('{KSADK_PG_ITEM_CHUNKS}') IS NOT NULL
+                        AND (SELECT count(*)=2 FROM pg_trigger
+                             WHERE tgrelid=to_regclass('{KSADK_PG_EVENTS_TABLE}')
+                               AND tgname IN ('ksadk_measure_item', 'ksadk_chunk_item')
+                               AND tgqual IS NOT NULL AND tgenabled IN ('O','A'))
                         AND to_regclass('{KSADK_PG_STATES_TABLE}') IS NOT NULL
                         AND to_regclass('idx_ksadk_pg_events_session_seq') IS NOT NULL
                         AND to_regclass('idx_ksadk_pg_events_session_invocation_seq') IS NOT NULL
@@ -173,6 +194,8 @@ class _PostgresSchemaMixin:
                                     ('{KSADK_PG_EVENTS_TABLE}', 'seq_id'),
                                     ('{KSADK_PG_EVENTS_TABLE}', 'invocation_id'),
                                     ('{KSADK_PG_EVENTS_TABLE}', 'metadata_json'),
+                                    ('{KSADK_PG_EVENTS_TABLE}', 'history_body_bytes'),
+                                    ('{KSADK_PG_EVENTS_TABLE}', 'history_tool_facts'),
                                     ('{KSADK_PG_STATES_TABLE}', 'namespace'),
                                     ('{KSADK_PG_STATES_TABLE}', 'tenant_id'),
                                     ('{KSADK_PG_STATES_TABLE}', 'workspace_id'),
@@ -354,6 +377,100 @@ class _PostgresSchemaMixin:
                 ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'default';
                 ALTER TABLE {KSADK_PG_EVENTS_TABLE}
                 ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default';
+                -- Nullable and without a default: PG 9.6 adds this column without a table rewrite.
+                ALTER TABLE {KSADK_PG_EVENTS_TABLE}
+                ADD COLUMN IF NOT EXISTS history_body_bytes BIGINT,
+                ADD COLUMN IF NOT EXISTS history_tool_facts JSONB;
+                CREATE OR REPLACE FUNCTION ksadk_history_tool_facts(
+                    event_type text, content_json jsonb, metadata_json jsonb
+                ) RETURNS jsonb LANGUAGE plpgsql IMMUTABLE AS $facts$
+                    {postgres_tool_facts_body()}
+                $facts$;
+                CREATE TABLE IF NOT EXISTS {KSADK_PG_ITEM_CHUNKS} (
+                    namespace TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    seq_id INTEGER NOT NULL,
+                    char_start INTEGER NOT NULL,
+                    part TEXT NOT NULL,
+                    PRIMARY KEY (namespace, session_id, seq_id, char_start),
+                    FOREIGN KEY (namespace, session_id, seq_id)
+                        REFERENCES {KSADK_PG_EVENTS_TABLE} (namespace, session_id, seq_id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE OR REPLACE FUNCTION ksadk_measure_history_item() RETURNS trigger
+                LANGUAGE plpgsql SET search_path FROM CURRENT AS $measure$
+                BEGIN
+                    NEW.history_body_bytes := octet_length(NEW.content_json::text)::bigint
+                                              + octet_length(NEW.metadata_json::text);
+                    IF NEW.history_body_bytes > {ITEM_CHUNK_THRESHOLD}
+                       AND NOT has_table_privilege(
+                           format('%I.%I', TG_TABLE_SCHEMA, '{KSADK_PG_ITEM_CHUNKS}'),
+                           'INSERT'
+                       ) THEN
+                        NEW.history_body_bytes := NULL;
+                    END IF;
+                    IF NEW.history_body_bytes > {ITEM_CHUNK_THRESHOLD} THEN
+                        NEW.history_tool_facts := ksadk_history_tool_facts(
+                            NEW.event_type, NEW.content_json, NEW.metadata_json
+                        );
+                    ELSE
+                        NEW.history_tool_facts := NULL;
+                    END IF;
+                    RETURN NEW;
+                END
+                $measure$;
+
+                CREATE OR REPLACE FUNCTION ksadk_chunk_history_item() RETURNS trigger
+                LANGUAGE plpgsql SET search_path FROM CURRENT AS $chunk$
+                DECLARE
+                    body bytea;
+                    piece text;
+                    byte_start integer := 0;
+                    byte_end integer;
+                    char_start integer := 0;
+                    total integer;
+                BEGIN
+                    IF TG_OP = 'UPDATE' AND OLD.history_body_bytes > {ITEM_CHUNK_THRESHOLD} THEN
+                        DELETE FROM {KSADK_PG_ITEM_CHUNKS} AS c WHERE c.namespace=OLD.namespace
+                            AND c.session_id=OLD.session_id AND c.seq_id=OLD.seq_id;
+                    END IF;
+                    IF NEW.history_body_bytes > {ITEM_CHUNK_THRESHOLD} THEN
+                        -- Preserve the normalized jsonb spelling and all existing offsets.
+                        -- Slice a detoasted UTF-8 buffer by byte offset. Repeated substring(text)
+                        -- would walk every previous codepoint again for each multilingual chunk.
+                        body := convert_to('[' || NEW.content_json::text || ','
+                                           || NEW.metadata_json::text || ']', 'UTF8');
+                        total := octet_length(body);
+                        WHILE byte_start < total LOOP
+                            byte_end := byte_start + least({ITEM_CHUNK_BYTES}, total - byte_start);
+                            WHILE byte_end < total
+                                AND get_byte(body, byte_end) BETWEEN 128 AND 191 LOOP
+                                byte_end := byte_end - 1;
+                            END LOOP;
+                            piece := convert_from(substring(body FROM byte_start + 1
+                                                   FOR byte_end - byte_start), 'UTF8');
+                            INSERT INTO {KSADK_PG_ITEM_CHUNKS} VALUES
+                                (NEW.namespace, NEW.session_id, NEW.seq_id, char_start, piece);
+                            char_start := char_start + char_length(piece);
+                            byte_start := byte_end;
+                        END LOOP;
+                    END IF;
+                    RETURN NULL;
+                END
+                $chunk$;
+                DROP TRIGGER IF EXISTS ksadk_measure_item ON {KSADK_PG_EVENTS_TABLE};
+                CREATE TRIGGER ksadk_measure_item BEFORE INSERT
+                    OR UPDATE OF content_json, metadata_json, history_body_bytes
+                    ON {KSADK_PG_EVENTS_TABLE} FOR EACH ROW
+                    WHEN (NEW.history_body_bytes IS NOT NULL)
+                    EXECUTE PROCEDURE ksadk_measure_history_item();
+                DROP TRIGGER IF EXISTS ksadk_chunk_item ON {KSADK_PG_EVENTS_TABLE};
+                CREATE TRIGGER ksadk_chunk_item AFTER INSERT
+                    OR UPDATE OF content_json, metadata_json, history_body_bytes
+                    ON {KSADK_PG_EVENTS_TABLE} FOR EACH ROW
+                    WHEN (NEW.history_body_bytes IS NOT NULL)
+                    EXECUTE PROCEDURE ksadk_chunk_history_item();
                 ALTER TABLE {KSADK_PG_STATES_TABLE}
                 ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'default';
                 ALTER TABLE {KSADK_PG_STATES_TABLE}

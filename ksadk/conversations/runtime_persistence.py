@@ -22,6 +22,7 @@ from ksadk.conversations.runtime_constants import (
 from ksadk.conversations.runtime_observability import _extract_deferred_tool_names
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, PlatformIdentityContext
 from ksadk.sessions import Session, SessionEvent, resolve_session_service
+from ksadk.sessions.base import SessionEventQuery
 from ksadk.sessions.agent_identity import session_agent_ids
 from ksadk.sessions.invocation_identity import (
     bind_or_validate_session_identity,
@@ -185,7 +186,27 @@ async def _find_latest_session_event(
     service: Any,
     session_id: str,
     predicate: Callable[[SessionEvent], bool],
+    *,
+    invocation_id: str | None = None,
+    event_type: str | None = None,
 ) -> SessionEvent | None:
+    if invocation_id and event_type and callable(getattr(service, "query_events", None)):
+        before = None
+        try:
+            while True:
+                page = await service.query_events(SessionEventQuery(
+                    session_ids=[session_id], invocation_id=invocation_id,
+                    event_types=[event_type], before_seq_id=before,
+                    order_by_seq=True, limit=EVENT_SCAN_PAGE_SIZE,
+                ))
+                for event in reversed(page):
+                    if predicate(event):
+                        return event
+                if len(page) < EVENT_SCAN_PAGE_SIZE:
+                    return None
+                before = min(event.seq_id for event in page)
+        except NotImplementedError:
+            pass
     total = await service.count_events(session_id)
     offset = 0
     while offset < total:
@@ -238,6 +259,8 @@ async def append_run_status_event(
                     )
                     == status
                 ),
+                invocation_id=invocation_id,
+                event_type="run_status",
             )
             if existing is not None:
                 return existing

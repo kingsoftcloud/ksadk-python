@@ -100,6 +100,14 @@ async def iter_runtime_conversation_events(
 
     turn_started_monotonic = time.monotonic()
     provider = session_service_provider or resolve_session_service
+    context_runner = None
+    if launch_context.runtime_type == "langgraph" and resume_input is None:
+        if runtime_preparation is None:
+            runtime_preparation = await executor.prepare_start(launch_context)
+        candidate = getattr(getattr(runtime_preparation.adapter, "runtime", None), "runner", None)
+        uses_model_context = getattr(candidate, "uses_ksadk_model_context", None)
+        if callable(uses_model_context) and uses_model_context():
+            context_runner = candidate
     compaction_preview = await preview_auto_compaction(
         agent_id=agent_id,
         user_id=user_id,
@@ -108,6 +116,7 @@ async def iter_runtime_conversation_events(
         model=model,
         model_metadata=model_metadata,
         session_service_provider=provider,
+        compaction_owner="ksadk" if context_runner is not None else "",
     )
     prepared = await build_run_input(
         agent_id=agent_id,
@@ -126,6 +135,7 @@ async def iter_runtime_conversation_events(
         session_service_provider=provider,
         run_mode=run_mode,
         runtime_type=launch_context.runtime_type,
+        runner=context_runner,
     )
     if _execution_context is not None:
         _execution_context["session_id"] = prepared.session_id
@@ -206,6 +216,7 @@ async def iter_runtime_conversation_events(
                 ),
             )
             for persisted in await pipeline.ingest(event):
+                terminal = persisted.event_type in _TERMINAL_EVENTS
                 await _project_runtime_run_status(
                     persisted,
                     session_id=prepared.session_id,
@@ -216,8 +227,12 @@ async def iter_runtime_conversation_events(
                     run_mode=prepared.run_mode,
                     run_trigger=prepared.run_trigger,
                     session_service_provider=provider,
+                    terminal_usage=(
+                        snapshot.model_dump()
+                        if terminal and (snapshot := pipeline.reducer.usage_snapshot()) is not None
+                        else None
+                    ),
                 )
-                terminal = persisted.event_type in _TERMINAL_EVENTS
                 interrupted = persisted.event_type == "run.interrupted"
                 if terminal and _execution_context is not None:
                     # HTTP may attach mid-run. Its live reducer only saw this
@@ -250,6 +265,7 @@ async def iter_runtime_conversation_events(
             reason=cancel_result.value,
         )
         persisted_cancelled = (await pipeline.ingest(cancelled_event))[-1]
+        snapshot = pipeline.reducer.usage_snapshot()
         await _project_runtime_run_status(
             persisted_cancelled,
             session_id=prepared.session_id,
@@ -260,6 +276,7 @@ async def iter_runtime_conversation_events(
             run_mode=prepared.run_mode,
             run_trigger=prepared.run_trigger,
             session_service_provider=provider,
+            terminal_usage=snapshot.model_dump() if snapshot is not None else None,
         )
         await executor.close(handle)
         raise
@@ -396,6 +413,7 @@ async def _project_runtime_run_status(
     run_mode: str,
     run_trigger: str,
     session_service_provider: Callable[[], Any],
+    terminal_usage: dict[str, Any] | None = None,
 ) -> None:
     """Project canonical lifecycle events into the session's active-run state."""
 
@@ -412,6 +430,7 @@ async def _project_runtime_run_status(
         metadata={
             "runtime_event_id": event.event_id,
             "runtime_event_type": event.event_type,
+            **({"token_usage": terminal_usage} if event.event_type in _TERMINAL_EVENTS else {}),
         },
         session_service_provider=session_service_provider,
         run_mode=run_mode,
@@ -679,27 +698,30 @@ async def iter_runtime_conversation_semantic_events(
                 "session_id": execution_context.get("session_id", ""),
             }
         elif isinstance(event, RunFailed):
+            usage = execution_context.get("terminal_usage") or reducer.usage_snapshot()
             metrics = event.source.metadata.get("metrics")
             timing = normalize_timing(metrics.get("timing")) if isinstance(metrics, Mapping) else {}
             yield {
                 "type": "error",
                 "message": event.error.message or "Agent 运行失败",
                 "session_id": execution_context.get("session_id", ""),
-                "usage": execution_context.get("terminal_usage", projection.usage).model_dump(),
+                "usage": usage.model_dump() if usage is not None else None,
                 **({"timing": timing} if timing else {}),
                 **skill_eval_response_fields(metrics),
             }
         elif isinstance(event, RunCanceled):
+            usage = execution_context.get("terminal_usage") or reducer.usage_snapshot()
             metrics = event.source.metadata.get("metrics")
             timing = normalize_timing(metrics.get("timing")) if isinstance(metrics, Mapping) else {}
             yield {
                 "type": "cancelled",
                 "session_id": execution_context.get("session_id", ""),
-                "usage": execution_context.get("terminal_usage", projection.usage).model_dump(),
+                "usage": usage.model_dump() if usage is not None else None,
                 **({"timing": timing} if timing else {}),
                 **skill_eval_response_fields(metrics),
             }
         elif isinstance(event, RunCompleted):
+            usage = execution_context.get("terminal_usage") or reducer.usage_snapshot()
             completion_metadata = dict(event.source.metadata)
             metrics = completion_metadata.get("metrics")
             metrics = metrics if isinstance(metrics, Mapping) else {}
@@ -727,7 +749,7 @@ async def iter_runtime_conversation_semantic_events(
                 "type": "completed",
                 "output_text": _selected_output_text(projection, event),
                 "session_id": execution_context.get("session_id", ""),
-                "usage": execution_context.get("terminal_usage", projection.usage).model_dump(),
+                "usage": usage.model_dump() if usage is not None else None,
                 "metadata": completion_metadata,
                 **({"timing": timing} if timing else {}),
                 **skill_eval_response_fields(metrics),

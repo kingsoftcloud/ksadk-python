@@ -46,6 +46,22 @@ async def require_idle_local_session(launch, session_id):
         )
 
 
+async def resolve_local_responses_run_id(session_id: str, request_id: str) -> str | None:
+    """Find the Run behind an admitted Responses request after session authorization."""
+    if not ingress.kernel_route_active():
+        return None
+    # Use the same tenant and instance scope as Responses self-admission.
+    trusted = ingress.trusted_context(
+        source_kind="responses",
+        source_ref=request_id,
+        session_id=session_id,
+        operations=("get_status",),
+    )
+    return await ingress.get_agent_kernel().public_run_id(
+        _query(trusted, session_id), request_id, permit=trusted.permit,
+    )
+
+
 async def cancel_local_kernel_run(launch, session_id, public_ref):
     if not ingress.interaction_route_active(launch_context=launch):
         return None

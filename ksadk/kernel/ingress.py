@@ -964,7 +964,14 @@ def _build_kernel_router() -> Any:
                 "Code": "session_not_found", "Message": "session not found",
             }})
         epoch, _ = history_identity(session_service, metadata)
-        response_headers = {"X-AgentEngine-History-Epoch": epoch}
+        response_headers = {
+            "X-AgentEngine-History-Epoch": epoch,
+            "X-Ksadk-Run-Causation": "1",
+        }
+
+        chained_cursor = bool(getattr(getattr(kernel, "_events", None), "subscription_cursor_chain", False))
+        if chained_cursor:
+            response_headers["X-Ksadk-Session-Cursor-Chain"] = "1"
 
         async def _client_disconnected() -> bool:
             # 客户端断开后及时收口 SSE，而不是轮询到订阅 timeout。
@@ -979,6 +986,7 @@ def _build_kernel_router() -> Any:
         response_headers.update({"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
         async def generator():
+            previous_seq = after_seq
             source = subscribe_projected(
                 session_id, trusted=trusted, after_seq=after_seq,
                 should_stop=_client_disconnected, timeout=subscribe_timeout,
@@ -1016,7 +1024,13 @@ def _build_kernel_router() -> Any:
                         frame.setdefault("event_type", getattr(envelope, "event_type", None))
                         if getattr(envelope, "run_id", None):
                             frame.setdefault("run_id", envelope.run_id)
-                    yield f"id: {seq}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
+                        if frame.get("event_type") == "control.run_transition":
+                            causation_id = getattr(envelope, "causation_id", None)
+                            if causation_id:
+                                frame["causation_id"] = causation_id
+                    link = f": ksadk-previous-seq={previous_seq}\n" if chained_cursor else ""
+                    previous_seq = seq
+                    yield f"{link}id: {seq}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
             finally:
                 await frames.aclose()
 

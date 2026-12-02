@@ -9,6 +9,7 @@ cache_creation),逐键求和作诊断明细。
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 _SCALAR_FIELDS = (
@@ -45,3 +46,42 @@ def accumulate_usage(acc: dict[str, Any], delta: dict[str, Any]) -> dict[str, An
         if merged:
             result[detail_key] = merged
     return result
+
+
+@dataclass(frozen=True)
+class ADKUsageSnapshot:
+    invocation_id: str
+    response_id: str
+    timestamp: float | None
+    partial: bool
+    usage: dict[str, Any]
+
+
+class ADKUsageAccumulator:
+    """Fold ADK partial and final observations of the same native response."""
+
+    def __init__(self) -> None:
+        self.snapshots: dict[tuple[str, str], ADKUsageSnapshot] = {}
+        self.last_usage: dict[str, Any] = {}
+
+    def observe(self, event: Any, usage: dict[str, Any]) -> None:
+        if not usage:
+            return
+        invocation_id = str(getattr(event, "invocation_id", None) or "")
+        response_id = str(getattr(event, "id", None) or f"unidentified:{len(self.snapshots)}")
+        key = invocation_id, response_id
+        partial = bool(getattr(event, "partial", False))
+        previous = self.snapshots.get(key)
+        if previous is not None and not previous.partial and partial:
+            return
+        timestamp = getattr(event, "timestamp", None)
+        self.snapshots[key] = ADKUsageSnapshot(
+            invocation_id, response_id, timestamp, partial, usage,
+        )
+        self.last_usage = usage
+
+    def total(self) -> dict[str, Any]:
+        total: dict[str, Any] = {}
+        for snapshot in self.snapshots.values():
+            total = accumulate_usage(total, snapshot.usage)
+        return total

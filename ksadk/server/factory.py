@@ -964,7 +964,9 @@ def _wire_agui_if_enabled(app: FastAPI, state: RuntimeAppState, config: RuntimeA
                 if config.kernel_adapter_provider is not None or config.a2a_runtime_adapter is not None
                 else lambda: state.executor.capability_adapter(state.launch_context)
             ), launch_context=state.launch_context,
-            session_service=route_dependencies.resolve_session_service,
+            # Startup/recovery may run outside an HTTP request, or while a
+            # different app is bound. This runtime owns this app's storage.
+            session_service=state.resolve_session_service,
             agent_name=agui_cfg.agent_name,
             on_ready=state.persistence_capability.invalidate,
             adapter_owned=(config.kernel_adapter_provider is not None

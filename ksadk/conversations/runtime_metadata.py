@@ -93,16 +93,15 @@ async def _update_session_metadata_after_assistant_turn(
     model: str | None,
 ) -> None:
     summary = _truncate_text(strip_reasoning_markup(assistant_text), SESSION_SUMMARY_MAX_CHARS)
-    if summary:
-        await service.update_session_metadata(session_id, summary=summary)
-
-    session = await service.get_session(session_id)
-    if not session:
+    if not summary:
         return
+    # The update returns the session metadata. Reloading a full session here
+    # would replay its transcript before the caller can close the stream.
+    session = await service.update_session_metadata(session_id, summary=summary)
     if (session.title_source or "").strip() != "fallback_first_prompt":
         return
     first_prompt = str(session.first_prompt or "").strip()
-    if not first_prompt or not summary:
+    if not first_prompt:
         return
 
     next_title = build_heuristic_title(first_prompt=first_prompt, assistant_text=summary)
@@ -156,7 +155,7 @@ async def _refine_session_title_in_background(
 
     if not title or is_low_quality_title(title, first_prompt=first_prompt):
         return
-    session = await service.get_session(session_id)
+    session = await service.get_session_metadata(session_id)
     if not session:
         return
     if title == (session.title or "").strip():

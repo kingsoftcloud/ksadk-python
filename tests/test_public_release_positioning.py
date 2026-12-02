@@ -350,8 +350,8 @@ def test_docs_versioned_facts_match_084_source():
             _read("docs-site/app/[lang]/(home)/page.tsx"),
         )
     )
+    assert re.search(r"KSADK_WEB_VERSION=0\.3\.2(?![0-9.])", public_surfaces) is None
     for stale in (
-        "KSADK_WEB_VERSION=0.3.2",
         "`KSADK_WEB_VERSION` | `0.3.2`",
         "0.8.2 default is `0.3.2`",
         "0.8.2 默认 `0.3.2`",
@@ -543,10 +543,12 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
     assert "workflow_dispatch:" in workflow
     assert "publish_target:" in workflow
     assert "alias-only" in workflow
-    assert 'default: "0.3.18"' in workflow
+    reviewed_web = json.loads(_read("ksadk/studio/react-ui/vendor/ksadk-web-source.json"))
+    web_version = reviewed_web["package_version"]
+    assert f'default: "{web_version}"' in workflow
     assert "approved_source_commit:" in workflow
     assert "Reviewed source commit SHA recorded in docs/maintainer-approval-record.md" in workflow
-    assert "KSADK_WEB_VERSION: ${{ github.event.inputs.ksadk_web_version || '0.3.18' }}" in workflow
+    assert ("KSADK_WEB_VERSION: ${{ github.event.inputs.ksadk_web_version || '" + web_version + "' }}") in workflow
     assert (
         "KSADK_APPROVED_SOURCE_COMMIT: "
         "${{ github.event.inputs.approved_source_commit || "
@@ -581,7 +583,7 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
     assert "make public-test" in ci_workflow
     assert "tests/test_conversation_runtime.py" not in ci_workflow
     assert "tests/test_server_session_app.py" not in ci_workflow
-    assert 'KSADK_WEB_VERSION: "0.3.18"' in ci_workflow
+    assert f'KSADK_WEB_VERSION: "{web_version}"' in ci_workflow
     assert "PUBLIC_KSADK_WEB_VERSION" not in ci_workflow
     assert "KSADK_WEB_VERSION := $(shell python3 scripts/reviewed_web_assets.py" in makefile
     assert (

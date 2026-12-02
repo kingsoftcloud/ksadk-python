@@ -90,6 +90,24 @@ async def test_kernel_and_interaction_fixtures_have_independent_reset_tables(pg_
     assert await pg_store.load_message(str(receipt.message_id)) is not None
 
 
+async def test_history_input_start_requires_the_scoped_acceptance_and_exclusive_bounds(pg_store):
+    request = command("history-start", "original input")
+    receipt = await pg_store.accept_command(request, queue_limit=4)
+    seq = receipt.accepted_seq
+    lookup = pg_store.history_input_start_seq
+    scope = dict(agent_instance_id=AGENT, session_id=SESSION, after_seq_id=0, before_seq_id=seq + 1)
+
+    assert await lookup(str(request.command_id), **scope) == seq
+    for changed in (
+        {"agent_instance_id": "other"},
+        {"session_id": "other"},
+        {"before_seq_id": seq},
+        {"after_seq_id": seq},
+    ):
+        assert await lookup(str(request.command_id), **(scope | changed)) is None
+    assert await lookup(str(uuid.uuid4()), **scope) is None
+
+
 async def test_multiple_instances_serialize_kernel_schema_initialization(pg_store, pg_dsn):
     import asyncpg
 
@@ -690,6 +708,12 @@ async def test_history_batch_lookup_scopes_100_plus_ids(pg_store):
     )
     assert set(loaded_messages) == set(valid_message_ids)
     assert set(loaded_runs) == set(valid_run_ids)
+    commands = await pg_store.history_input_command_ids(
+        [row[0] for row in runs], agent_instance_id=AGENT, session_id=SESSION,
+    )
+    assert set(commands) == set(valid_run_ids)
+    assert commands[valid_run_ids[0]] == json.loads(runs[0][5])["command_id"]
+
     runtime = SimpleNamespace(
         config=SimpleNamespace(tenant_id=TENANT, agent_instance_id=AGENT),
         kernel_store=pg_store,
@@ -701,7 +725,7 @@ async def test_history_batch_lookup_scopes_100_plus_ids(pg_store):
     )
     assert [event["EventType"] for event in projected].count("user_message") == 120
     assert len(cache["messages"]) == 124
-    assert len(cache["runs"]) == 124
+    assert len(cache["command_ids"]) == 124
     # The extended window fetches only the previously unseen ID.
     extra = {**events[0], "EventId": "history-missing-extra",
              "Content": {"session_event": {"family": "control",
@@ -1079,3 +1103,32 @@ async def test_live_process_owner_excludes_competitor(pg_store, pg_dsn):
         if owner.returncode is None:
             owner.kill()
         await owner.communicate()
+
+
+@pytest.mark.asyncio
+async def test_history_item_inbox_chunks_verify_command_and_keep_private_fields_out(pg_store):
+    import json
+
+    from tests.kernel.store_conformance import TENANT
+
+    value = "前😀后" * 120000
+    request = command("chunked-input", value)
+    message_id = str(uuid.uuid4())
+    await pg_store._pool.execute(
+        "INSERT INTO kernel_inbox (message_id,tenant_id,agent_instance_id,session_id,"
+        "idempotency_key,request_digest,accepted_seq,status,payload) "
+        "VALUES ($1::uuid,$2,$3,$4,$5,'digest',1,'accepted',$6::jsonb)",
+        message_id, pg_store.tenant_id, AGENT, SESSION, request.idempotency_key,
+        request.model_dump_json(),
+    )
+    options = dict(accepted={message_id: str(request.command_id)}, tenant_id=TENANT,
+                   agent_instance_id=AGENT, session_id=SESSION, limit=32768)
+    offset = 0
+    chunks = []
+    while offset is not None:
+        chunk, offset = (await pg_store.history_input_chunks(**options, offset=offset))[message_id]
+        chunks.append(chunk)
+    assert json.loads("".join(chunks)) == request.payload["content"]
+    for mismatch in ({"tenant_id": "another"}, {"agent_instance_id": "another"},
+                     {"session_id": "another"}, {"accepted": {message_id: str(uuid.uuid4())}}):
+        assert await pg_store.history_input_chunks(**{**options, **mismatch}, offset=0) == {}

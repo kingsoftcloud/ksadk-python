@@ -65,6 +65,10 @@ class _HistoryProjectionBudget:
         self.bytes = 0
         self._enriched_ids: set[tuple[str, int]] = set()
 
+    @property
+    def remaining_events(self) -> int:
+        return _HISTORY_MAX_EVENTS - self.events
+
     def account(self, events: list[SessionEvent]) -> None:
         self.events += len(events)
         self.bytes += sum(len(json.dumps(event.to_dict(), ensure_ascii=False).encode())

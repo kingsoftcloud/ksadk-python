@@ -28,6 +28,7 @@ from ksadk.resource_runtime.contracts import (
     Identifier,
     InvocationIdentity,
     ResourceConfig,
+    collect_dataset_instructions,
     validate_resource_bindings,
 )
 from ksadk.resource_runtime.discovery_receipts import DiscoverySkillReceipt, discovery_scope_key
@@ -79,8 +80,10 @@ class KnowledgeWorkerBinding(ExplicitWorkerBinding):
         self, *, traffic_source: str = DEFAULT_TRAFFIC_SOURCE, component_env: str = ""
     ) -> BoundKnowledgeService:
         endpoint = urlsplit(self.endpoint)
+        # Collect all dataset IDs: primary binding + additional datasets.
+        all_ids = [self.config.binding.resource.id, *self.config.additional_dataset_ids]
         client = KnowledgeBaseClient(
-            dataset_id=self.config.binding.resource.id,
+            dataset_ids=all_ids,
             traffic_source=traffic_source,
             component_env=component_env,
             region=self.config.binding.resource.region,
@@ -90,6 +93,10 @@ class KnowledgeWorkerBinding(ExplicitWorkerBinding):
             secret_key=self.secret_key.get_secret_value(),
             session_token=self.session_token.get_secret_value(),
         )
+        # Inject per-dataset custom instructions from retrieval + additional_retrievals.
+        instructions = collect_dataset_instructions(self.config)
+        if instructions:
+            client.dataset_instructions = instructions
         return BoundKnowledgeService(self.config, client)
 
 

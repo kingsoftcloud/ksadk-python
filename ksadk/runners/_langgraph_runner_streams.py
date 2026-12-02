@@ -14,6 +14,7 @@ from langgraph.types import Command
 
 from ksadk.conversations.reasoning_markup import ReasoningMarkupParser, strip_reasoning_markup
 from ksadk.runners._langgraph_canonical_stream import _LangGraphCanonicalStreamMixin
+from ksadk.runners._langgraph_model_budget import model_budget_scope
 from ksadk.runners._langgraph_fresh_turn import fresh_memory_input, fresh_user_checkpoint
 from ksadk.runners.usage_accumulator import accumulate_usage
 from ksadk.runtime.skill_eval_result import skill_eval_response_fields
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
     @fresh_user_checkpoint
+    @model_budget_scope
     async def stream(self, input_data: Dict[str, Any]) -> AsyncIterator[Dict[str, Any]]:
         """流式调用 LangGraph 图"""
         await self.prepare_runtime_capabilities()
@@ -76,15 +78,14 @@ class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
             # Keep the interrupt value intact for ``Command(resume=...)``;
             # prepare-state hooks only shape fresh user turns.
             state = self._unwrap_resume_value(resume_value)
-        elif self._has_prepare_state_hook():
-            state = self._prepare_state_with_hook(
+        else:
+            state = await self._prepare_new_turn_state(
                 payload,
                 session_id,
                 history,
+                config=config,
                 is_resume=is_gateway_approval_resume,
             )
-        else:
-            state = self._to_state(payload, history)
 
         if not is_resume and not is_checkpoint_resume:
             state = await fresh_memory_input(self._agent, config, state)
@@ -446,8 +447,8 @@ class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
         if state is None:
             agent = getattr(self, "_agent", None)
             has_checkpointer = (
-                getattr(agent, "checkpointer", None) is not None
-                or getattr(agent, "_checkpointer", None) is not None
+                bool(getattr(agent, "checkpointer", None))
+                or bool(getattr(agent, "_checkpointer", None))
             )
             if has_checkpointer:
                 raise RuntimeError(

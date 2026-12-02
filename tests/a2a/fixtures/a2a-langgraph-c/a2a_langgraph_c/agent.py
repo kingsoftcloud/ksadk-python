@@ -62,6 +62,7 @@ async def finish(state):
         from pathlib import Path
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
+        from ksadk._mcp_compat import field
         server = StdioServerParameters(command=sys.executable,
             args=[str(Path(__file__).with_name("mcp_server.py"))])
         async with asyncio.timeout(20):
@@ -69,7 +70,7 @@ async def finish(state):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     result = await session.call_tool("echo", {"text": payload.get("text", "")})
-                    if result.isError:
+                    if field(result, "is_error", "isError", default=False):
                         raise RuntimeError("acceptance MCP echo failed")
                     text = "".join(part.text for part in result.content if part.type == "text")
         return {"messages": [AIMessage(content=f"{ROLE}:{text}")]}

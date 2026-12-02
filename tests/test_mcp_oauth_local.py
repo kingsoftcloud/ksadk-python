@@ -207,6 +207,25 @@ async def ask(s, *, thread_id="thread-1", request_id="request-1"):
     return await broker.get(wait["wait_id"])
 
 
+@pytest.mark.parametrize("foreign_request", [False, True])
+async def test_local_oauth_activation_owns_its_session_service(
+    local_env, tmp_path, provider, monkeypatch, foreign_request,
+):
+    from contextlib import nullcontext
+    from ksadk.server import factory
+    from ksadk.sessions.in_memory import InMemorySessionService
+
+    foreign = factory.RuntimeAppState(session_service_provider=InMemorySessionService)
+    monkeypatch.setattr(factory, "_fallback_state", foreign)
+    scope = factory.bind_runtime_state(foreign) if foreign_request else nullcontext()
+    async with stack(tmp_path, provider, [], []) as s:
+        with scope:
+            assert s.local.session_service() is s.service
+            assert await s.local.ensure() is not None
+            assert await s.local.oauth.activate() is not None
+            assert s.local.oauth.runtime.config.session_service is s.service
+
+
 async def action(s, name, wait, **kwargs):
     response = await s.client.post(
         "/agentengine/api/v1/" + name,

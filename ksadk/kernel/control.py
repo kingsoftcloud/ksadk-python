@@ -386,6 +386,14 @@ class AgentKernel:
             )
         active = await self._store.find_active_run(query.agent_instance_id, query.session_id)
         lease = await self._store.current_lease(query.agent_instance_id, query.session_id)
+        inbox_depth = await self._store.inbox_depth(query.agent_instance_id, query.session_id)
+        claimed = getattr(self._store, "has_claimed_work", None)
+        has_claimed_work = (
+            active is None and bool(query.session_id) and callable(claimed)
+            and await claimed(query.agent_instance_id, query.session_id)
+        )
+        # Observe the watermark last. If a claim became an active or terminal
+        # Run during these reads, its newer fact still keeps consumers following.
         watermark = None
         read_watermark = getattr(self._events, "get_max_seq_id", None)
         if query.session_id and callable(read_watermark):
@@ -396,8 +404,8 @@ class AgentKernel:
             session_id=query.session_id or (active.session_id if active else None),
             session_event_seq=watermark,
             active_run_id=active.run_id if active else None,
-            active_run_state=active.state.value if active else None,
-            inbox_depth=await self._store.inbox_depth(query.agent_instance_id, query.session_id),
+            active_run_state=active.state.value if active else ("pending" if has_claimed_work else None),
+            inbox_depth=inbox_depth,
             activation_id=lease.activation_id if lease else None,
             lease_expires_at=lease.lease_expires_at if lease else None,
             capability=self._capabilities(),

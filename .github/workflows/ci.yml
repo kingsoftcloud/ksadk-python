@@ -97,6 +97,9 @@ jobs:
             tests/test_canonical_write_budget_postgres.py \
             tests/test_framework_db_budget_postgres.py \
             tests/test_history_cache_postgres.py \
+            tests/test_history_items_postgres.py \
+            tests/test_history_items_local.py \
+            tests/test_history_tool_refs.py \
             tests/test_mainline_history_merge_postgres.py \
             tests/test_pool_release_budget_postgres.py \
             tests/test_resilient_unknown_commit.py \
@@ -144,6 +147,10 @@ jobs:
           if [ "$test_code" -eq 0 ]; then test_code=$grants_code; fi
           exit "$test_code"
 
+      - name: Check long-session item page latency
+        if: matrix.postgres == '16'
+        run: uv run --no-sync python -m scripts.benchmark_history_item_pages --max-p95-ms 1000
+
   tunnel-tls:
     name: Tunnel TLS on Python ${{ matrix.python }}
     runs-on: ubuntu-latest
@@ -158,7 +165,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      KSADK_WEB_VERSION: "0.3.18"
+      KSADK_WEB_VERSION: "0.3.21"
     steps:
       - uses: actions/checkout@v7
 
@@ -298,7 +305,7 @@ jobs:
       KSADK_TEST_EXPECTED_ADK_VERSION: ${{ matrix.google-adk }}
       # Older ADK imports MCP 1.x private modules; its 2.5 metadata omits this upper bound.
       MCP_REQUIREMENT: ${{ matrix.google-adk == '2.14.0' && 'mcp>=2.3.0' || 'mcp>=1.26.0,<2' }}
-      KSADK_WEB_VERSION: "0.3.18"
+      KSADK_WEB_VERSION: "0.3.21"
       KSADK_TEST_POSTGRES_DSN: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
       KSADK_TEST_FRAMEWORK_DSN: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
       R86_TEST_CHECKPOINT_DSN: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
@@ -427,7 +434,7 @@ jobs:
       KSADK_TEST_EXPECTED_ADK_VERSION: ${{ matrix.google-adk }}
       # Older ADK imports MCP 1.x private modules; its 2.5 metadata omits this upper bound.
       MCP_REQUIREMENT: ${{ matrix.google-adk == '2.14.0' && 'mcp>=2.3.0' || 'mcp>=1.26.0,<2' }}
-      KSADK_WEB_VERSION: "0.3.18"
+      KSADK_WEB_VERSION: "0.3.21"
     strategy:
       fail-fast: false
       matrix:

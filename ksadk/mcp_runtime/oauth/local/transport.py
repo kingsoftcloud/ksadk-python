@@ -11,17 +11,24 @@ import httpx
 
 
 class PublicNetworkBackend(httpcore.AsyncNetworkBackend):
-    def __init__(self, delegate=None):
+    def __init__(self, delegate=None, *, address_allowed=None, absolute_dns=False):
         self.delegate = delegate or httpcore.AnyIOBackend()
+        self.address_allowed = address_allowed or (lambda address: ipaddress.ip_address(address).is_global)
+        self.absolute_dns = absolute_dns
 
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        if self.absolute_dns and not host.endswith("."):
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                host = host + "."
         try:
             records = await asyncio.wait_for(
                 asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM),
                 timeout=timeout or 10,
             )
             addresses = list(dict.fromkeys(str(record[4][0]) for record in records))
-            if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
+            if not addresses or any(not self.address_allowed(ip) for ip in addresses):
                 raise httpcore.ConnectError("OAUTH_NON_PUBLIC_ENDPOINT")
             # Dial this address, not the hostname a second time. httpcore keeps
             # the original hostname for certificate verification and TLS SNI.
