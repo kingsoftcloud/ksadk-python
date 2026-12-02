@@ -600,7 +600,8 @@ async def test_two_waiting_sessions_share_one_local_authorization(local_env, tmp
         assert provider.state.stats["calls"] == 2 and provider.state.stats["exchanges"] == 1
 
 
-async def test_denial_retry_refresh_and_cross_session_rejection(local_env, tmp_path, provider):
+@pytest.mark.parametrize("snapshot_race", [False, True])
+async def test_denial_retry_refresh_and_cross_session_rejection(local_env, tmp_path, provider, monkeypatch, snapshot_race):
     before, results = [], []
     async with stack(tmp_path, provider, before, results) as s:
         wait = await ask(s)
@@ -625,6 +626,35 @@ async def test_denial_retry_refresh_and_cross_session_rejection(local_env, tmp_p
         )
         with pytest.raises(BrokerError, match="INVALID_OAUTH_STATE"):
             await broker.callback(state="forged", code="forged")
+        if snapshot_race:
+            # Hold a state read while the callback commits a newer signed
+            # completion. The worker must keep that future completion pending.
+            captured, committed = asyncio.Event(), asyncio.Event()
+            extension = broker.extension
+            original_get = extension.client.get
+            original_token = broker.protocol.token
+            original_callback = broker.callback
+
+            async def stale_snapshot(wait_id):
+                snapshot = await original_get(wait_id)
+                if not captured.is_set() and snapshot["status"] == "awaiting_authorization":
+                    captured.set()
+                    await committed.wait()
+                return snapshot
+
+            async def exchange_after_snapshot(*args, **kwargs):
+                await captured.wait()
+                return await original_token(*args, **kwargs)
+
+            async def mark_committed(**kwargs):
+                result = await original_callback(**kwargs)
+                if result["status"] == "credential_ready":
+                    committed.set()
+                return result
+
+            monkeypatch.setattr(extension.client, "get", stale_snapshot)
+            monkeypatch.setattr(broker.protocol, "token", exchange_after_snapshot)
+            monkeypatch.setattr(broker, "callback", mark_committed)
         await consent(s, provider, denied)
         await completed(s, wait)
         grant = broker.data["grants"][wait["config_id"]]
