@@ -5,10 +5,12 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)，
 版本遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+版本节记录变更范围；实际发布状态与日期以 GitHub Release 和 PyPI 记录为准，候选条目不代表制品已公开发布。
+
 
 ## [未发布]
 
-## [0.8.9] - 待发布
+## [0.8.9]
 
 ### 会话、历史与模型上下文
 
