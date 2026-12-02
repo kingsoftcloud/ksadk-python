@@ -119,6 +119,14 @@ SCRIPT_EXPORT_FILES = {
 }
 
 PUBLIC_TEST_FILES = {
+    # Preserve package identities when pytest collects the full public suite.
+    "tests/contracts/__init__.py",
+    "tests/interaction/__init__.py",
+    "tests/kernel/__init__.py",
+    "tests/memory/__init__.py",
+    "tests/resource_runtime/__init__.py",
+    "tests/skills/__init__.py",
+
     "tests/interaction/test_provider_dispatch.py",
     "tests/runtime/test_capability_matrix.py",
     # Regression coverage for the current history, progress, framework and multi-KB sync.
