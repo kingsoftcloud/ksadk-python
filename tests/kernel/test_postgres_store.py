@@ -1132,3 +1132,22 @@ async def test_history_item_inbox_chunks_verify_command_and_keep_private_fields_
     for mismatch in ({"tenant_id": "another"}, {"agent_instance_id": "another"},
                      {"session_id": "another"}, {"accepted": {message_id: str(uuid.uuid4())}}):
         assert await pg_store.history_input_chunks(**{**options, **mismatch}, offset=0) == {}
+
+
+@pytest.mark.parametrize("agui", [False, True])
+async def test_public_run_alias_uses_persisted_admission(pg_store, agui):
+    import hashlib
+    from ksadk.kernel.contracts import ControlSource
+    from ksadk.kernel.execution_grants import execution_grant_run_id
+    from ksadk.kernel.run_references import resolve_public_run_id
+    from tests.kernel.store_conformance import command
+
+    wire = "persisted-wire-run"
+    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if agui else wire
+    start = command(key, "hello").model_copy(
+        update={"source": ControlSource(kind="agui" if agui else "responses", ref=wire)}
+    )
+    assert (await pg_store.accept_command(start, queue_limit=5)).status == "accepted"
+    scope = dict(agent_instance_id=start.agent_instance_id, session_id=start.session_id, public_ref=wire)
+    assert await resolve_public_run_id(pg_store, tenant_id=start.tenant_id, **scope) == execution_grant_run_id(start)
+    assert await resolve_public_run_id(pg_store, tenant_id="foreign-tenant", **scope) is None

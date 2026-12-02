@@ -370,7 +370,7 @@ Example request:
 
 **Response:** Data.Cancelled indicates cancellation was requested or accepted; Found indicates whether a run was located; Status and RuntimeCancelStatus describe the cancellation state. Cancelled=true does not guarantee the task has already stopped.
 
-Use the actual InvocationId. Requests carrying a trusted business identity must also provide AgentId and SessionId; other requests should provide both to scope cancellation. A response ID or CheckpointId cannot replace InvocationId.
+Use the actual InvocationId. AG-UI clients may use the original runId; the SDK resolves it through the admitted request in the same tenant, instance and session. A reference to an older run cannot cancel a later run in that session. Requests carrying a trusted business identity must also provide AgentId and SessionId; other requests should provide both to scope cancellation. A response ID or CheckpointId cannot replace InvocationId.
 
 ## Recovery and interactions
 

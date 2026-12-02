@@ -225,6 +225,8 @@ PUBLIC_TEST_FILES = {
     "tests/kernel/test_scheduler_metadata_postgres.py",
     "tests/kernel/test_session_quarantine.py",
     "tests/kernel/test_worker.py",
+    "tests/kernel/test_public_run_cancellation.py",
+    "tests/kernel/test_sqlite_store.py",
     "tests/packaging/test_alias_distribution.py",
     "tests/fixtures/adk_two_llm_outputs.json",
     "tests/runners/test_adk_multi_llm_runtime_events.py",

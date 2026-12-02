@@ -370,7 +370,7 @@ Authorization: Bearer <API_KEY>
 
 **返回**：Cancelled 表示取消已请求或被运行时接受；Found 表示是否定位到运行；Status 为当前取消状态；RuntimeCancelStatus 为运行时取消结果。`Cancelled=true` 不保证后台任务在此时已经结束，应继续观察运行事件。
 
-InvocationId 必须来自实际运行。在带可信业务身份的请求中必须提供 AgentId、SessionId；其他请求也建议同时提供以限定取消范围。取消接口不能使用 Responses id 或 CheckpointId 代替 InvocationId。
+InvocationId 必须来自实际运行；AG-UI 客户端可使用原始 runId，SDK 会通过同租户、实例、会话的受理记录定位原运行。旧运行的标识不会取消同一会话中后来启动的任务。在带可信业务身份的请求中必须提供 AgentId、SessionId；其他请求也建议同时提供以限定取消范围。取消接口不能使用 Responses id 或 CheckpointId 代替 InvocationId。
 
 ## 恢复与交互
 

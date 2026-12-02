@@ -112,6 +112,17 @@ class WorkerControlMixin:
         fence = activation.fencing_token
         active = await self._store.find_active_run(command.agent_instance_id, command.session_id)
         target_run_id = str(command.payload.get("run_id") or "").strip()
+        if (command.command_type == "interrupt" and target_run_id
+                and (active is None or active.run_id != target_run_id)
+                and command.payload.get("scope_id") is None
+                and command.payload.get("a2a_origin_command_id") is None):
+            from ksadk.kernel.run_references import resolve_public_run_id
+
+            target_run_id = await resolve_public_run_id(
+                self._store, tenant_id=command.tenant_id,
+                agent_instance_id=command.agent_instance_id, session_id=command.session_id,
+                public_ref=target_run_id,
+            ) or target_run_id
         if active is None or (target_run_id and active.run_id != target_run_id):
             # A Studio cancel can race with an admitted enqueue before the
             # worker has materialized its durable RunRecord.  Consume the
@@ -119,7 +130,6 @@ class WorkerControlMixin:
             # remains durable instead of falling back to a process-local
             # operation handle.
             if command.command_type == "interrupt" and command.payload.get("scope_id") is None:
-                target_run_id = str(command.payload.get("run_id") or "").strip()
                 if target_run_id:
                     for pending in await self._store.list_pending(
                         command.agent_instance_id,
