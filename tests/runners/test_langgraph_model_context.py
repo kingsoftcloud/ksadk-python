@@ -687,7 +687,10 @@ async def test_hook_prompt_multimodal_input_and_business_fields_survive(
 
 
 @pytest.mark.parametrize("format", ["text", "blocks", "overwrite"])
-async def test_text_hook_cannot_drop_sdk_attachment_or_mutate_shared_messages(tmp_path, format):
+@pytest.mark.parametrize("preassigned", [False, True])
+async def test_text_hook_cannot_drop_sdk_attachment_or_mutate_shared_messages(
+    tmp_path, format, preassigned
+):
     from langchain_core.messages import SystemMessage
     from langgraph.types import Overwrite
 
@@ -696,8 +699,13 @@ async def test_text_hook_cannot_drop_sdk_attachment_or_mutate_shared_messages(tm
     builder.add_edge(START, "chat")
     builder.add_edge("chat", END)
     content = "same question" if format == "text" else [{"type": "text", "text": "same question"}]
-    original = HumanMessage(content=content)
-    policy = SystemMessage(content="current policy")
+    original = HumanMessage(content=content, **({"id": "caller-user"} if preassigned else {}))
+    policy = SystemMessage(
+        content="current policy", **({"id": "caller-policy"} if preassigned else {})
+    )
+    # Newer LangChain versions assign IDs during construction. The SDK must
+    # preserve caller objects whether their IDs were supplied or generated.
+    original_ids = (original.id, policy.id)
     messages = [policy, original]
     active = runner(
         tmp_path,
@@ -725,7 +733,7 @@ async def test_text_hook_cannot_drop_sdk_attachment_or_mutate_shared_messages(tm
     ]
     assert sum(m.content == "current policy" for m in result["messages"]) == 1
     assert original.content == content
-    assert original.id is None and policy.id is None
+    assert (original.id, policy.id) == original_ids
 
 
 async def test_hook_in_place_message_edit_cannot_change_sdk_input_snapshot(tmp_path):
