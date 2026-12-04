@@ -154,6 +154,7 @@ PUBLIC_TEST_FILES = {
     "tests/test_deepagents_integration.py",
     "tests/test_langgraph_values_history_postgres.py",
     "tests/test_mcp_oauth_local.py",
+    "tests/test_mcp_oauth_metadata.py",
     "tests/test_message_projection.py",
     "tests/test_server_session_app.py",
 

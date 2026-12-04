@@ -37,7 +37,7 @@
 
 本次 SDK 版本为 `0.8.9`，最低 Python 为 `3.12`，复用已发布的 `@kingsoftcloud/ksadk-web@0.3.21`，不创建新的 npm 版本。主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 同版本发布；两者提供同一 SDK 导入命名空间，用户选择其中一个安装。
 
-已验证的运行时代码来源为 `c33cd6886c8bfaead4ee291b793bf6c5ac41bd30`。对应候选 wheel、完整公开预检、数据库/框架矩阵和三个预发 Agent 的验证范围见 `docs/maintainer-approval-record.md`。测试通过不等于正式发布批准；前端取消提示和既有依赖告警须有实际负责人的处置结论。
+本次 OAuth 增量的运行时来源为 `d67e146e90c39f5397fe0ac8f16c61463db04f17`，保留此前会话、Tunnel、AG-UI/A2UI、A2A 及 MCP 修复。2026-12-02 基线 wheel 的数据库/框架矩阵和三个预发 Agent 实测，以及本次增量的验证边界见 `docs/maintainer-approval-record.md`；新旧来源的结果分别记录。测试通过不等于正式发布批准；前端取消提示和既有依赖告警须有实际负责人的处置结论。
 
 本候选采用真实 GitHub 评论签核；所有代码、文档、版本和发布门禁准备均在同一个 PR 完成。最后只需同事签核、按保护规则审核并合并，无需再回写审批文件：
 

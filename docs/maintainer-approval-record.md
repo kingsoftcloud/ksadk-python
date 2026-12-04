@@ -23,8 +23,8 @@ Candidate only: source synchronization for 0.8.9; this does not authorize PyPI p
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: candidate runtime source `c33cd6886c8bfaead4ee291b793bf6c5ac41bd30`, version 0.8.9; verification is recorded below, and publication approval is resolved from the real PR sign-offs under the policy below.
-- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.21`, source `0ab3cb0af83e24fce5ebebc37a2a0e1a11dd543b`; consumed by ksadk-python runtime source `c33cd6886c8bfaead4ee291b793bf6c5ac41bd30` without a new npm publication.
+- `ksadk-python`: candidate runtime source `d67e146e90c39f5397fe0ac8f16c61463db04f17`, version 0.8.9; verification is recorded below, and publication approval is resolved from the real PR sign-offs under the policy below.
+- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.21`, source `0ab3cb0af83e24fce5ebebc37a2a0e1a11dd543b`; consumed by ksadk-python runtime source `d67e146e90c39f5397fe0ac8f16c61463db04f17` without a new npm publication.
 
 ## Verification and Review Scope
 
@@ -38,7 +38,9 @@ Review the final source snapshot, legacy history preservation, progress filterin
 
 复用三个预发 Agent，验证了聊天、真实 API key MCP、旧 session/checkpoint 保留、快照分页与会话隔离、AG-UI 流式/回放/去重/取消、模型生成 A2UI 表单及校验恢复、有审批的 A2A 委托、带 TLS/鉴权/断线重连的 Tunnel MCP/HTTP 工具、RunAgent 传输回退和无 Kernel 普通 Agent。OAuth MCP 与 A2A 分阶段验证；最终 wheel 实际执行授权复用及 SearchApis/GetApiDefinition，首次浏览器授权在同轮前一候选完成，两者的 24 个 OAuth runtime Python 文件逐字节一致。未操作生产资源。
 
-后续准备没有改变 SDK 运行时、依赖或协议契约；上述预发功能实测仍对应同一运行时代码。评论签核门禁属于发布路径改动，须单独通过门禁回归、真实 GitHub API 权限检查及最终 CI；不能把旧运行时实测当作新发布门禁的验证。最终 PR 提交仍须独立审核。
+上述记录属于 2026-12-02 的运行时基线及其 wheel，不代表后续 OAuth 增量已在三个预发 Agent 重跑。2026-12-04 纳入 OAuth 修复来源 `d67e146e90c39f5397fe0ac8f16c61463db04f17`：端点采用受校验的服务方元数据，本地授权和刷新更新元数据并复用注册客户端，回调绑定各事务的元数据快照。最低 Python、SDK 版本、依赖、Web 版本及其余能力入口保持不变。
+
+新增元数据安全、客户端复用及托管 runtime IO 回归进入公开导出与公开测试门禁，中英文手册同步说明发现、刷新及配套平台要求。当前增量的真实测试与完整预检结果在同一 PR 独立记录，不把旧 wheel 的字节一致性证明或真实预发结果移作新 wheel 验收。Server Broker 也须支持相同的元数据端点语义，SDK 升级不代替平台发布；配套差异须在发布审核中明确。最终 head 必须重新签核，旧 SHA 的评论无效。
 
 ### 合并前必须明确的决定
 
@@ -64,7 +66,7 @@ Review the final source snapshot, legacy history preservation, progress filterin
   "repository": "kingsoftcloud/ksadk-python",
   "version": "0.8.9",
   "pull_request": 127,
-  "runtime_source": "c33cd6886c8bfaead4ee291b793bf6c5ac41bd30",
+  "runtime_source": "d67e146e90c39f5397fe0ac8f16c61463db04f17",
   "required_limitations": [
     "hosted-ui-cancel-notice",
     "studio-npm-audit-20261202"
