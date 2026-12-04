@@ -35,7 +35,7 @@
 
 ## 0.8.9 发布候选与合并前收尾
 
-本次 SDK 版本为 `0.8.9`，最低 Python 为 `3.12`，复用已发布的 `@kingsoftcloud/ksadk-web@0.3.21`，不创建新的 npm 版本。主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 同版本发布；两者提供同一 SDK 导入命名空间，用户选择其中一个安装。
+本次 SDK 版本为 `0.8.9`，最低 Python 为 `3.12`，复用已发布的 `@kingsoftcloud/ksadk-web@0.3.22`，不创建新的 npm 版本。主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 同版本发布；两者提供同一 SDK 导入命名空间，用户选择其中一个安装。
 
 本次 OAuth 增量的运行时来源为 `d67e146e90c39f5397fe0ac8f16c61463db04f17`，保留此前会话、Tunnel、AG-UI/A2UI、A2A 及 MCP 修复。2026-12-02 基线 wheel 的数据库/框架矩阵和三个预发 Agent 实测，以及本次增量的验证边界见 `docs/maintainer-approval-record.md`；新旧来源的结果分别记录。测试通过不等于正式发布批准；前端取消提示和既有依赖告警须有实际负责人的处置结论。
 
@@ -147,7 +147,7 @@ git diff --check
 
 如果本次需要绑定新的 UI 版本，确认 `KSADK_WEB_VERSION` 默认值、README、docs-site、approval record 都引用同一个 npm 版本。
 
-以下 Phase 2 是历史跨仓联合交付流程，适用于同时交付 SDK、Web、Hosted UI 和 Studio 的发布单元，不是本次复用已发布 Web 0.3.21 的 SDK 0.8.9 发布前置。当前 SDK 本地证据为 schema v3，Studio 浏览器验收已迁入独立仓库；本次必须完成完整 `make public-preflight`、实际签核、最终 PR 审核及可信 PyPI 工作流门禁，不能以历史工具或空浏览器测试声明代替。
+以下 Phase 2 是历史跨仓联合交付流程，适用于同时交付 SDK、Web、Hosted UI 和 Studio 的发布单元，不是本次复用已发布 Web 0.3.22 的 SDK 0.8.9 发布前置。当前 SDK 本地证据为 schema v3，Studio 浏览器验收已迁入独立仓库；本次必须完成完整 `make public-preflight`、实际签核、最终 PR 审核及可信 PyPI 工作流门禁，不能以历史工具或空浏览器测试声明代替。
 
 若另行进行这种跨仓联合交付，Phase 2 要求在最终内部 `master` 提交上重新生成本地制品证据，并在 npm 包发布、Hosted UI 以 digest 部署、发布候选环境浏览器矩阵完成后运行：
 
@@ -221,7 +221,7 @@ make public-preflight
 make public-preflight PUBLIC_PREFLIGHT_MODE=source-sync
 ```
 
-默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.21`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `ksadk/studio/react-ui/vendor/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。Studio 通过 `npm ci` 安装同一正式版本；SDK 页面从经摘要校验的官方 npm 归档生成。下载缓存不能替代来源校验，校验失败不会回退到旧包。
+默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.22`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `ksadk/studio/react-ui/vendor/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。Studio 通过 `npm ci` 安装同一正式版本；SDK 页面从经摘要校验的官方 npm 归档生成。下载缓存不能替代来源校验，校验失败不会回退到旧包。
 
 默认发布包在冷缓存时需要访问 npm registry。受限网络环境可在联网机器提前下载并验证，
 将项目 `.cache/ksadk-web/` 中对应 SHA256 的归档缓存带入构建机；该路径命中后仍执行摘要校验。

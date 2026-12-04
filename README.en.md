@@ -39,7 +39,7 @@ agentengine web . --no-open
 
 ## 0.8.9: Capabilities and Integration
 
-0.8.9 requires Python 3.12+ and bundles Web companion `0.3.21`.
+0.8.9 requires Python 3.12+ and bundles Web companion `0.3.22`.
 This table describes this version. Before installing, check that the GitHub Release and both PyPI
 distributions use the expected version.
 

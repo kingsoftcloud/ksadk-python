@@ -24,7 +24,7 @@ Candidate only: source synchronization for 0.8.9; this does not authorize PyPI p
 | Rewritten Git history after secret scan | No |
 
 - `ksadk-python`: candidate runtime source `d67e146e90c39f5397fe0ac8f16c61463db04f17`, version 0.8.9; verification is recorded below, and publication approval is resolved from the real PR sign-offs under the policy below.
-- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.21`, source `0ab3cb0af83e24fce5ebebc37a2a0e1a11dd543b`; consumed by ksadk-python runtime source `d67e146e90c39f5397fe0ac8f16c61463db04f17` without a new npm publication.
+- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.22`, source `ba6e90fd28bb1625a8c8036b4e6cc8e8e9e90d5f`; consumed by ksadk-python runtime source `d67e146e90c39f5397fe0ac8f16c61463db04f17` without a new npm publication.
 
 ## Verification and Review Scope
 
@@ -42,11 +42,13 @@ Review the final source snapshot, legacy history preservation, progress filterin
 
 新增元数据安全、客户端复用及托管 runtime IO 回归进入公开导出与公开测试门禁，中英文手册同步说明发现、刷新及配套平台要求。当前增量的真实测试与完整预检结果在同一 PR 独立记录，不把旧 wheel 的字节一致性证明或真实预发结果移作新 wheel 验收。Server Broker 也须支持相同的元数据端点语义，SDK 升级不代替平台发布；配套差异须在发布审核中明确。最终 head 必须重新签核，旧 SHA 的评论无效。
 
+2026-12-04 本轮 Web 来源升级到已发布 0.3.22；旧 0.3.21 的验证和提示缺陷属于历史基线，本轮三个预发 Agent、长短会话加载及混合 MCP 的结果须单独记录。风险处置与实际签核在本轮结果明确后更新，不因升级版本自动标记通过。
+
 ### 合并前必须明确的决定
 
 - Maintainer 需确认 Hosted UI 0.3.21 的取消提示缺陷是接受还是要求先修复：中止本地流时显示通用 AG-UI 失败提示，但权威 `run.canceled` 事件、刷新历史及后续聊天证明后台取消正确。本 Python 候选未声称修复该前端提示。
 - Security reviewer 需对现有 Studio npm 告警给出处置结论：11 high、5 moderate、5 low。测试通过不代表接受安全风险。
-- Release owner 需确认 0.8.9、上述已验收运行时代码、两个 Python 发行名及复用 Web 0.3.21。正式 tag 必须指向已审核并合入 GitHub main 的提交。
+- Release owner 需确认 0.8.9、上述已验收运行时代码、两个 Python 发行名及复用 Web 0.3.22。正式 tag 必须指向已审核并合入 GitHub main 的提交。
 
 合并前，获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在本 PR 的 Conversation 按模板发布真实签核评论。可由同一人明确承担三个角色。评论绑定最终 PR head 的完整 SHA、版本、角色及下列两个已知限制的接受结论；不同意时不得照抄 Approved，应要求先修复。仍按现有分支保护完成独立审核和合并。
 
