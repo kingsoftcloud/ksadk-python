@@ -941,13 +941,15 @@ async def test_listener_start_failure_releases_project_lock(local_env, tmp_path,
 
 
 async def test_authorization_preserves_provider_query_and_rejects_duplicate_state(
-    local_env, tmp_path, provider
+    local_env, tmp_path, provider, monkeypatch
 ):
     async with stack(tmp_path, provider, [], []) as s:
         wait = await ask(s)
         broker = s.local.oauth.broker
         config = broker.config(broker.data["waits"][wait["wait_id"]])
         metadata = (await broker.registration(config))["metadata"]
+        # Model the provider's current document, not a permanently cached copy.
+        monkeypatch.setattr(broker.protocol, "metadata", AsyncMock(return_value=metadata))
         endpoint = metadata["authorization_endpoint"]
         metadata["authorization_endpoint"] = endpoint + "?tenant=one%2Ftwo&region=east&region=west"
         opened = await action(s, "OpenMcpAuthorization", wait)
@@ -974,6 +976,29 @@ def test_protocol_mirror_has_not_diverged_from_platform():
     local = Path(__file__).resolve().parents[1] / "ksadk/mcp_runtime/oauth/local"
     for name in ("protocol.py", "transport.py"):
         assert (local / name).read_bytes() == (server / name).read_bytes()
+
+
+async def test_reopening_authorization_refreshes_metadata_without_registering_again(
+    local_env, tmp_path, provider, monkeypatch,
+):
+    async with stack(tmp_path, provider, [], []) as s:
+        wait = await ask(s)
+        broker = s.local.oauth.broker
+        register = AsyncMock(wraps=broker.protocol.register)
+        monkeypatch.setattr(broker.protocol, "register", register)
+        opened = await action(s, "OpenMcpAuthorization", wait)
+        first_tx = broker.data["waits"][wait["wait_id"]]["transaction"]
+        original = deepcopy(broker.data["transactions"][first_tx]["auth"])
+        updated = {**original["metadata"], "authorization_endpoint": "https://fixture.example.test/future/consent"}
+        monkeypatch.setattr(broker.protocol, "metadata", AsyncMock(return_value=updated))
+        await action(s, "OpenMcpAuthorization", opened)
+        second_tx = broker.data["waits"][wait["wait_id"]]["transaction"]
+        assert second_tx != first_tx
+        assert broker.data["transactions"][first_tx]["status"] == "cancelled"
+        assert broker.data["transactions"][first_tx]["auth"] == original
+        assert broker.data["transactions"][second_tx]["auth"]["metadata"] == updated
+        assert broker.data["transactions"][second_tx]["auth"]["client"] == original["client"]
+        register.assert_awaited_once()
 
 
 @pytest.mark.parametrize(("is_pod", "flag", "projected", "expected"), [

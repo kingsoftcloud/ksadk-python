@@ -194,17 +194,9 @@ class OAuthProtocol:
             # A narrowly pinned compatibility profile, not an issuer bypass.
             if config.issuer not in {config.authorization_server, "https://iam.api.ksyun.com"}:
                 raise OAuthError("OAUTH_ISSUER_MISMATCH")
-            origin = "https://iam.api.ksyun.com"
-            expected = {
-                "authorization_endpoint": origin + "/oauth/authorize",
-                "token_endpoint": origin + "/oauth/token",
-                "registration_endpoint": origin
-                + "/oauth/register"
-                + urlsplit(config.authorization_server).path,
-                "revocation_endpoint": origin + "/oauth/revoke",
-            }
-            if any(data.get(k) and data[k] != v for k, v in expected.items()):
-                raise OAuthError("OAUTH_UNTRUSTED_ENDPOINT")
+            # Endpoint paths belong to the provider's validated metadata.
+            # Keep the issuer/origin checks above; do not infer endpoint paths
+            # or MCP ownership from a vendor-specific URL layout.
         return data
 
     @staticmethod
