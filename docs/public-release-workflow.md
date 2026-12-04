@@ -37,12 +37,12 @@
 
 本次 SDK 版本为 `0.8.9`，最低 Python 为 `3.12`，复用已发布的 `@kingsoftcloud/ksadk-web@0.3.22`，不创建新的 npm 版本。主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 同版本发布；两者提供同一 SDK 导入命名空间，用户选择其中一个安装。
 
-本次 OAuth 增量的运行时来源为 `d67e146e90c39f5397fe0ac8f16c61463db04f17`，保留此前会话、Tunnel、AG-UI/A2UI、A2A 及 MCP 修复。2026-12-02 基线 wheel 的数据库/框架矩阵和三个预发 Agent 实测，以及本次增量的验证边界见 `docs/maintainer-approval-record.md`；新旧来源的结果分别记录。测试通过不等于正式发布批准；前端取消提示和既有依赖告警须有实际负责人的处置结论。
+本次 OAuth 增量的运行时来源为 `d67e146e90c39f5397fe0ac8f16c61463db04f17`，保留此前会话、Tunnel、AG-UI/A2UI、A2A 及 MCP 修复。2026-12-02 基线 wheel 的数据库/框架矩阵、2026-12-04 的 Web 0.3.22 三实例复测及其验证边界见 `docs/maintainer-approval-record.md`；新旧来源的结果分别记录。测试通过不等于正式发布批准；当前配套 OAuth 协议一致性失败须先解决，依赖告警须有实际负责人的处置结论。
 
 本候选采用真实 GitHub 评论签核；所有代码、文档、版本和发布门禁准备均在同一个 PR 完成。最后只需同事签核、按保护规则审核并合并，无需再回写审批文件：
 
 1. 源码、版本元数据、README、CHANGELOG、接入/API/环境变量文档、发布说明草稿及已知限制齐备；内部候选与公开导出的功能代码一致，最终 CI 全部成功。
-2. 获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在 PR Conversation 留一条完整签核评论。PR 描述给出已填入最终 head SHA 的模板；同一人可承担三个角色。必须真实确认前端取消提示与既有安全告警的处理结论，不能复制历史版本批准。
+2. 获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在 PR Conversation 留一条完整签核评论。PR 描述给出已填入最终 head SHA 的模板；同一人可承担三个角色。必须真实确认当前安全告警的处理结论，不能复制历史版本批准。0.3.22 本轮取消提示已实测正常，不再要求接受旧 0.3.21 的提示缺陷。
 3. 按现有保护完成独立 Approve、解决讨论并合入 main。签核后若有新提交，须更新签核到新 head 并重新审核；不能用旧 head 的评论放行。
 4. 可信发布 workflow 用只读 GitHub API 验证评论作者的实际权限、版本/角色/限制决定、精确 head、已合并 PR 的 main 归属及树内容、最终 PR CI；上传前重读评论，撤回或拒绝会阻止发布。有效审批记录在 runner 外置文件生成并通过原有门禁，证据作为工作流 artifact 保存，在正式 Release 归档。不提交 Approved 行，不需要更新旧来源仓库变量，不增加收尾 PR。
 
@@ -56,12 +56,12 @@
   "head_sha": "<最终 PR head 的完整 40 位 SHA>",
   "roles": ["Maintainer", "Security reviewer", "Release owner"],
   "decision": "Approved",
-  "accepted_limitations": ["hosted-ui-cancel-notice", "studio-npm-audit-20261202"]
+  "accepted_limitations": ["studio-npm-audit-20261204"]
 }
 ```
 ````
 
-上述两项限制的含义在 `docs/maintainer-approval-record.md`，具体依赖告警附在 PR。不同意时改为 `Rejected` 或要求先修复；撤回用同一格式的 `Withdrawn` 新评论或编辑原评论。门禁不会把测试通过视为风险接受，也不会把 PR 作者或只读账号的评论作为独立签核。
+上述安全告警处置的含义在 `docs/maintainer-approval-record.md`，具体依赖告警附在 PR。不同意时改为 `Rejected` 或要求先修复；撤回用同一格式的 `Withdrawn` 新评论或编辑原评论。门禁不会把测试通过视为风险接受，也不会把 PR 作者或只读账号的评论作为独立签核；签核不能替代失败门禁的修复。
 合并后只执行既有发布动作：确认 main/合并提交的 CI 与 Pages，基于该 main 提交创建 `v0.8.9` tag 和 GitHub Release，使用 Trusted Publishing 发布两个 Python 发行包，并完成环境审批与发布后制品核验。发布负责人在 GitHub Release 记录 main SHA、tag、Web 版本、两份 Python 制品、测试结论和工作流链接；实际发布日期以 GitHub/PyPI 为准，不为补日期而另提源码 PR。发布流程不得跳过门禁。
 
 当前 `pypi` environment 的实际审批人应在发版前读取确认。2026-12-02 核对到的审批人为 `@AgentArcLab`；PR Approve 不代替 environment 的 Approve and deploy。受保护规则如果变化，按最新规则执行，不自行修改保护。

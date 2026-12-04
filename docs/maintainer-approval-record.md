@@ -42,15 +42,21 @@ Review the final source snapshot, legacy history preservation, progress filterin
 
 新增元数据安全、客户端复用及托管 runtime IO 回归进入公开导出与公开测试门禁，中英文手册同步说明发现、刷新及配套平台要求。当前增量的真实测试与完整预检结果在同一 PR 独立记录，不把旧 wheel 的字节一致性证明或真实预发结果移作新 wheel 验收。Server Broker 也须支持相同的元数据端点语义，SDK 升级不代替平台发布；配套差异须在发布审核中明确。最终 head 必须重新签核，旧 SHA 的评论无效。
 
-2026-12-04 本轮 Web 来源升级到已发布 0.3.22；旧 0.3.21 的验证和提示缺陷属于历史基线，本轮三个预发 Agent、长短会话加载及混合 MCP 的结果须单独记录。风险处置与实际签核在本轮结果明确后更新，不因升级版本自动标记通过。
+2026-12-04 本轮 Web 来源升级到已发布 0.3.22。验收 wheel 来自公开候选 `96509d6f87f68434a48fe03cddea362c0c50fb57`，SHA256 为 `360be9b50193ae965cfc2720b5f9db57a63181d812ce4b2d4d953684462e92dc`；其 1,385 个运行时 Python 文件与前一 OAuth 候选逐字节一致。三个既有预发 Runtime 均实际替换 SDK，逐文件核验 1,917 个运行时资源；没有新增 Runtime，保留 Session/checkpoint 数据库配置和旧消息。
+
+本轮已实测普通聊天、AG-UI、原生审批、模型生成 A2UI 的校验/提交/刷新恢复、真实 API key MCP、OAuth 首次授权及缓存复用、两种 MCP 混用、RunAgent 传输配置、无 Kernel 场景、Tunnel 的 TLS/鉴权/MCP/HTTP/断开重连，以及两个候选 Runtime 间经审批的真实 A2A 调用。OAuth 与 A2A 分阶段执行，A2A 阶段明确关闭 OAuth/API key 工具。正式 npm 包随 wheel 提供的 UI 还通过仅监听回环地址的隔离入口连接预发 API 验收；托管外壳是独立构建，不用入口文件哈希推断其 npm 依赖版本，也不把更新 SDK 当作已更新共用外壳。
+
+长会话样本有 30 条消息、4,039 个事件。五次首屏接口中位数约 446 ms、P95 约 793 ms；正式 wheel 页面点击到首屏显示约 1.27 秒，支持继续加载历史。完整读取 41 页约 7 MB 数据中位数约 35 秒，包含主动加入的 20 秒限流间隔，不能将该数字当作页面首屏耗时。一次快速读取触发预发 HTTP 429，降速复测无重复事件。MCP 混用首次尝试出现 `MCP_TOOL_OUTCOME_UNKNOWN`，没有自动重放原操作；独立只读查询及另一轮真实新授权/RunAgent 续跑通过，先前 API key 搜索保持仅执行一次。失败证据仍保留，不用后续成功覆盖。
+
+本轮本地验证为 121 项版本/构建门禁测试、78 项 Node 测试、611 项前端组件测试；干净 Python 3.12 安装后 OAuth 元数据/runtime IO 47 项通过，依赖一致性检查通过。主包和兼容包构建、twine check、制品审计及文档站构建通过。完整 source-sync 预检为 824 passed / 1 failed / 0 skipped：失败项仍是 SDK 与配套 Server 的 OAuth 协议逐字节一致性检查，不能跳过或以远端 CI 替代。配套实现差异解决前仍阻止正式发布。最终来源、制品指纹和新一轮 CI 在同一 PR 汇总。
 
 ### 合并前必须明确的决定
 
-- Maintainer 需确认 Hosted UI 0.3.21 的取消提示缺陷是接受还是要求先修复：中止本地流时显示通用 AG-UI 失败提示，但权威 `run.canceled` 事件、刷新历史及后续聊天证明后台取消正确。本 Python 候选未声称修复该前端提示。
-- Security reviewer 需对现有 Studio npm 告警给出处置结论：11 high、5 moderate、5 low。测试通过不代表接受安全风险。
+- Maintainer 需核对配套 OAuth 协议一致性失败的处置和最终实测。Web 0.3.22 的本轮取消测试显示正常“已请求取消本次运行”提示，权威事件为 `run.canceled`；旧 0.3.21 通用失败提示不再作为本候选的必填风险接受项。
+- Security reviewer 需对 2026-12-04 固定依赖锁的 npm audit 告警给出处置结论：12 high、4 moderate、5 low、0 critical。测试通过不代表接受安全风险。
 - Release owner 需确认 0.8.9、上述已验收运行时代码、两个 Python 发行名及复用 Web 0.3.22。正式 tag 必须指向已审核并合入 GitHub main 的提交。
 
-合并前，获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在本 PR 的 Conversation 按模板发布真实签核评论。可由同一人明确承担三个角色。评论绑定最终 PR head 的完整 SHA、版本、角色及下列两个已知限制的接受结论；不同意时不得照抄 Approved，应要求先修复。仍按现有分支保护完成独立审核和合并。
+合并前，获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在本 PR 的 Conversation 按模板发布真实签核评论。可由同一人明确承担三个角色。评论绑定最终 PR head 的完整 SHA、版本、角色及下列安全告警的处置结论；不同意时不得照抄 Approved，应要求先修复。仍按现有分支保护完成独立审核和合并。人工签核不能放行失败的机器门禁。
 
 发布 workflow 会读取实际评论及权限，核对已合并 PR、main 归属、合并树与已签核 head 一致、全部要求的 CI 成功，再于首次上传前重新核验。它在 runner 临时目录生成已签核记录，通过原有 `check_approval_record.py` 门禁，并归档 GitHub 审批凭据；不把签核写回源码、不增加合并后收尾提交，也不需要手动更新旧 `KSADK_APPROVED_SOURCE_COMMIT` 仓库变量。源码中的 Pending 表示尚未把人工批准静态写入文件，不代表可绕过审批。没有真实签核、旧 head、权限不足、缺少告警处置、撤回或拒绝均阻止发布。
 
@@ -58,9 +64,9 @@ Review the final source snapshot, legacy history preservation, progress filterin
 
 ## GitHub Sign-Off Policy
 
-`hosted-ui-cancel-notice`：接受 Web 0.3.21 中本地取消流时通用 AG-UI 失败提示这一已知限制；SDK 后台取消、历史及后续聊天已实测正常。
+`hosted-ui-cancel-notice` 是 0.3.21 历史基线的限制标识。本轮 0.3.22 实测取消提示正常，已从当前必填接受项移除；历史签核不自动批准新候选。
 
-`studio-npm-audit-20261202`：接受本次审阅的 Studio 固定依赖锁告警处置（11 high、5 moderate、5 low，0 critical；具体 advisory 见 PR 审阅材料）。这是人工安全决定，不由测试结果自动推定。
+`studio-npm-audit-20261204`：接受本次审阅的 Studio 固定依赖锁告警处置（12 high、4 moderate、5 low，0 critical；具体 advisory 见 PR 审阅材料）。这是人工安全决定，不由测试结果自动推定，不能复用 2026-12-02 的告警接受记录。
 
 ```json
 {
@@ -70,8 +76,7 @@ Review the final source snapshot, legacy history preservation, progress filterin
   "pull_request": 127,
   "runtime_source": "d67e146e90c39f5397fe0ac8f16c61463db04f17",
   "required_limitations": [
-    "hosted-ui-cancel-notice",
-    "studio-npm-audit-20261202"
+    "studio-npm-audit-20261204"
   ],
   "required_checks": [
     "CodeQL",
