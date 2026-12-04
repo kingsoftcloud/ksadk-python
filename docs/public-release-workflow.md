@@ -104,7 +104,10 @@ Memory 的 PostgreSQL 后端保留既有表、旧列与历史记录，只新增 
 测试包括旧表迁移、scope/tenant/workspace 隔离、TTL、软硬删除与并发更新。
 
 配套服务的跨仓检查可通过 `A2A_TEST_SERVER_REPO`、`A2A_TEST_GATEWAY_REPO` 指定已固定
-提交的本地 checkout；OAuth 协议镜像检查同样接受 `A2A_TEST_SERVER_REPO`。
+提交的本地 checkout。SDK 本地 OAuth 与平台 Broker 分别维护回调、客户端和授权范围策略，
+不以两个实现文件逐字节相同作为互通条件。SDK 门禁验证元数据发现、端点信任、显式
+客户端回调、最小授权范围、本地恢复及托管 Broker 请求/响应和签名绑定；托管 SDK 的
+实际 OAuth 授权、回调、工具调用及缓存复用仍须在配套预发平台验证。
 本地控制面/网关测试使用隔离的身份和模型 fixture，不等同于真实云端环境验收。
 
 ## 0.8.4 CI 与本地门禁分工

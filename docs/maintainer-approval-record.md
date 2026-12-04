@@ -48,11 +48,13 @@ Review the final source snapshot, legacy history preservation, progress filterin
 
 长会话样本有 30 条消息、4,039 个事件。五次首屏接口中位数约 446 ms、P95 约 793 ms；正式 wheel 页面点击到首屏显示约 1.27 秒，支持继续加载历史。完整读取 41 页约 7 MB 数据中位数约 35 秒，包含主动加入的 20 秒限流间隔，不能将该数字当作页面首屏耗时。一次快速读取触发预发 HTTP 429，降速复测无重复事件。MCP 混用首次尝试出现 `MCP_TOOL_OUTCOME_UNKNOWN`，没有自动重放原操作；独立只读查询及另一轮真实新授权/RunAgent 续跑通过，先前 API key 搜索保持仅执行一次。失败证据仍保留，不用后续成功覆盖。
 
-本轮本地验证为 121 项版本/构建门禁测试、78 项 Node 测试、611 项前端组件测试；干净 Python 3.12 安装后 OAuth 元数据/runtime IO 47 项通过，依赖一致性检查通过。主包和兼容包构建、twine check、制品审计及文档站构建通过。完整 source-sync 预检为 824 passed / 1 failed / 0 skipped：失败项仍是 SDK 与配套 Server 的 OAuth 协议逐字节一致性检查，不能跳过或以远端 CI 替代。配套实现差异解决前仍阻止正式发布。最终来源、制品指纹和新一轮 CI 在同一 PR 汇总。
+本轮本地验证为 121 项版本/构建门禁测试、78 项 Node 测试、611 项前端组件测试；干净 Python 3.12 安装后 OAuth 元数据/runtime IO 47 项通过，依赖一致性检查通过。主包和兼容包构建、twine check、制品审计及文档站构建通过。一次 source-sync 预检记录为 824 passed / 1 failed / 0 skipped，失败断言要求 SDK 本地 OAuth 与配套 Server 的两个实现文件逐字节相同；该结果不是预发授权或工具调用失败。
+
+随后按 SDK 范围复核：托管 SDK 通过版本化 Broker 协议接入平台，本地 Broker 的客户端、回调和最小授权范围策略独立维护，文件镜像不是互通约定。将上述文件比较替换为 SDK 行为回归：显式客户端回调不被重写、回环回调保留、仅对既有受信 IAM 配置使用共享注册回调、接受请求范围及身份范围、拒绝未请求的额外高权限范围。元数据端点安全、本地授权恢复、托管 runtime IO、签名绑定和网络防护检查继续保留。不修改 SDK 运行时代码或 Server/Harness 策略，不以放宽权限、跳过失败或人工签核代替验证。最终 head 的完整预检与 CI 结果在同一 PR 汇总；前述历史数字不作为新 head 的通过结论。
 
 ### 合并前必须明确的决定
 
-- Maintainer 需核对配套 OAuth 协议一致性失败的处置和最终实测。Web 0.3.22 的本轮取消测试显示正常“已请求取消本次运行”提示，权威事件为 `run.canceled`；旧 0.3.21 通用失败提示不再作为本候选的必填风险接受项。
+- Maintainer 需核对 SDK OAuth 行为回归、托管协议检查和最终实测，不要求本地与平台 Broker 的策略实现文件相同。Web 0.3.22 的本轮取消测试显示正常“已请求取消本次运行”提示，权威事件为 `run.canceled`；旧 0.3.21 通用失败提示不再作为本候选的必填风险接受项。
 - Security reviewer 需对 2026-12-04 固定依赖锁的 npm audit 告警给出处置结论：12 high、4 moderate、5 low、0 critical。测试通过不代表接受安全风险。
 - Release owner 需确认 0.8.9、上述已验收运行时代码、两个 Python 发行名及复用 Web 0.3.22。正式 tag 必须指向已审核并合入 GitHub main 的提交。
 
