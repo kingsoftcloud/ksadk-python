@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -91,6 +92,47 @@ async def test_worker_preserves_admitted_command_identity_on_run_transition():
     ]
     assert transitions
     assert {event.causation_id for event in transitions} == {str(submitted.command_id)}
+
+
+@pytest.mark.parametrize(
+    "session_agent_id",
+    [
+        pytest.param("ar-platform-agent", id="platform-agent"),
+        pytest.param(AGENT, id="historical-instance"),
+    ],
+)
+async def test_worker_continues_hosted_scheduled_session(session_agent_id, monkeypatch, tmp_path):
+    from ksadk.kernel.worker import AgentKernelWorker
+    from ksadk.runtime.factory import kernel_start_request_defaults
+    from ksadk.runtime.launch import RuntimeLaunchContext
+
+    monkeypatch.setenv("AGENT_RUNTIME_ID", "ar-platform-agent")
+    monkeypatch.setenv("AGENT_INSTANCE_ID", AGENT)
+    launch = RuntimeLaunchContext(
+        runtime_type="langgraph",
+        project_dir=tmp_path,
+        detection=SimpleNamespace(name="source-project"),
+    )
+    stack = await kernel_stack(sessions=())
+    await stack.session_service.create_session(session_agent_id, "session-owner", session_id="s1")
+    submitted = command(payload={"content": "write report"}).model_copy(
+        update={"source": ControlSource(kind="scheduler", ref="occ_12345678")},
+    )
+    await stack.kernel.submit(submitted, permit=stack.permit("enqueue"))
+    worker = AgentKernelWorker(
+        stack.store,
+        adapter_factory=lambda: stack.adapter,
+        session_service=stack.session_service,
+        start_request_defaults=kernel_start_request_defaults(launch),
+    )
+
+    assert (await worker.run_once(AGENT, await stack.lease())).outcome == "completed"
+    [request] = stack.adapter.start_requests
+    assert (request.session_id, request.agent_id, request.user_id) == (
+        "s1",
+        session_agent_id,
+        "session-owner",
+    )
 
 
 @pytest.mark.parametrize("runtime_type", ["adk", "fake"])
