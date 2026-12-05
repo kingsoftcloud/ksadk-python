@@ -558,13 +558,42 @@ def _validate_event_scope(
 async def iter_runtime_conversation_semantic_events(
     **kwargs: Any,
 ) -> AsyncIterator[dict[str, Any]]:
+    """Own the canonical source and its semantic projector for one turn."""
+
+    include_control_events = bool(kwargs.pop("_include_control_events", False))
+    execution_context: dict[str, str] = {}
+    source_events = iter_runtime_conversation_events(
+        **kwargs, _execution_context=execution_context
+    )
+    projector = _project_runtime_conversation_semantic_events(
+        source_events,
+        execution_context=execution_context,
+        include_control_events=include_control_events,
+        **kwargs,
+    )
+    try:
+        async for event in projector:
+            yield event
+    finally:
+        try:
+            await projector.aclose()
+        finally:
+            await source_events.aclose()
+
+
+async def _project_runtime_conversation_semantic_events(
+    source_events: AsyncIterator[RuntimeEvent],
+    *,
+    execution_context: dict[str, str],
+    include_control_events: bool = False,
+    **kwargs: Any,
+) -> AsyncIterator[dict[str, Any]]:
     """Project canonical RuntimeEvents into the transport-neutral serializer input."""
 
     reducer = StreamReducer()
     emitted_text = ""
     reasoning_parts: dict[tuple[str, str, str], str] = {}
     approval: dict[str, Any] | None = None
-    execution_context: dict[str, str] = {}
     # (scope_id, call_id) → tool_name：不同子运行可复用原生 call_id。
     # （ToolResultContent 不带 name，前端靠 name 关联 call/result）。
     _tool_name_by_call_id: dict[tuple[str, str], str] = {}
@@ -573,9 +602,7 @@ async def iter_runtime_conversation_semantic_events(
     # ItemCompleted.snapshot 都带（需去重）；LangGraph/ADK 的 ItemStarted.initial=None，
     # ToolCallContent 只出现在 ItemCompleted.snapshot（需在 Completed 补发，不能跳过）。
     _emitted_tool_call_ids: set[tuple[str, str]] = set()
-    async for event in iter_runtime_conversation_events(
-        **kwargs, _execution_context=execution_context
-    ):
+    async for event in source_events:
         patch = reducer.apply(event)
         if not patch.applied:
             continue
@@ -602,11 +629,14 @@ async def iter_runtime_conversation_semantic_events(
                 }
                 emitted_text = current
         if isinstance(event, RunStarted):
-            yield {
+            started = {
                 "type": "started",
                 "session_id": execution_context.get("session_id", ""),
                 "metadata": dict(event.source.metadata),
             }
+            if include_control_events:
+                started["run_id"] = event.run_id
+            yield started
         elif isinstance(event, (ContextCompactionStarted, ContextCompactionCompleted)):
             semantic = {"type": "compaction", "trigger": event.trigger}
             # Distinguish start vs done for SSE projection (response.compaction.start/done)
@@ -677,6 +707,15 @@ async def iter_runtime_conversation_semantic_events(
                         "run_id": part.call_id,
                     }
         elif isinstance(event, InteractionRequested):
+            if include_control_events:
+                yield {
+                    "type": "interaction",
+                    "run_id": event.run_id,
+                    "session_id": execution_context.get("session_id", ""),
+                    "interaction_id": event.interaction_id,
+                    "interaction_kind": event.interaction_kind,
+                    "request": event.request.model_dump(mode="json", by_alias=True),
+                }
             if event.interaction_kind == "approval" and event.request.request_type == "approval":
                 detail = event.request.detail
                 approval = dict(detail) if isinstance(detail, Mapping) else {}
@@ -687,7 +726,7 @@ async def iter_runtime_conversation_semantic_events(
                 approval.setdefault("call_id", event.request.call_id)
                 approval.setdefault("kind", event.request.kind)
         elif isinstance(event, RunInterrupted):
-            yield {
+            interrupted = {
                 "type": "interrupt",
                 "interrupt_info": approval
                 or {
@@ -697,6 +736,13 @@ async def iter_runtime_conversation_semantic_events(
                 },
                 "session_id": execution_context.get("session_id", ""),
             }
+            if include_control_events:
+                interrupted.update(
+                    run_id=event.run_id,
+                    interaction_id=event.interaction_id,
+                    continuation_id=event.continuation_id,
+                )
+            yield interrupted
         elif isinstance(event, RunFailed):
             usage = execution_context.get("terminal_usage") or reducer.usage_snapshot()
             metrics = event.source.metadata.get("metrics")
