@@ -32,6 +32,9 @@ async def test_scheduler_and_health_never_load_completed_payloads_or_scan_each_s
         assert (await store.find_active_run(agent,'open')).state.value=='waiting'
         assert await store.find_active_run(agent,'ended') is None
         assert await store.find_active_run(agent,'pending') is None
+        assert await store.has_claimed_work(agent, 'claimed')
+        assert not await store.has_claimed_work(agent, 'queued')
+        assert not await store.has_claimed_work(agent, 'ended')
         monkeypatch.setattr(store,'list_messages',AsyncMock(side_effect=AssertionError('full Inbox read is forbidden')))
         monkeypatch.setattr(store,'find_active_run',AsyncMock(side_effect=AssertionError('N+1 history scans are forbidden')))
         monkeypatch.setattr(store,'current_lease',AsyncMock(side_effect=AssertionError('N+1 lease checks are forbidden')))

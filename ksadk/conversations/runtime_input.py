@@ -505,6 +505,10 @@ def _build_runner_request_payload(
         # (for example, its conversation approval profile) without leaking
         # caller public metadata into the agent payload.
         payload["request_metadata"] = dict(prepared.request_metadata)
+    uses_model_context = getattr(runner, "uses_ksadk_model_context", None)
+    if (prepared.langgraph_model_context is not None and callable(uses_model_context)
+            and uses_model_context() and prepared.resume_input is None):
+        payload["langgraph_model_context"] = dict(prepared.langgraph_model_context)
     # PR E：hosted pipeline 接管（最高优先级）。当 build_run_input 产出 assembled_input 时，
     # 用组装好的 system/input/history 直接覆盖 payload——它已含 compiled_prompt + working_state
     # + planner 决策后的有序 messages。此分支满足后不再走 PR B/D2（避免双重注入）。

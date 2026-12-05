@@ -36,12 +36,12 @@ agentengine run -i
 agentengine web . --no-open
 ```
 
-## 0.8.8：能力与接入
+## 0.8.9：能力与接入
 
-0.8.8 要求 Python 3.12+，内置 Web companion 为 `0.3.18`。
+0.8.9 要求 Python 3.12+，内置 Web companion 为 `0.3.22`。
 下表介绍本版本能力；安装前核对 GitHub Release 与两个 PyPI 发行包的版本。
 
-[0.8.8 升级指南](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/upgrade-0-8-8/)说明 Tunnel 迁移、Memory 历史兼容、依赖选择和聊天传输配置。正式 GitHub Release 发布前，0.8.8 仍为候选，评估时使用经过审核的 wheel。
+[0.8.8 升级指南](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/upgrade-0-8-8/)说明 Tunnel 迁移、Memory 历史兼容、依赖选择和聊天传输配置。0.8.9 新增长会话快照分页与内容分块、模型上下文压缩和多知识库检索，并修复 OAuth 恢复竞态；既有聊天、Tunnel、AG-UI/A2UI、A2A 和 API Key MCP 接入继续保留。正式发布前，评估 0.8.9 请使用经过审核的候选 wheel。
 
 | 能力 | 如何接入 |
 | --- | --- |

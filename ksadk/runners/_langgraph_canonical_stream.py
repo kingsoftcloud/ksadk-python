@@ -14,8 +14,8 @@ from ksadk.events.runtime_event import RuntimeEvent
 from ksadk.runners._langgraph_answer_contract import (
     has_explicit_answer_field,
     internal_model_event,
-    uses_explicit_answer_contract,
 )
+from ksadk.runners._langgraph_model_budget import model_budget_scope
 from ksadk.runners._langgraph_fresh_turn import fresh_memory_input, fresh_user_checkpoint
 from ksadk.runtime.skill_eval_result import skill_eval_response_fields
 from ksadk.runtime.timing import extract_timing
@@ -62,6 +62,7 @@ class _LangGraphCanonicalStreamMixin:
                 yield event
 
     @fresh_user_checkpoint
+    @model_budget_scope
     async def _stream_native_canonical_events(
         self, input_data: Dict[str, Any]
     ) -> AsyncIterator[RuntimeEvent]:
@@ -84,6 +85,7 @@ class _LangGraphCanonicalStreamMixin:
         from ksadk.events.canonical import (
             ErrorInfo,
             InteractionRequested,
+            ItemStarted,
             OutputRef,
             RunCompleted,
             RunFailed,
@@ -175,10 +177,8 @@ class _LangGraphCanonicalStreamMixin:
             state = resume_value
         elif is_resume and not is_gateway_approval_resume:
             state = self._unwrap_resume_value(resume_value)
-        elif self._has_prepare_state_hook():
-            state = self._prepare_state_with_hook(payload, session_id, history)
         else:
-            state = self._to_state(payload, history)
+            state = await self._prepare_new_turn_state(payload, session_id, history, config=config)
 
         if not is_resume and not is_checkpoint_resume:
             state = await fresh_memory_input(self._agent, config, state)
@@ -344,7 +344,6 @@ class _LangGraphCanonicalStreamMixin:
         from ksadk.runners._langgraph_final_answer import answer_update_fields
 
         updated_answer_fields: set[str] = set()
-        explicit_answer = uses_explicit_answer_contract(self._agent)
         explicit_snapshot_answer = has_explicit_answer_field(self._agent)
         final_result_fields: dict[str, Any] = {}
 
@@ -365,7 +364,7 @@ class _LangGraphCanonicalStreamMixin:
             run_stream = await self._agent.astream_events(stream_input, **stream_kwargs)
             async for event in adapter.stream_run(run_stream, adapter_context):
                 updated_answer_fields.update(answer_update_fields(event))
-                if (explicit_answer and event.source.metadata.get("channel") != "custom") or (
+                if (
                     explicit_snapshot_answer
                     and event.source.metadata.get("message_delivery") == "snapshot"
                 ):
@@ -374,6 +373,14 @@ class _LangGraphCanonicalStreamMixin:
                     # output when no model/custom text was streamed. Keep their
                     # snapshots observable and let final_answer_events select it.
                     event = internal_model_event(event)
+                if (isinstance(event, ItemStarted)
+                        and event.item_kind in {"message", "reasoning"}
+                        and event.source.metadata.get(
+                            "conversation_visibility", event.source.metadata.get("visibility")
+                        ) in {"internal", "hidden"}):
+                    # Explicitly private model calls cannot own the public
+                    # final answer or suppress the graph's fallback answer.
+                    event = event.model_copy(update={"phase": "commentary"})
                 if isinstance(event, RunInterrupted) or (
                     isinstance(event, RunProgress)
                     and authority is not None

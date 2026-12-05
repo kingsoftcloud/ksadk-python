@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -37,6 +36,7 @@ from ..invocation_identity import (
 from . import dependencies as deps
 from .checkpoint_resolution import _find_session_checkpoint
 from .common import _action_response
+from .local_kernel_control import resolve_local_responses_run_id
 from .models import (
     _MAX_PREVIEW_TOOL_RECEIPTS,
     _RUN_TERMINAL_STATUSES,
@@ -539,11 +539,16 @@ async def subscribe_run_events_action(
         invocation_identity=invocation_identity,
         history_only=True,
     )
+    stored_run_id = invocation_id
     if not await _session_contains_invocation(service, session_id, invocation_id):
-        raise HTTPException(
-            status_code=409,
-            detail="InvocationId does not belong to SessionId",
-        )
+        # The accepted Inbox command can identify the Run even before the
+        # worker writes its first event. Reconnect must not submit it again.
+        stored_run_id = await resolve_local_responses_run_id(session_id, invocation_id)
+        if stored_run_id is None:
+            raise HTTPException(
+                status_code=409,
+                detail="InvocationId does not belong to SessionId",
+            )
 
     async def event_generator() -> AsyncIterator[str]:
         last_seq_id = int(AfterSeqId or 0)
@@ -561,19 +566,30 @@ async def subscribe_run_events_action(
                 service,
                 session_id,
                 after_seq_id=last_seq_id,
-                invocation_id=invocation_id,
+                invocation_id=stored_run_id,
             )
             for event in events:
                 last_seq_id = max(last_seq_id, event.seq_id)
-                if event.invocation_id != invocation_id:
+                if event.invocation_id != stored_run_id:
                     continue
                 payload = _event_to_action_payload(event)
+                if stored_run_id != invocation_id:
+                    # Only the compatibility envelope uses the request ID.
+                    # Canonical event content retains the Kernel Run ID.
+                    payload["InvocationId"] = invocation_id
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 last_heartbeat_at = time.monotonic()
+                runtime_event = (event.content or {}).get("runtime_event")
                 if (
                     event.event_type == "run_status"
                     and str((event.content or {}).get("status") or "").strip().lower()
                     in _RUN_TERMINAL_STATUSES
+                ) or (
+                    event.event_type in {
+                        "run.completed", "run.failed", "run.canceled", "run.interrupted",
+                    }
+                    and isinstance(runtime_event, Mapping)
+                    and not runtime_event.get("parent_scope_id")
                 ):
                     yield "data: [DONE]\n\n"
                     return
@@ -583,7 +599,7 @@ async def subscribe_run_events_action(
                 latest_status = await _latest_invocation_status(
                     service,
                     session_id,
-                    invocation_id,
+                    stored_run_id,
                 )
                 last_terminal_check_at = now
                 if latest_status in _RUN_TERMINAL_STATUSES:

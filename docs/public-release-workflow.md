@@ -33,7 +33,40 @@
 5. GitHub Release 与 PyPI 包必须能追溯到同一个已审核 GitHub `main` 提交；Pages 文档独立部署。
 6. `.pypirc`、私有 registry 凭证、kubeconfig、真实 API key、临时 token 不得进入仓库。
 
-## 0.8.8 源码同步候选
+## 0.8.9 发布候选与合并前收尾
+
+本次 SDK 版本为 `0.8.9`，最低 Python 为 `3.12`，复用已发布的 `@kingsoftcloud/ksadk-web@0.3.22`，不创建新的 npm 版本。主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 同版本发布；两者提供同一 SDK 导入命名空间，用户选择其中一个安装。
+
+本次 OAuth 增量的运行时来源为 `d67e146e90c39f5397fe0ac8f16c61463db04f17`，保留此前会话、Tunnel、AG-UI/A2UI、A2A 及 MCP 修复。2026-12-02 基线 wheel 的数据库/框架矩阵、2026-12-04 的 Web 0.3.22 三实例复测及其验证边界见 `docs/maintainer-approval-record.md`；新旧来源的结果分别记录。测试通过不等于正式发布批准；当前配套 OAuth 协议一致性失败须先解决，依赖告警须有实际负责人的处置结论。
+
+本候选采用真实 GitHub 评论签核；所有代码、文档、版本和发布门禁准备均在同一个 PR 完成。最后只需同事签核、按保护规则审核并合并，无需再回写审批文件：
+
+1. 源码、版本元数据、README、CHANGELOG、接入/API/环境变量文档、发布说明草稿及已知限制齐备；内部候选与公开导出的功能代码一致，最终 CI 全部成功。
+2. 获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在 PR Conversation 留一条完整签核评论。PR 描述给出已填入最终 head SHA 的模板；同一人可承担三个角色。必须真实确认当前安全告警的处理结论，不能复制历史版本批准。0.3.22 本轮取消提示已实测正常，不再要求接受旧 0.3.21 的提示缺陷。
+3. 按现有保护完成独立 Approve、解决讨论并合入 main。签核后若有新提交，须更新签核到新 head 并重新审核；不能用旧 head 的评论放行。
+4. 可信发布 workflow 用只读 GitHub API 验证评论作者的实际权限、版本/角色/限制决定、精确 head、已合并 PR 的 main 归属及树内容、最终 PR CI；上传前重读评论，撤回或拒绝会阻止发布。有效审批记录在 runner 外置文件生成并通过原有门禁，证据作为工作流 artifact 保存，在正式 Release 归档。不提交 Approved 行，不需要更新旧来源仓库变量，不增加收尾 PR。
+
+评论必须以 `<!-- ksadk-release-signoff:v1 -->` 开始，包含一个 JSON 代码块。以下为格式说明；实际操作直接使用 PR 描述中已填最终 SHA 的模板。评论账号就是实际签核人，日期取 GitHub 记录，不代填其他人的账号：
+
+````text
+<!-- ksadk-release-signoff:v1 -->
+```json
+{
+  "version": "0.8.9",
+  "head_sha": "<最终 PR head 的完整 40 位 SHA>",
+  "roles": ["Maintainer", "Security reviewer", "Release owner"],
+  "decision": "Approved",
+  "accepted_limitations": ["studio-npm-audit-20261204"]
+}
+```
+````
+
+上述安全告警处置的含义在 `docs/maintainer-approval-record.md`，具体依赖告警附在 PR。不同意时改为 `Rejected` 或要求先修复；撤回用同一格式的 `Withdrawn` 新评论或编辑原评论。门禁不会把测试通过视为风险接受，也不会把 PR 作者或只读账号的评论作为独立签核；签核不能替代失败门禁的修复。
+合并后只执行既有发布动作：确认 main/合并提交的 CI 与 Pages，基于该 main 提交创建 `v0.8.9` tag 和 GitHub Release，使用 Trusted Publishing 发布两个 Python 发行包，并完成环境审批与发布后制品核验。发布负责人在 GitHub Release 记录 main SHA、tag、Web 版本、两份 Python 制品、测试结论和工作流链接；实际发布日期以 GitHub/PyPI 为准，不为补日期而另提源码 PR。发布流程不得跳过门禁。
+
+当前 `pypi` environment 的实际审批人应在发版前读取确认。2026-12-02 核对到的审批人为 `@AgentArcLab`；PR Approve 不代替 environment 的 Approve and deploy。受保护规则如果变化，按最新规则执行，不自行修改保护。
+
+## 0.8.8 源码同步记录（历史）
 
 当前候选由内部主干的新分支生成，再导出到基于 GitHub main 的公开分支，均通过 PR 审核。
 Tunnel 以内部已融合社区 PR #115 的统一实现为准。`protocol.py` 是唯一协议入口，不同时保留旧 `protocol/` 包；旧文档 URL 只引导到 `tool-tunnel`。清理仅针对候选中的已退休重复实现，内部 master 和已有分支保持保留。
@@ -56,8 +89,7 @@ SDK 发布证据 schema v3 仅包含实际执行的 SDK 门禁；已移出的 St
 覆盖都阻止候选交付。分支、现有工作目录和原工作区的未提交内容不在清理范围内。
 
 `docs/maintainer-approval-record.md` 必须记录当前版本；候选初始化时各正式 sign-off 保持
-Pending，不能复制上一版本的 Approved 行。真实负责人明确签核后，才可记录其账号、
-Approved、日期和审核依据。存在 Pending 时 `make public-publish-gate` 必须拒绝发布；
+Pending，不能复制上一版本的 Approved 行。使用 GitHub Sign-Off Policy 时，可信 workflow 从真实评论生成外置审批记录，经原门禁校验并归档；静态 Pending 文件或旧来源变量本身仍不能放行。未采用此策略的历史版本继续使用原来的文件签核门禁。
 签核不代替或跳过源码、构建、安装、完整预检及最终 PR 审核，也不授权自动发布。
 
 ## PostgreSQL 兼容检查
@@ -72,7 +104,10 @@ Memory 的 PostgreSQL 后端保留既有表、旧列与历史记录，只新增 
 测试包括旧表迁移、scope/tenant/workspace 隔离、TTL、软硬删除与并发更新。
 
 配套服务的跨仓检查可通过 `A2A_TEST_SERVER_REPO`、`A2A_TEST_GATEWAY_REPO` 指定已固定
-提交的本地 checkout；OAuth 协议镜像检查同样接受 `A2A_TEST_SERVER_REPO`。
+提交的本地 checkout。SDK 本地 OAuth 与平台 Broker 分别维护回调、客户端和授权范围策略，
+不以两个实现文件逐字节相同作为互通条件。SDK 门禁验证元数据发现、端点信任、显式
+客户端回调、最小授权范围、本地恢复及托管 Broker 请求/响应和签名绑定；托管 SDK 的
+实际 OAuth 授权、回调、工具调用及缓存复用仍须在配套预发平台验证。
 本地控制面/网关测试使用隔离的身份和模型 fixture，不等同于真实云端环境验收。
 
 ## 0.8.4 CI 与本地门禁分工
@@ -115,7 +150,7 @@ git diff --check
 
 如果本次需要绑定新的 UI 版本，确认 `KSADK_WEB_VERSION` 默认值、README、docs-site、approval record 都引用同一个 npm 版本。
 
-以下 Phase 2 是历史跨仓联合交付流程，适用于同时交付 SDK、Web、Hosted UI 和 Studio 的发布单元，不是本次复用 Web 0.3.18 的 SDK 0.8.8 发布前置。当前 SDK 本地证据为 schema v3，Studio 浏览器验收已迁入独立仓库；本次必须完成完整 `make public-preflight`、实际签核、最终 PR 审核及可信 PyPI 工作流门禁，不能以历史工具或空浏览器测试声明代替。
+以下 Phase 2 是历史跨仓联合交付流程，适用于同时交付 SDK、Web、Hosted UI 和 Studio 的发布单元，不是本次复用已发布 Web 0.3.22 的 SDK 0.8.9 发布前置。当前 SDK 本地证据为 schema v3，Studio 浏览器验收已迁入独立仓库；本次必须完成完整 `make public-preflight`、实际签核、最终 PR 审核及可信 PyPI 工作流门禁，不能以历史工具或空浏览器测试声明代替。
 
 若另行进行这种跨仓联合交付，Phase 2 要求在最终内部 `master` 提交上重新生成本地制品证据，并在 npm 包发布、Hosted UI 以 digest 部署、发布候选环境浏览器矩阵完成后运行：
 
@@ -189,7 +224,7 @@ make public-preflight
 make public-preflight PUBLIC_PREFLIGHT_MODE=source-sync
 ```
 
-默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.18`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `ksadk/studio/react-ui/vendor/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。Studio 通过 `npm ci` 安装同一正式版本；SDK 页面从经摘要校验的官方 npm 归档生成。下载缓存不能替代来源校验，校验失败不会回退到旧包。
+默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.22`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `ksadk/studio/react-ui/vendor/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。Studio 通过 `npm ci` 安装同一正式版本；SDK 页面从经摘要校验的官方 npm 归档生成。下载缓存不能替代来源校验，校验失败不会回退到旧包。
 
 默认发布包在冷缓存时需要访问 npm registry。受限网络环境可在联网机器提前下载并验证，
 将项目 `.cache/ksadk-web/` 中对应 SHA256 的归档缓存带入构建机；该路径命中后仍执行摘要校验。
@@ -265,12 +300,12 @@ git push github v<version>
 正式发布只走 `.github/workflows/publish-pypi.yml`：
 
 - 触发条件：GitHub Release `published` 或手动 `workflow_dispatch`。
-- 输入：`ksadk_web_version`、`approved_source_commit` 和 `publish_target`。
+- 输入：`ksadk_web_version`、`approved_source_commit` 和 `publish_target`。0.8.9 的评论签核策略自动从已签核合并 PR 解析实际发布来源，`approved_source_commit` 和旧仓库来源变量不作为该策略的放行依据；该输入仅保留给历史文件签核策略。
 - 正常发版使用 `publish_target=full`：公开候选须先通过完整本地 `make public-preflight`；workflow 再运行 `make public-preflight-publish` 和审批门禁，在首次上传前完成主包、`agentengine-sdk-python` 别名包的构建审计，然后发布两个发行包；文档独立部署。
 - 补发别名包使用 `publish_target=alias-only`：workflow 只跑公开审计、公开测试、别名包构建审计和 approval gate，只发布 `agentengine-sdk-python`，不重发 `ksadk`，也不部署 GitHub Pages。
 - workflow 先同步 npm registry 中的 UI 静态资源。
 - workflow 再按 `publish_target` 运行对应发布前检查。
-- workflow 再运行 `make public-publish-gate`，校验 approval record。
+- workflow 先解析真实 PR 签核，首次上传前再次解析并运行 `make public-publish-gate`，校验生成的审批记录；归档实际作者、权限、评论链接/摘要、源码与 CI 证据。发布执行时把审批证据保存在正式 Release Assets，避免只依赖有保留期限的 workflow artifact。
 - PyPI 上传使用 OIDC Trusted Publishing。
 - GitHub Pages 独立使用 `.github/workflows/pages.yml`，保留原来的 `docs-site` 构建步骤、目录和线上地址，不调用包发布任务。
 - 文档变更推送到 `main` 或已有部署权限的 `gh-pages` 分支时部署；候选文档通过专用 `gh-pages` 文档源分支更新，不修改 `main`，不改变现有 environment 规则。
@@ -294,7 +329,7 @@ PY
 
 一次正常公开发布的最短路径是：
 
-1. `ksadk-web` 合入 GitHub `main`，由 GitHub workflow 发布 npm。
+1. 确认所需 Web 已由 GitHub workflow 发布到 npm；复用既有版本时不重复发布。
 2. 内部 `ksadk-python/master` 记录版本、文档、approval evidence。
 3. 从内部 master 生成 clean export。
 4. 在 public candidate 运行 `make public-preflight`。

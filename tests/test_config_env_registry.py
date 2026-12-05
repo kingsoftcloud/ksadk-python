@@ -29,6 +29,8 @@ def test_env_registry_covers_ksadk_env_vars_in_source():
     # The broad source scan intentionally finds their constant names too, so keep
     # the exception explicit rather than documenting fictional configuration.
     non_environment_symbols = {
+        # SQL table name constant; not read from the process environment.
+        "KSADK_PG_ITEM_CHUNKS",
         "KSADK_DB_",  # Database phase environment-name prefix.
         "KSADK_SANDBOX_",  # Environment-name prefix, not a configurable key.
         "KSADK_LOCAL_PROCESS_",  # Local-process environment-name prefix.

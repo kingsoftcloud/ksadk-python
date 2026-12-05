@@ -269,7 +269,7 @@ def _project_tool_events(
     approval_responses: Mapping[str, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     projected: list[dict[str, Any]] = []
-    pending_calls: list[dict[str, Any]] = []
+    pending_calls: list[tuple[str, Any, dict[str, Any]]] = []
     pending_by_key: dict[str, dict[str, Any]] = {}
     seen_result_receipts: set[str] = set()
 
@@ -288,7 +288,7 @@ def _project_tool_events(
                 continue
             entry = _tool_event_from_call(event, metadata)
             projected.append(entry)
-            pending_calls.append(entry)
+            pending_calls.append((pair_key, metadata.get("run_id"), entry))
             if pair_key:
                 pending_by_key[pair_key] = entry
             continue
@@ -308,19 +308,22 @@ def _project_tool_events(
         pair_key = _tool_pair_key(metadata)
         match = pending_by_key.get(pair_key) if pair_key else None
         if match is None or match["Status"] != "running":
-            match = next(
-                (
-                    item
-                    for item in reversed(pending_calls)
-                    if item["Name"] == name and item["Status"] == "running"
-                ),
-                None,
-            )
+            # Old runtimes sometimes only recorded a tool name. Use it when
+            # the remaining association is unambiguous, never across known IDs.
+            candidates = [
+                item for key, run_id, item in pending_calls
+                if item["Name"] == name and item["Status"] == "running"
+                and not (pair_key.startswith("call:") and key.startswith("call:"))
+                and not (run_id and metadata.get("run_id") and run_id != metadata["run_id"])
+            ]
+            match = candidates[0] if len(candidates) == 1 else None
         if match is None:
             entry = _tool_event_from_call(event, metadata)
             projected.append(entry)
         else:
             entry = match
+            if result_call_id := _explicit_tool_call_id(metadata):
+                entry["ToolCallId"] = result_call_id
         output = metadata.get("tool_output", _event_text(event))
         entry["Status"] = (
             "failed" if metadata.get("tool_is_error") is True
@@ -335,13 +338,16 @@ def _project_tool_events(
     return projected
 
 
+def _explicit_tool_call_id(metadata: Mapping[str, Any]) -> Any:
+    receipt = metadata.get("tool_receipt")
+    return (metadata.get("call_id") or metadata.get("tool_call_id")
+            or (receipt.get("tool_call_id") if isinstance(receipt, Mapping) else None))
+
+
 def _tool_pair_key(metadata: Mapping[str, Any]) -> str:
-    call_id = metadata.get("call_id")
+    call_id = _explicit_tool_call_id(metadata)
     if call_id:
         return f"call:{call_id}"
-    tool_receipt = metadata.get("tool_receipt")
-    if isinstance(tool_receipt, Mapping) and tool_receipt.get("tool_call_id"):
-        return f"call:{tool_receipt['tool_call_id']}"
     run_id = metadata.get("run_id")
     if run_id:
         return f"run:{run_id}:{metadata.get('tool_name') or 'tool'}"
@@ -349,10 +355,7 @@ def _tool_pair_key(metadata: Mapping[str, Any]) -> str:
 
 
 def _tool_event_from_call(event: Mapping[str, Any], metadata: Mapping[str, Any]) -> dict[str, Any]:
-    tool_receipt = metadata.get("tool_receipt")
-    call_id = metadata.get("call_id") or metadata.get("run_id")
-    if not call_id and isinstance(tool_receipt, Mapping):
-        call_id = tool_receipt.get("tool_call_id")
+    call_id = _explicit_tool_call_id(metadata) or metadata.get("run_id")
     return {
         "SeqId": event.get("SeqId"),
         "Type": "tool_call",
@@ -696,12 +699,18 @@ def _normalize_canonical_event(
             part = parts[0] if isinstance(parts, list) and parts else {}
             call_id = part.get("call_id", "")
             result = part.get("result", "")
+            name = normalized_metadata.get("tool_name")
+            if not name and isinstance(source_metadata, Mapping):
+                name = source_metadata.get("tool_name")
+            name = name if isinstance(name, str) else ""
             normalized["EventType"] = "tool_result"
-            normalized["Content"] = {"call_id": call_id, "name": "", "result": result}
+            normalized["Content"] = {"call_id": call_id, "name": name, "result": result}
             normalized_metadata.update({
                 "call_id": call_id, "tool_output": result,
                 "tool_is_error": part.get("is_error") is True,
             })
+            if name:
+                normalized_metadata["tool_name"] = name
         elif item_kind == "data" and source.get("protocol") == "a2ui":
             source_metadata = source.get("metadata")
             if (

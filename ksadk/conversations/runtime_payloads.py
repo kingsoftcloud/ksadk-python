@@ -94,6 +94,9 @@ class PreparedConversationTurn:
     flush_before_compaction: bool = True
     provider_ref: str = "local-default"
     session_context: dict[str, Any] = field(default_factory=dict)
+    # Internal new-turn context consumed by the shared LangGraphRunner.
+    # Native graph state and model nodes do not need an SDK-specific schema.
+    langgraph_model_context: dict[str, Any] | None = None
 
 
 @dataclass
@@ -273,8 +276,9 @@ def build_chat_completions_payload(
     model: Optional[str],
     session_id: str,
     metadata: Mapping[str, Any] | None = None,
+    usage: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    usage = _chat_usage_payload(_usage_from_metadata(metadata))
+    usage = _chat_usage_payload(usage or _usage_from_metadata(metadata))
     payload = {
         "id": f"chatcmpl-{uuid.uuid4()}",
         "object": "chat.completion",

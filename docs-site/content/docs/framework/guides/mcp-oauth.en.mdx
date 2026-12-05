@@ -20,6 +20,21 @@ Install an SDK containing this capability and the LangGraph dependencies, such a
 and configure your model. Hosted use also requires the platform to enable a compatible Broker,
 Kernel, and workload projection; installing the SDK does not enable those platform services.
 
+## Authorization discovery and endpoint updates
+
+The SDK discovers the authorization server through MCP protected-resource metadata and uses its
+`authorization_endpoint`, `token_endpoint`, `registration_endpoint`, and `revocation_endpoint`
+after validating the issuer, HTTPS, and origin. Endpoint paths belong to the provider's metadata.
+Do not hardcode paths such as `/oauth/authorize` or infer MCP resource ownership from an authorization
+server path. Resource, scope, redirect URI, and PKCE checks remain independent.
+
+Local authorization opens and token refreshes rediscover metadata while reusing the registered client.
+Each authorization transaction retains its own metadata snapshot. If metadata changes when authorization
+is reopened, the pending transaction is cancelled and a new link uses a new transaction; callbacks do
+not use metadata refreshed for a later transaction. No new environment variable or credential-vault
+reset is required. Hosted use requires a compatible platform Broker that also accepts the provider's
+published endpoints; upgrading the SDK does not replace the platform's protocol implementation.
+
 ## Integrate a caller-owned graph
 
 Define your existing asynchronous LangChain chat model as `model` in the entry module, then add this graph.

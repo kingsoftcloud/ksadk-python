@@ -12,7 +12,7 @@ import sys
 from collections.abc import Mapping
 from typing import Any
 
-from ksadk.resource_runtime.contracts import ResourceConfig, validate_resource_bindings
+from ksadk.resource_runtime.contracts import ResourceConfig, collect_dataset_instructions, validate_resource_bindings
 from ksadk.resource_runtime.plugin_config import resource_plugin_config
 
 _SERVER_NAME = "platform-resources"
@@ -122,6 +122,11 @@ def project_managed_platform_resources(
     kb_items = [item for item in resources if item.binding.resource.kind == "knowledge-base"]
     if kb_items:
         kb_ids = [item.binding.resource.id for item in kb_items]
+        # Also collect additional_dataset_ids from single-binding multi-KB configs.
+        for item in kb_items:
+            kb_ids.extend(item.additional_dataset_ids)
+        # Deduplicate while preserving order (cross-binding shared datasets).
+        kb_ids = list(dict.fromkeys(kb_ids))
         first_kb = kb_items[0]
         policy = first_kb.retrieval
         projected_env.update(
@@ -135,11 +140,8 @@ def project_managed_platform_resources(
         )
         # Per-knowledge-base custom instructions from retrieval policy.
         for item in kb_items:
-            item_policy = item.retrieval
-            if item_policy is not None and item_policy.custom_instruction:
-                projected_env[f"KSADK_KB_INSTRUCTION_{item.binding.resource.id}"] = (
-                    item_policy.custom_instruction
-                )
+            for ds_id, instruction in collect_dataset_instructions(item).items():
+                projected_env[f"KSADK_KB_INSTRUCTION_{ds_id}"] = instruction
 
     for item in resources:
         resource = item.binding.resource

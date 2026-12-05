@@ -215,7 +215,6 @@ async def list_session_events_action(
     request: ListSessionEventsActionRequest,
     invocation_identity: PlatformIdentityContext = Depends(resolve_trusted_invocation_identity),
 ):
-    _executor, launch_context = get_runtime_execution()
     service = deps.resolve_session_service()
     session_id = str(request.SessionId or "").strip()
     event_types = request.EventTypes or None
@@ -223,6 +222,7 @@ async def list_session_events_action(
     if not session_id:
         # 未传 SessionId：返回该 agent 全部会话的事件（存储层跨会话查询，真分页无截断；
         # seq 游标是会话内序号，跨会话模式下不适用，直接忽略）
+        _executor, launch_context = get_runtime_execution()
         agent_id = str(request.AgentId or "").strip() or _runtime_agent_id(launch_context)
         session_ids = None
         if request.UserId is not None or not invocation_identity.is_empty:
@@ -321,6 +321,7 @@ async def list_session_events_action(
         checkpoint_ids=checkpoint_ids,
         from_start=forward,
         order_by_seq=seq_page,
+        invocation_id=request.InvocationId,
     )
     events = await _raw_event_page(service, query)
     if seq_page:
@@ -333,6 +334,7 @@ async def list_session_events_action(
             before_seq_id=snapshot_upper,
             event_types=event_types,
             checkpoint_ids=checkpoint_ids,
+            invocation_id=request.InvocationId,
         )
     )
     has_more = total > (request.Offset or 0) + len(events)
@@ -356,6 +358,7 @@ async def list_session_events_action(
             "BeforeSeqId": request.BeforeSeqId,
             "CheckpointIds": request.CheckpointIds,
             "EventTypes": request.EventTypes,
+            "HistoryViews": ["items-v1"],
             "HistoryEpoch": epoch,
             "SnapshotSeqId": snapshot_seq,
             "PersistenceDegraded": is_live,
@@ -426,6 +429,22 @@ async def list_session_messages_action(
     )
     snapshot_seq = (request.SnapshotSeqId if request.SnapshotSeqId is not None
                     else newest_seq)
+    if request.HistoryView == "items-v1":
+        from .history_items import read_item_page
+
+        data = await read_item_page(
+            request, service, epoch, newest_seq, invocation_identity.tenant_id,
+        )
+        current = await _require_identity_action_session(
+            service, session_id=request.SessionId, agent_id=request.AgentId, user_id=request.UserId,
+            invocation_identity=invocation_identity, history_only=True,
+        )
+        if _history_identity(service, current) != (epoch, is_live):
+            from ksadk.sessions.errors import HistoryReloadRequired
+            raise HistoryReloadRequired("History source changed during item read")
+        return _action_response("ListSessionMessages", {
+            **data, "PersistenceDegraded": is_live,
+        })
     if eligible(service, is_live):
         import json
         from starlette.responses import Response

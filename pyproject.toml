@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ksadk"
-version = "0.8.8"
+version = "0.8.9"
 description = "KsADK Agent Runtime Platform - unified runtime, debugging, deployment and observability for AI agents"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -134,7 +134,7 @@ langgraph = [
 ]
 # DeepAgents 支持（基于 LangGraph）
 deepagents = [
-    "deepagents>=0.6.2,<1.0.0; python_version >= '3.11'",
+    "deepagents>=0.6.8,<1.0.0; python_version >= '3.11'",
     "langgraph==1.2.15",
     "langchain>=1.3.14,<2.0.0",
     "langchain-openai>=1.4.0,<2.0.0",

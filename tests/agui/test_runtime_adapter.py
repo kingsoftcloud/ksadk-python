@@ -671,6 +671,32 @@ async def test_agui_first_user_turn_primes_session_title_metadata():
 
 
 @pytest.mark.asyncio
+async def test_agui_updates_prompt_and_reply_metadata_without_replaying_the_session(monkeypatch):
+    service = InMemorySessionService()
+    await service.create_session("agent", "user-1", "thread-1")
+    await service.update_session_metadata("thread-1", title="Saved title", title_source="user")
+    full_reads = []
+
+    async def unexpected_full_read(session_id):
+        full_reads.append(session_id)
+        raise AssertionError("turn metadata must not hydrate the transcript")
+
+    monkeypatch.setattr(service, "get_session", unexpected_full_read)
+    adapter = _Adapter()
+    adapter.streams["thread-1"] = _events(_text_completed("done", seq=1), _run_completed(seq=2))
+    agent = _agent_for(
+        adapter,
+        event_store_factory=lambda: RuntimeEventStore(service),
+        session_service_factory=lambda: service,
+    )
+    events = [event async for event in agent.run(_input())]
+    session = await service.get_session_metadata("thread-1")
+    assert events[-1].type.value == "RUN_FINISHED"
+    assert (session.last_prompt, session.summary, session.title) == ("hello", "done", "Saved title")
+    assert full_reads == []
+
+
+@pytest.mark.asyncio
 async def test_agui_interrupt_exposes_tool_context_for_an_actionable_card():
     adapter = _Adapter()
     adapter.streams["thread-1"] = _events(

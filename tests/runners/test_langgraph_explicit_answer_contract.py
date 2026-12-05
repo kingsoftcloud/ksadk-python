@@ -1,4 +1,4 @@
-"""Real graphs keep intermediate model text separate from declared answers."""
+"""Graph answer fields preserve streaming and explicit visibility controls."""
 
 import asyncio
 from types import SimpleNamespace
@@ -17,13 +17,12 @@ from ksadk.conversations.projector import project_conversation_item
 from ksadk.events.canonical import (
     ItemCompleted,
     ItemFailed,
-    ItemStarted,
     ItemUpdated,
     UsageReported,
 )
 from ksadk.events.content import TextContent
 from ksadk.events.reducer import StreamReducer
-from ksadk.runners._langgraph_answer_contract import uses_explicit_answer_contract
+from ksadk.runners._langgraph_answer_contract import has_explicit_answer_field
 from ksadk.runners._langgraph_output import extract_output
 from ksadk.runners.langgraph_runner import LangGraphRunner
 from ksadk.runtime.adapter import RunHandle
@@ -133,14 +132,16 @@ async def test_streamed_model_timeout_preserves_graph_recovery(tmp_path, catch_t
         ("answer", 0),
     ],
 )
-async def test_explicit_output_contract_suppresses_model_intermediates_and_publishes_answer(
+async def test_explicitly_hidden_model_preserves_final_output_and_tools(
     tmp_path,
     field,
     value,
 ):
     State = TypedDict("ExplicitAnswer", {field: object, "private_context": str}, total=False)
     private = '{"classification":"internal-selector","context":"not-an-answer"}'
-    model = FakeListChatModel(responses=[private])
+    model = FakeListChatModel(responses=[private]).with_config(
+        metadata={"conversation_visibility": "internal"}
+    )
 
     @tool
     def lookup() -> str:
@@ -163,7 +164,6 @@ async def test_explicit_output_contract_suppresses_model_intermediates_and_publi
     graph.add_edge("child", "publish")
     graph.add_edge("publish", END)
     compiled = graph.compile()
-    assert uses_explicit_answer_contract(compiled)
     events = await collect(compiled, tmp_path)
     assert events[-1].event_type == "run.completed"
     intermediate = [
@@ -176,10 +176,11 @@ async def test_explicit_output_contract_suppresses_model_intermediates_and_publi
     assert all(
         event.source.metadata["conversation_visibility"] == "internal" for event in intermediate
     )
-    assert all(
-        event.phase == "commentary" for event in intermediate if isinstance(event, ItemStarted)
-    )
     assert all(project_conversation_item(event).visibility == "internal" for event in intermediate)
+    assert all(
+        event.phase == "commentary"
+        for event in intermediate if event.event_type == "item.started"
+    )
     public = [
         event
         for event in events
@@ -204,7 +205,7 @@ async def test_explicit_output_contract_suppresses_model_intermediates_and_publi
 
 
 @pytest.mark.asyncio
-async def test_messages_state_retains_public_streamed_business_json(tmp_path, monkeypatch):
+async def test_messages_state_retains_public_streamed_business_json(tmp_path):
     expected = '{"resources":[{"id":"ordinary-json"}],"ok":true}'
     model = FakeListChatModel(responses=[expected])
 
@@ -216,7 +217,6 @@ async def test_messages_state_retains_public_streamed_business_json(tmp_path, mo
     builder.add_edge(START, "chat")
     builder.add_edge("chat", END)
     graph = builder.compile()
-    assert not uses_explicit_answer_contract(graph)
     rows = await collect(graph, tmp_path)
     deltas = [
         event for event in rows if isinstance(event, ItemUpdated) and event.item_kind == "message"
@@ -234,24 +234,9 @@ async def test_messages_state_retains_public_streamed_business_json(tmp_path, mo
     assert not any(
         event.source.metadata.get("conversation_visibility") == "internal" for event in deltas
     )
-    # Disable the new contract selector to exercise the preceding path. This
-    # proves the existing replace/replay text sequence was not changed here.
-    monkeypatch.setattr(
-        "ksadk.runners._langgraph_canonical_stream.uses_explicit_answer_contract", lambda _: False
-    )
-    baseline = await collect(graph, tmp_path)
-    assert await agui_text(baseline) == visible_text
-    baseline_deltas = [
-        event
-        for event in baseline
-        if isinstance(event, ItemUpdated) and event.item_kind == "message"
-    ]
-    assert [(event.op, event.update.text) for event in baseline_deltas] == [
-        (event.op, event.update.text) for event in deltas
-    ]
 
 
-def test_unknown_output_schemas_and_messages_contract_keep_existing_streaming():
+def test_snapshot_answer_schema_detection():
     def schema(properties):
         return SimpleNamespace(
             get_output_schema=lambda: SimpleNamespace(
@@ -262,12 +247,84 @@ def test_unknown_output_schemas_and_messages_contract_keep_existing_streaming():
     def unavailable():
         raise ValueError("custom schema cannot be exported")
 
-    assert not uses_explicit_answer_contract(SimpleNamespace())
-    assert not uses_explicit_answer_contract(SimpleNamespace(get_output_schema=unavailable))
-    assert not uses_explicit_answer_contract(schema(None))
-    assert not uses_explicit_answer_contract(schema({"private_context": {}}))
-    assert not uses_explicit_answer_contract(schema({"output": {}, "messages": {}}))
-    assert uses_explicit_answer_contract(schema({"answer": {}}))
+    assert not has_explicit_answer_field(SimpleNamespace())
+    assert not has_explicit_answer_field(SimpleNamespace(get_output_schema=unavailable))
+    assert not has_explicit_answer_field(schema(None))
+    assert not has_explicit_answer_field(schema({"private_context": {}}))
+    assert has_explicit_answer_field(schema({"output": {}, "messages": {}}))
+    assert has_explicit_answer_field(schema({"answer": {}}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["output", "answer"])
+async def test_answer_only_graph_does_not_infer_privacy_from_fields_or_json(tmp_path, field):
+    State = TypedDict("AnswerOnly", {field: str}, total=False)
+    expected = '{"classification":"business result"}'
+    model = FakeListChatModel(responses=[expected])
+
+    async def answer(_state):
+        response = await model.ainvoke("question")
+        return {field: response.content}
+
+    graph = StateGraph(State)
+    graph.add_node("answer", answer)
+    graph.add_edge(START, "answer")
+    graph.add_edge("answer", END)
+    events = await collect(graph.compile(), tmp_path)
+    assert await agui_text(events) == expected
+    deltas = [e for e in events if isinstance(e, ItemUpdated) and e.op == "append"]
+    assert len(deltas) > 1
+    assert all(project_conversation_item(e).visibility == "public" for e in deltas)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["output", "answer"])
+@pytest.mark.parametrize("hidden_metadata", [
+    {"conversation_visibility": "internal"},
+    {"conversation_visibility": "hidden"},
+    {"ksadk_output_visibility": "internal"},
+])
+async def test_answer_only_subgraph_streams_once_and_keeps_explicit_visibility(
+    tmp_path, field, hidden_metadata,
+):
+    State = TypedDict("AnswerOnly", {field: str}, total=False)
+    expected = "public streamed answer"
+    private = FakeListChatModel(responses=["private classifier"]).with_config(
+        metadata=hidden_metadata,
+    )
+    public = FakeListChatModel(responses=[expected], sleep=0.001)
+
+    async def classify(_state):
+        await private.ainvoke("classify")
+        return {}
+
+    async def answer(_state):
+        response = await public.ainvoke("answer")
+        return {field: response.content}
+
+    child = StateGraph(State)
+    child.add_node("answer", answer)
+    child.add_edge(START, "answer")
+    child.add_edge("answer", END)
+    parent = StateGraph(State)
+    parent.add_node("classify", classify)
+    parent.add_node("child", child.compile())
+    parent.add_edge(START, "classify")
+    parent.add_edge("classify", "child")
+    parent.add_edge("child", END)
+    events = await collect(parent.compile(), tmp_path)
+    deltas = [e for e in events if isinstance(e, ItemUpdated)
+              and e.item_kind == "message" and e.op == "append"
+              and project_conversation_item(e).visibility == "public"]
+    assert len(deltas) > 1
+    assert "".join(e.update.text for e in deltas) == expected
+    assert await agui_text(events) == expected
+    public_answers = [e for e in events if isinstance(e, ItemCompleted)
+                      and e.item_kind == "message"
+                      and project_conversation_item(e).visibility == "public"]
+    assert len(public_answers) == 1
+    assert events[-1].event_type == "run.completed"
+    assert events[-1].output_refs[0].item_id == public_answers[0].item_id
 
 
 @pytest.mark.parametrize(

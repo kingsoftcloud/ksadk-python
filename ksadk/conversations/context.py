@@ -22,6 +22,7 @@ CANONICAL_EVENT_TYPES = {
     "approval_request",
     "approval_response",
     "attachment_ref",
+    "progress",
     "reasoning",
     "run_status",
     "run_checkpoint",
@@ -87,6 +88,10 @@ def extract_event_text(event: SessionEvent) -> str:
     这里优先取 `agent_input`，因为它通常比展示给 UI 的 display text 更接近
     真实 prompt；如果没有，再退回到 parts/text。
     """
+    # Legacy progress rows can carry model-authored text for history replay.
+    # They contribute no model input, including when building a compaction prompt.
+    if str(event.event_type or "").strip().lower() == "progress":
+        return ""
     metadata = event.metadata or {}
     if metadata.get("agent_input"):
         return sanitize_event_text_for_context(metadata["agent_input"])

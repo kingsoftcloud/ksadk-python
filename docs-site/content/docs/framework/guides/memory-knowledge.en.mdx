@@ -284,3 +284,32 @@ When adding a memory or knowledge example to the public repository:
 <Callout type="warning">
 Examples should use fake data or public sample data. Treat logs, traces, memory snapshots, uploaded files, and knowledge base records as potentially sensitive until reviewed.
 </Callout>
+
+## Multiple datasets in a resource binding
+
+The 0.8.9 candidate supports up to nine additional datasets in one knowledge-base resource configuration. The primary dataset is binding.resource.id. Additional IDs must be unique; additionalRetrievals keys must belong to that list. Use customInstruction for dataset-specific retrieval guidance. This object belongs in the resource plugin config, not in model tool arguments. The deployment still supplies the connection and authentication. Omitting the new fields preserves the existing single-dataset configuration digest.
+
+```json
+{
+  "binding": {
+    "id": "knowledge",
+    "connectionRef": "configured-connection",
+    "resource": {
+      "kind": "knowledge-base",
+      "id": "dataset-main",
+      "region": "cn-beijing-6"
+    }
+  },
+  "retrieval": {
+    "customInstruction": "Search the primary documents."
+  },
+  "additionalDatasetIds": [
+    "dataset-extra"
+  ],
+  "additionalRetrievals": {
+    "dataset-extra": {
+      "customInstruction": "Search the supplementary documents."
+    }
+  }
+}
+```

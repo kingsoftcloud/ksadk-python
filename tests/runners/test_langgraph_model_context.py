@@ -1,0 +1,868 @@
+"""Native agents consume compacted inputs without SDK-specific state or node code."""
+
+from types import SimpleNamespace
+
+import pytest
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.types import interrupt
+
+from ksadk.runners.langgraph_runner import LangGraphRunner
+
+
+def runner(tmp_path, graph, hook=None):
+    result = LangGraphRunner(
+        SimpleNamespace(type=SimpleNamespace(value="langgraph")), str(tmp_path)
+    )
+    result._agent = graph
+    result._module = SimpleNamespace(ksadk_prepare_state=hook)
+    return result
+
+
+def payload(turn="turn-2"):
+    return {
+        "session_id": "session",
+        "invocation_id": turn,
+        "input": "same question",
+        "instructions": "current policy",
+        "history": [{"role": "user", "content": "obsolete raw history"}],
+        "langgraph_model_context": {
+            "version": 1,
+            "invocation_id": turn,
+            "history": [
+                {"role": "model", "content": "compressed summary"},
+                {"role": "user", "content": "same question"},
+                {"role": "model", "content": "last answer"},
+            ],
+        },
+    }
+
+
+@pytest.fixture(autouse=True)
+def environment(monkeypatch):
+    monkeypatch.setenv("KSADK_LANGGRAPH_AUTO_CHECKPOINT", "0")
+
+
+@pytest.mark.parametrize("entry", ["invoke", "stream", "canonical"])
+@pytest.mark.parametrize("checkpoint", [False, True])
+async def test_native_model_history_replaces_latest_messages_without_mutating_old_checkpoint(
+    tmp_path, entry, checkpoint
+):
+    received = []
+
+    async def chat(state):
+        messages = state["messages"]
+        received.append(messages)
+        model = FakeMessagesListChatModel(responses=[AIMessage(content="done")])
+        return {"messages": [await model.ainvoke(messages)]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", chat)
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    graph = builder.compile(checkpointer=InMemorySaver() if checkpoint else False)
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    if checkpoint:
+        await graph.ainvoke({"messages": [HumanMessage(content="obsolete raw history")]}, config)
+        old = await graph.aget_state(config)
+    received.clear()
+    data = payload()
+    if entry == "invoke":
+        await active.invoke({**data, "_ksadk_force_graph_invoke": True})
+    elif entry == "stream":
+        _ = [item async for item in active.stream(data)]
+    else:
+        _ = [item async for item in active.stream_canonical_events(data)]
+    assert [m.content for m in received[-1]] == [
+        "current policy",
+        "compressed summary",
+        "same question",
+        "last answer",
+        "same question",
+    ]
+    if checkpoint:
+        saved = await graph.aget_state(config)
+        assert saved.values["messages"][1].content == "compressed summary"
+        assert (await graph.aget_state(old.config)).values == old.values
+        assert len(saved.values["messages"]) == 6  # effective context + new answer
+
+
+async def test_sqlite_resume_uses_frozen_projection_and_preserves_tool_pair(tmp_path):
+    observed, executions = [], []
+
+    def call(state):
+        return {
+            "messages": [
+                AIMessage(content="", tool_calls=[{"id": "tool-1", "name": "lookup", "args": {}}])
+            ]
+        }
+
+    def tool(state):
+        decision = interrupt("approve")
+        executions.append(decision)
+        return {"messages": [ToolMessage(content="result", tool_call_id="tool-1")]}
+
+    async def answer(state):
+        messages = state["messages"]
+        observed.append(messages)
+        model = FakeMessagesListChatModel(responses=[AIMessage(content="finished")])
+        return {"messages": [await model.ainvoke(messages)]}
+
+    def graph(saver):
+        builder = StateGraph(MessagesState)
+        for name, node in [("call", call), ("tool", tool), ("answer", answer)]:
+            builder.add_node(name, node)
+        for a, b in [(START, "call"), ("call", "tool"), ("tool", "answer"), ("answer", END)]:
+            builder.add_edge(a, b)
+        return builder.compile(checkpointer=saver)
+
+    path = str(tmp_path / "graph.sqlite")
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        active = runner(tmp_path, graph(saver))
+        await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
+        config = await active._get_session_config("session")
+        pending = await active._agent.aget_state(config)
+        assert pending.interrupts
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        active = runner(tmp_path, graph(saver))
+        await active.invoke(
+            {
+                **payload("unrelated-new-turn"),
+                "resume": True,
+                "input": True,
+                "_ksadk_force_graph_invoke": True,
+            }
+        )
+        assert executions == [True]
+        assert [m.content for m in observed[0]][:5] == [
+            "current policy",
+            "compressed summary",
+            "same question",
+            "last answer",
+            "same question",
+        ]
+        assert observed[0][-2].tool_calls[0]["id"] == observed[0][-1].tool_call_id == "tool-1"
+        assert (await active._agent.aget_state(pending.config)).interrupts
+
+
+async def test_standard_graph_hook_still_maps_current_business_input(tmp_path):
+    captured = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: captured.append(state) or {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    hook_history = []
+
+    def hook(data, context):
+        hook_history.extend(context["history"])
+        return {"messages": [HumanMessage(content="hook-owned")]}
+
+    active = runner(tmp_path, builder.compile(), hook)
+    await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
+    assert captured[-1]["messages"][-1].content == "hook-owned"
+    assert captured[-1]["messages"][1].content == "compressed summary"
+    assert hook_history == payload()["history"]
+
+
+@pytest.mark.parametrize("kind", ["studio", "mcp"])
+async def test_sdk_model_nodes_consume_projection(tmp_path, monkeypatch, kind):
+    import importlib.util
+
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    received = []
+
+    class Capture(BaseCallbackHandler):
+        def on_chat_model_start(self, serialized, messages, **kwargs):
+            received.extend(messages)
+
+    model = FakeMessagesListChatModel(
+        responses=[AIMessage(content="answer")], callbacks=[Capture()]
+    )
+    if kind == "studio":
+        from ksadk.studio.runtime_source import _langgraph_source
+
+        monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
+        monkeypatch.setattr("langchain_openai.ChatOpenAI", lambda **kwargs: model)
+        path = tmp_path / "generated.py"
+        path.write_text(_langgraph_source("node policy", "test-model", "graph", [], []))
+        spec = importlib.util.spec_from_file_location("context_generated", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        graph = module.graph
+    else:
+        from ksadk.mcp_runtime.oauth import create_mcp_agent
+
+        graph = create_mcp_agent(model, mcp_servers=[], system_prompt="node policy")
+    active = runner(tmp_path, graph)
+    await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
+    contents = [m.content for m in received[-1]]
+    assert "compressed summary" in contents
+    assert "obsolete raw history" not in contents
+
+
+async def test_integrated_graph_does_not_require_prepare_hook_for_managed_saver(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("node", lambda state: {})
+    builder.add_edge(START, "node")
+    builder.add_edge("node", END)
+    active = runner(tmp_path, builder.compile())
+    active._module.ksadk_graph_factory = lambda *, checkpointer: builder.compile(
+        checkpointer=checkpointer
+    )
+    monkeypatch.setenv("KSADK_LANGGRAPH_AUTO_CHECKPOINT", "1")
+    monkeypatch.setenv("KSADK_LANGGRAPH_CHECKPOINT_DSN", "postgresql://fixture.invalid/test")
+    saver = InMemorySaver()
+    monkeypatch.setattr(
+        active, "_create_managed_postgres_saver", AsyncMock(return_value=(saver, None))
+    )
+    await active.prepare_runtime_capabilities()
+    assert active._agent.checkpointer is saver
+
+
+async def test_parallel_subgraphs_share_only_the_frozen_context(tmp_path):
+    seen = []
+
+    def chat(state):
+        seen.append([m.content for m in state["messages"]])
+        return {"messages": [AIMessage(content="child answer")]}
+
+    child = StateGraph(MessagesState)
+    child.add_node("chat", chat)
+    child.add_edge(START, "chat")
+    child.add_edge("chat", END)
+    parent = StateGraph(MessagesState)
+    for name in ("a", "b"):
+        parent.add_node(name, child.compile())
+        parent.add_edge(START, name)
+        parent.add_edge(name, END)
+    active = runner(tmp_path, parent.compile(checkpointer=InMemorySaver()))
+    await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert "compressed summary" in seen[0]
+    assert "child answer" not in seen[0]
+
+
+async def test_resume_only_saver_keeps_sdk_history_on_new_turn(tmp_path):
+    from ksadk.mcp_runtime.oauth.local.checkpoint import LocalInterruptSaver
+
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node(
+        "chat",
+        lambda state: seen.append(state["messages"]) or {"messages": [AIMessage(content="done")]},
+    )
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    async with LocalInterruptSaver.from_conn_string(str(tmp_path / "interrupts.sqlite")) as saver:
+        active = runner(tmp_path, builder.compile(checkpointer=saver))
+        for turn in ("first", "second"):
+            await active.invoke({**payload(turn), "_ksadk_force_graph_invoke": True})
+        assert len(seen[0]) == len(seen[1]) == 5
+        assert seen[-1][1].content == "compressed summary"
+
+
+async def test_projection_preserves_effective_attachment_context(tmp_path):
+    builder = StateGraph(MessagesState)
+    builder.add_node("node", lambda state: {})
+    builder.add_edge(START, "node")
+    builder.add_edge("node", END)
+    active = runner(tmp_path, builder.compile())
+    data = {
+        **payload(),
+        "attachments": [
+            {
+                "mime_type": "image/png",
+                "transport": "inline",
+                "data": "YQ==",
+                "display_name": "fixture.png",
+            }
+        ],
+        "current_attachments": [],
+    }
+    state = await active._prepare_new_turn_state(data, "session", [])
+    current = state["messages"][-1]
+    assert current.content[1]["image_url"]["url"] == "data:image/png;base64,YQ=="
+
+
+async def test_large_current_tool_result_is_not_silently_dropped(tmp_path):
+    builder = StateGraph(MessagesState)
+    builder.add_node("node", lambda state: {})
+    builder.add_edge(START, "node")
+    builder.add_edge("node", END)
+    active = runner(tmp_path, builder.compile())
+    state = await active._prepare_new_turn_state(payload(), "session", [])
+    call = AIMessage(content="", tool_calls=[{"id": "large", "name": "lookup", "args": {}}])
+    result = ToolMessage(content="x" * 200_000, tool_call_id="large")
+    state["messages"].extend([call, result])
+    assert state["messages"][-2:] == [call, result]
+
+
+async def test_compaction_keeps_native_retained_tool_turn_and_business_state(tmp_path):
+    from ksadk.runners._langgraph_context import TURN_KEY
+
+    class State(MessagesState):
+        order_id: str
+        visits: int
+
+    received = []
+
+    def chat(state):
+        received.append(state)
+        return {"messages": [AIMessage(content="done")], "visits": state.get("visits", 0) + 1}
+
+    builder = StateGraph(State)
+    builder.add_node("chat", chat)
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    kept = [
+        HumanMessage(content="retained", response_metadata={TURN_KEY: "kept-turn"}),
+        AIMessage(content="", tool_calls=[{"id": "call-1", "name": "lookup", "args": {}}]),
+        ToolMessage(content="native tool result", tool_call_id="call-1"),
+        AIMessage(content="retained answer"),
+    ]
+    await graph.aupdate_state(
+        config,
+        {
+            "messages": [HumanMessage(content="obsolete"), AIMessage(content="old answer"), *kept],
+            "order_id": "order-123",
+            "visits": 7,
+        },
+    )
+    old = await graph.aget_state(config)
+    tail = [
+        {"role": "user", "content": "retained"},
+        {"role": "model", "content": "retained answer"},
+    ]
+    data = payload()
+    data["langgraph_model_context"].update(
+        {
+            "history": [{"role": "model", "content": "summary"}, *tail],
+            "turns": [{"invocation_id": "kept-turn", "history": tail}],
+        }
+    )
+    await active.invoke({**data, "_ksadk_force_graph_invoke": True})
+    assert [m.content for m in received[-1]["messages"]] == [
+        "current policy",
+        "summary",
+        "retained",
+        "",
+        "native tool result",
+        "retained answer",
+        "same question",
+    ]
+    saved = await graph.aget_state(config)
+    assert saved.values["order_id"] == "order-123"
+    assert saved.values["visits"] == 8
+    assert (await graph.aget_state(old.config)).values == old.values
+
+
+async def test_checkpoint_only_history_is_preserved_without_a_session_summary(tmp_path):
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: seen.append(state["messages"]) or {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    await graph.aupdate_state(
+        config, {"messages": [HumanMessage(content="checkpoint-only"), AIMessage(content="answer")]}
+    )
+    data = payload()
+    data["langgraph_model_context"].update(history=[], uncompacted=True)
+    await active.invoke({**data, "_ksadk_force_graph_invoke": True})
+    assert [m.content for m in seen[-1]] == [
+        "current policy",
+        "checkpoint-only",
+        "answer",
+        "same question",
+    ]
+
+
+async def test_nonstandard_state_keeps_custom_hook_contract(tmp_path):
+    from typing import TypedDict
+
+    class State(TypedDict):
+        query: str
+        context: list
+
+    seen = []
+    builder = StateGraph(State)
+    builder.add_node("chat", lambda state: seen.append(state) or {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+
+    def hook(data, context):
+        return {"query": data["input"], "context": context["history"]}
+
+    active = runner(tmp_path, builder.compile(checkpointer=InMemorySaver()), hook)
+    await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
+    assert seen[-1] == {"query": "same question", "context": payload()["history"]}
+
+
+async def test_deepagents_native_summary_keeps_its_checkpoint_cutoff(tmp_path):
+    from deepagents import create_deep_agent
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    from ksadk.runners.deepagents_runner import DeepAgentsRunner
+
+    seen = []
+
+    class Capture(BaseCallbackHandler):
+        def on_chat_model_start(self, serialized, messages, **kwargs):
+            seen.extend(messages)
+
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    graph = create_deep_agent(
+        model=Model(responses=[AIMessage(content="done")], callbacks=[Capture()]),
+        checkpointer=InMemorySaver(),
+    )
+    active = DeepAgentsRunner(
+        SimpleNamespace(type=SimpleNamespace(value="deepagents")), str(tmp_path)
+    )
+    active._agent = graph
+    config = await active._get_session_config("session")
+    await graph.aupdate_state(
+        config,
+        {
+            "messages": [HumanMessage(content="old question"), AIMessage(content="old answer")],
+            "_summarization_event": {
+                "summary_message": HumanMessage(content="native summary"),
+                "cutoff_index": 2,
+                "file_path": "/fixture/history.md",
+            },
+        },
+        as_node="model",
+    )
+    assert not active.uses_ksadk_model_context()
+    await active.invoke(
+        {
+            "session_id": "session",
+            "input": "new question",
+            "history": [{"role": "model", "content": "SDK history must not be appended"}],
+            "_ksadk_force_graph_invoke": True,
+        }
+    )
+    contents = [m.content for m in seen[-1]]
+    assert "native summary" in contents
+    assert contents.count("new question") == 1
+    assert "old question" not in contents
+    assert "SDK history must not be appended" not in contents
+    saved = await graph.aget_state(config)
+    assert saved.values["_summarization_event"]["cutoff_index"] == 2
+    assert saved.values["messages"][0].content == "old question"
+
+
+async def test_explicit_langchain_summarizer_remains_in_control(tmp_path):
+    from langchain.agents import create_agent
+    from langchain.agents.middleware import SummarizationMiddleware
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    seen = []
+
+    class Capture(BaseCallbackHandler):
+        def on_chat_model_start(self, serialized, messages, **kwargs):
+            seen.extend(messages)
+
+    graph = create_agent(
+        FakeMessagesListChatModel(
+            responses=[AIMessage(content="answer") for _ in range(4)], callbacks=[Capture()]
+        ),
+        middleware=[
+            SummarizationMiddleware(
+                model=FakeMessagesListChatModel(responses=[AIMessage(content="native summary")]),
+                trigger=("messages", 4),
+                keep=("messages", 2),
+            )
+        ],
+        checkpointer=InMemorySaver(),
+    )
+    active = runner(tmp_path, graph)
+    assert not active.uses_ksadk_model_context()
+    for index in range(4):
+        await active.invoke(
+            {
+                "session_id": "session",
+                "input": f"new-{index}",
+                "history": [{"role": "model", "content": "duplicate history"}] if index else [],
+                "_ksadk_force_graph_invoke": True,
+            }
+        )
+    assert any("native summary" in str(m.content) for m in seen[-1])
+    assert not any(m.content == "duplicate history" for m in seen[-1])
+    assert sum(m.content == "new-3" for m in seen[-1]) == 1
+
+
+async def test_request_can_supply_history_missing_from_checkpoint(tmp_path):
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: seen.append(state["messages"]) or {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    await graph.aupdate_state(
+        config,
+        {
+            "messages": [
+                HumanMessage(content="old"),
+                AIMessage(content="answer"),
+            ]
+        },
+    )
+    data = payload()
+    data["langgraph_model_context"].update(
+        uncompacted=True,
+        history=[
+            {"role": "user", "content": "old"},
+            {"role": "model", "content": "answer"},
+            {"role": "user", "content": "imported"},
+            {"role": "model", "content": "imported answer"},
+        ],
+    )
+    await active.invoke({**data, "_ksadk_force_graph_invoke": True})
+    assert [m.content for m in seen[-1]] == [
+        "current policy",
+        "old",
+        "answer",
+        "imported",
+        "imported answer",
+        "same question",
+    ]
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+@pytest.mark.parametrize("append_current", [False, True])
+async def test_existing_full_history_hook_keeps_business_context_without_duplication(
+    tmp_path, checkpoint, append_current
+):
+    class State(MessagesState):
+        business_history: list
+
+    seen = []
+    builder = StateGraph(State)
+    builder.add_node("chat", lambda state: seen.append(state) or {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+
+    def hook(data, context):
+        history = context["history"]
+        messages = [HumanMessage(content=row["content"]) for row in history]
+        if append_current:
+            messages.append(HumanMessage(content=data["input"]))
+        return {"messages": messages, "business_history": history}
+
+    active = runner(
+        tmp_path, builder.compile(checkpointer=InMemorySaver() if checkpoint else False), hook
+    )
+    data = payload()
+    data["history"] = [
+        {"role": "user", "content": "obsolete raw history"},
+        {"role": "user", "content": "same question"},
+    ]
+    await active.invoke({**data, "_ksadk_force_graph_invoke": True})
+    assert seen[-1]["business_history"] == data["history"]
+    assert [m.content for m in seen[-1]["messages"]] == [
+        "current policy",
+        "compressed summary",
+        "same question",
+        "last answer",
+        "same question",
+    ]
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+@pytest.mark.parametrize("mode", ["missing", "empty", "known_history", "overwrite"])
+async def test_business_hook_cannot_override_sdk_messages(tmp_path, checkpoint, mode):
+    from langgraph.types import Overwrite
+
+    class State(MessagesState):
+        query: str
+
+    seen = []
+    builder = StateGraph(State)
+    builder.add_node("chat", lambda state: seen.append(state) or {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+
+    def hook(data, context):
+        state = {"query": "business:" + data["input"]}
+        if mode != "missing":
+            messages = [] if mode == "empty" else [HumanMessage(content="obsolete raw history")]
+            state["messages"] = Overwrite(messages) if mode == "overwrite" else messages
+        return state
+
+    active = runner(
+        tmp_path, builder.compile(checkpointer=InMemorySaver() if checkpoint else False), hook
+    )
+    await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
+    assert seen[-1]["query"] == "business:same question"
+    assert [m.content for m in seen[-1]["messages"]] == [
+        "current policy",
+        "compressed summary",
+        "same question",
+        "last answer",
+        "same question",
+    ]
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+@pytest.mark.parametrize("extra_text", [False, True])
+async def test_hook_prompt_multimodal_input_and_business_fields_survive(
+    tmp_path, checkpoint, extra_text
+):
+    from langchain_core.messages import SystemMessage
+
+    class State(MessagesState):
+        order_id: str
+        attachments: list
+
+    seen = []
+    builder = StateGraph(State)
+    builder.add_node("chat", lambda state: seen.append(state) or {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}
+
+    def hook(data, context):
+        return {
+            "order_id": "order-1",
+            "attachments": [{"name": "business-file"}],
+            "messages": [
+                SystemMessage(content="legacy system policy"),
+                HumanMessage(content="obsolete raw history"),
+                HumanMessage(
+                    content=[
+                        {"type": "text", "text": data["input"]},
+                        image,
+                        *([{"type": "text", "text": "OCR context"}] if extra_text else []),
+                    ]
+                ),
+            ],
+        }
+
+    active = runner(
+        tmp_path, builder.compile(checkpointer=InMemorySaver() if checkpoint else False), hook
+    )
+    if checkpoint:
+        config = await active._get_session_config("session")
+        await active._agent.aupdate_state(
+            config,
+            {
+                "messages": [
+                    SystemMessage(content="legacy system policy"),
+                    HumanMessage(content="obsolete raw history"),
+                ]
+            },
+        )
+    for turn in ("one", "two"):
+        await active.invoke({**payload(turn), "_ksadk_force_graph_invoke": True})
+        messages = seen[-1]["messages"]
+        assert sum(m.content == "legacy system policy" for m in messages) == 1
+        assert any(m.content == "current policy" for m in messages)
+        assert messages[-1].content == [
+            {"type": "text", "text": "same question"},
+            image,
+            *([{"type": "text", "text": "OCR context"}] if extra_text else []),
+        ]
+        assert not any(m.content == "obsolete raw history" for m in messages)
+        assert seen[-1]["order_id"] == "order-1"
+        assert seen[-1]["attachments"] == [{"name": "business-file"}]
+
+
+@pytest.mark.parametrize("format", ["text", "blocks", "overwrite"])
+@pytest.mark.parametrize("preassigned", [False, True])
+async def test_text_hook_cannot_drop_sdk_attachment_or_mutate_shared_messages(
+    tmp_path, format, preassigned
+):
+    from langchain_core.messages import SystemMessage
+    from langgraph.types import Overwrite
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    content = "same question" if format == "text" else [{"type": "text", "text": "same question"}]
+    original = HumanMessage(content=content, **({"id": "caller-user"} if preassigned else {}))
+    policy = SystemMessage(
+        content="current policy", **({"id": "caller-policy"} if preassigned else {})
+    )
+    # Newer LangChain versions assign IDs during construction. The SDK must
+    # preserve caller objects whether their IDs were supplied or generated.
+    original_ids = (original.id, policy.id)
+    messages = [policy, original]
+    active = runner(
+        tmp_path,
+        builder.compile(),
+        lambda *_: {
+            "messages": Overwrite(messages) if format == "overwrite" else messages,
+        },
+    )
+    data = {
+        **payload(),
+        "attachments": [
+            {
+                "mime_type": "image/png",
+                "transport": "inline",
+                "data": "YQ==",
+                "display_name": "fixture.png",
+            }
+        ],
+    }
+    result = await active._prepare_new_turn_state(data, "session", [])
+    current = result["messages"][-1]
+    assert current.content == [
+        {"type": "text", "text": "same question"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}},
+    ]
+    assert sum(m.content == "current policy" for m in result["messages"]) == 1
+    assert original.content == content
+    assert (original.id, policy.id) == original_ids
+
+
+async def test_hook_in_place_message_edit_cannot_change_sdk_input_snapshot(tmp_path):
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+
+    def hook(data, context):
+        data["messages"][0].content = "hook reloaded old history"
+        return {"messages": []}
+
+    active = runner(tmp_path, builder.compile(), hook)
+    data = {**payload(), "messages": [HumanMessage(content="same question")]}
+    result = await active._prepare_new_turn_state(data, "session", [])
+    assert [m.content for m in result["messages"]] == [
+        "current policy",
+        "compressed summary",
+        "same question",
+        "last answer",
+        "same question",
+    ]
+
+
+async def test_hook_replaying_completed_turn_cannot_reuse_its_image_as_current(tmp_path):
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    active = runner(
+        tmp_path,
+        builder.compile(),
+        lambda *_: {
+            "messages": [
+                HumanMessage(
+                    content=[
+                        {"type": "text", "text": "same question"},
+                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}},
+                    ]
+                ),
+                AIMessage(content="old answer"),
+            ]
+        },
+    )
+    result = await active._prepare_new_turn_state(payload(), "session", [])
+    assert result["messages"][-1].content == "same question"
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+@pytest.mark.parametrize("kind", ["stategraph", "create_agent"])
+@pytest.mark.parametrize("mode", ["rewrite", "image_only"])
+async def test_legacy_hook_current_input_needs_no_original_text_anchor(
+    tmp_path, checkpoint, mode, kind
+):
+    from langchain_core.messages import SystemMessage
+
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: seen.append(state) or {})
+    builder.add_edge(START, "chat")
+    builder.add_edge("chat", END)
+    content = (
+        "Translated and enriched question"
+        if mode == "rewrite"
+        else [{"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}]
+    )
+
+    def hook(data, context):
+        return {
+            "messages": [
+                SystemMessage(content="hook policy"),
+                HumanMessage(content="obsolete raw history"),
+                HumanMessage(content=content),
+            ]
+        }
+
+    saver = InMemorySaver() if checkpoint else False
+    if kind == "create_agent":
+        from langchain.agents import create_agent
+        from langchain_core.callbacks import BaseCallbackHandler
+
+        class Capture(BaseCallbackHandler):
+            def on_chat_model_start(self, serialized, messages, **kwargs):
+                seen.extend({"messages": row} for row in messages)
+
+        graph = create_agent(
+            FakeMessagesListChatModel(
+                responses=[AIMessage(content="done") for _ in range(2)], callbacks=[Capture()]
+            ),
+            checkpointer=saver,
+        )
+    else:
+        graph = builder.compile(checkpointer=saver)
+    active = runner(tmp_path, graph, hook)
+    for turn in ("first", "second"):
+        await active.invoke({**payload(turn), "_ksadk_force_graph_invoke": True})
+        assert seen[-1]["messages"][-1].content == content
+        assert not any(m.content == "obsolete raw history" for m in seen[-1]["messages"])
+        assert sum(m.content == "compressed summary" for m in seen[-1]["messages"]) == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "rewritten current",
+        [{"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}],
+    ],
+)
+async def test_hook_transformed_input_is_frozen_across_native_resume(tmp_path, content):
+    calls, seen = [], []
+    builder = StateGraph(MessagesState)
+
+    def wait(state):
+        assert interrupt("approve") is True
+        seen.append(state["messages"])
+        return {"messages": [AIMessage(content="done")]}
+
+    builder.add_node("wait", wait)
+    builder.add_edge(START, "wait")
+    builder.add_edge("wait", END)
+
+    def hook(data, context):
+        calls.append(data["input"])
+        return {"messages": [HumanMessage(content=content)]}
+
+    active = runner(tmp_path, builder.compile(checkpointer=InMemorySaver()), hook)
+    await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
+    await active.invoke(
+        {**payload("resume-turn"), "resume": True, "input": True, "_ksadk_force_graph_invoke": True}
+    )
+    assert calls == ["same question"]
+    assert seen[-1][-1].content == content

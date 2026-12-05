@@ -42,6 +42,7 @@ from ksadk.conversations.semantic_summary import (
     summarize_compaction,
 )
 from ksadk.sessions import SessionEvent, resolve_session_service
+from ksadk.sessions.model_history import read_model_history
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +214,7 @@ async def preview_auto_compaction(
     model_metadata: Mapping[str, Any] | None = None,
     session_service_provider: Callable[[], Any] | None = None,
     prompt_integration_mode: str = "",
+    compaction_owner: str = "",
 ) -> CompactionPlan:
     """在真正写入 turn 之前预估是否会触发自动压缩。
 
@@ -276,13 +278,14 @@ async def preview_auto_compaction(
         attachments=effective_attachments,
         attachment_results=effective_attachment_results,
     )
-    events = await service.get_events(session_id)
+    events = await read_model_history(service, session_id)
     return _plan_compaction(
         events,
         model=model,
         model_metadata=resolved_model_metadata,
         pending_events=[pending_event],
         prompt_integration_mode=prompt_integration_mode,
+        compaction_owner=compaction_owner,
     )
 
 
@@ -370,6 +373,7 @@ async def compact_conversation_history(
     session_service_provider: Callable[[], Any] | None = None,
     prompt_integration_mode: str = "",
     compaction_owner: str = "",
+    preloaded_events: list[SessionEvent] | None = None,
 ) -> SessionEvent | None:
     """把旧轮次折叠为 checkpoint。
 
@@ -380,7 +384,7 @@ async def compact_conversation_history(
     """
     provider = session_service_provider or resolve_session_service
     service = provider()
-    events = await service.get_events(session_id)
+    events = preloaded_events if preloaded_events is not None else await read_model_history(service, session_id)
     header_reader = getattr(service, "get_session_header", None) or getattr(
         service, "get_session_metadata", None) or service.get_session
     session = await header_reader(session_id)

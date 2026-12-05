@@ -108,6 +108,7 @@ class PostgresKernelEventLog:
         workspace_id: str = "default",
     ) -> None:
         self._pool = pool
+        self._history_insert_fields = None
         self._namespace = namespace.strip() or "default"
         self._tenant_id = tenant_id.strip() or "default"
         self._workspace_id = workspace_id.strip() or "default"
@@ -149,15 +150,22 @@ class PostgresKernelEventLog:
         )
         seq = int(next_seq or 1)
         packed.bind_seq_id(seq)  # 把物理 seq 绑定回 runtime/session envelope 内容
+        # Standalone ingress may connect to a previous Session schema during rollout.
+        # Decide once per writer; legacy INSERTs keep working until its next restart.
+        if self._history_insert_fields is None:
+            from ksadk.sessions._postgres_schema import history_item_insert_fields
+
+            self._history_insert_fields = await history_item_insert_fields(connection)
+        history_column, history_value = self._history_insert_fields
         inserted = await connection.fetchrow(
             f"""
             INSERT INTO {KSADK_PG_EVENTS_TABLE} (
                 namespace, tenant_id, workspace_id, id, session_id, author,
                 event_type, content_json, timestamp, state_delta_json,
-                seq_id, invocation_id, metadata_json
+                seq_id, invocation_id, metadata_json{history_column}
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
-                '{{}}'::jsonb, $10, $11, $12::jsonb
+                '{{}}'::jsonb, $10, $11, $12::jsonb{history_value}
             )
             ON CONFLICT (namespace, id) DO NOTHING
             RETURNING seq_id, timestamp
@@ -337,6 +345,7 @@ class PostgresKernelEventLog:
                            COALESCE(octet_length(metadata_json::text),0) + 1024 AS bytes
                     FROM {KSADK_PG_EVENTS_TABLE}
                     WHERE namespace=$1 AND session_id=$2 AND seq_id>$3
+                      AND metadata_json @> '{{"ksadk_session_event_envelope": true}}'::jsonb
                     ORDER BY seq_id LIMIT $4
                 ), measured AS (
                     SELECT *,ROW_NUMBER() OVER (ORDER BY seq_id) AS position,
@@ -763,6 +772,28 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             )
         return self._row_to_message(row)
 
+    async def history_input_chunks(
+        self, accepted: dict[str, str], *, tenant_id: str, agent_instance_id: str,
+        session_id: str, offset: int, limit: int,
+    ) -> dict[str, tuple[str, int | None]]:
+        """Read only the caller-visible content from verified enqueue commands."""
+        async with self._connection() as connection:
+            rows = await connection.fetch("""
+                SELECT message_id::text AS id,
+                       substring((payload->'payload'->'content')::text FROM $7::integer FOR $8::integer) AS part
+                FROM kernel_inbox
+                JOIN unnest($1::uuid[], $2::text[]) AS accepted(id, cmd)
+                  ON message_id=accepted.id AND payload->>'command_id'=accepted.cmd
+                WHERE tenant_id=$3 AND agent_instance_id=$4 AND session_id=$5
+                  AND payload->>'command_type'='enqueue' AND payload->>'tenant_id'=$6
+                  AND payload->>'agent_instance_id'=$4 AND payload->>'session_id'=$5
+            """, list(accepted), list(accepted.values()), self.tenant_id, agent_instance_id,
+                session_id, tenant_id, offset + 1, limit + 1)
+        return {
+            row["id"]: (row["part"][:limit], offset + limit if len(row["part"]) > limit else None)
+            for row in rows if row["part"] is not None
+        }
+
     async def load_messages_for_history(
         self, message_ids: list[str], *, tenant_id: str, agent_instance_id: str,
         session_id: str,
@@ -1141,6 +1172,16 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                 )
             )
 
+    async def has_claimed_work(self, agent_instance_id: str, session_id: str) -> bool:
+        """Observe a Worker claim before its Run reaches the active query."""
+        async with self._connection() as connection:
+            return bool(await connection.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM kernel_inbox WHERE agent_instance_id=$1"
+                " AND tenant_id=$2 AND (session_namespace=$3 OR session_namespace IS NULL)"
+                " AND session_id=$4 AND status='claimed')",
+                agent_instance_id, self.tenant_id, self._events._namespace, session_id,
+            ))
+
     async def find_active_run(
         self, agent_instance_id: str, session_id: str | None = None
     ) -> RunRecord | None:
@@ -1509,6 +1550,42 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             metadata=json.loads(row["metadata"]),
         )
 
+    async def history_input_command_ids(
+        self, run_ids: list[str], *, agent_instance_id: str, session_id: str,
+    ) -> dict[str, str]:
+        """Return only the stable command identity, without loading run metadata blobs."""
+        async with self._connection() as connection:
+            rows = await connection.fetch("""
+                SELECT run_id, metadata->>'command_id' AS cmd FROM kernel_runs
+                WHERE run_id=ANY($1::text[]) AND tenant_id=$2
+                  AND agent_instance_id=$3 AND session_id=$4
+                  AND length(metadata->>'command_id') BETWEEN 1 AND 128
+            """, run_ids, self.tenant_id, agent_instance_id, session_id)
+        return {row["run_id"]: row["cmd"] for row in rows}
+
+    async def history_input_start_seq(
+        self, command_id: str, *, agent_instance_id: str, session_id: str,
+        after_seq_id: int, before_seq_id: int,
+    ) -> int | None:
+        """Locate the durable acceptance in its Session sequence space."""
+        async with self._connection() as connection:
+            return await connection.fetchval(f"""
+                SELECT e.seq_id
+                FROM kernel_inbox AS i
+                JOIN {KSADK_PG_EVENTS_TABLE} AS e
+                  ON e.namespace=$1 AND e.session_id=i.session_id AND e.seq_id=i.accepted_seq
+                WHERE i.tenant_id=$2 AND i.agent_instance_id=$3 AND i.session_id=$4
+                  AND i.session_namespace=$1 AND i.payload->>'command_id'=$5
+                  AND i.accepted_seq>$6 AND i.accepted_seq<$7
+                  AND e.event_type='control.command_accepted'
+                  AND e.content_json#>>'{{session_event,family}}'='control'
+                  AND e.content_json#>>'{{session_event,payload,command_id}}'=$5
+                  AND e.content_json#>>'{{session_event,payload,message_id}}'=i.message_id::text
+                  AND e.content_json#>>'{{session_event,payload,command_type}}'='enqueue'
+                ORDER BY e.seq_id DESC LIMIT 1
+            """, self._events._namespace, self.tenant_id, agent_instance_id, session_id,
+                command_id, after_seq_id, before_seq_id)
+
     async def load_runs_for_history(
         self, run_ids: list[str], *, tenant_id: str, agent_instance_id: str,
         session_id: str,
@@ -1670,6 +1747,8 @@ class PostgresFencedSessionEventStore:
     :class:`PostgresAgentKernelStore` 的 writer 事务内联处理；独立调用时
     走 event log 自开事务。
     """
+
+    subscription_cursor_chain = True
 
     def __init__(self, store: "PostgresAgentKernelStore") -> None:
         self._store = store

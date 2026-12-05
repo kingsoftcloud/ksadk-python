@@ -20,6 +20,7 @@ from ksadk.runners._langgraph_checkpoint_binding import (
     bind_native_checkpointer,
 )
 from ksadk.runners._langgraph_factory import LangGraphFactoryMixin
+from ksadk.runners._langgraph_model_budget import model_budget_scope
 from ksadk.runners._langgraph_fresh_turn import fresh_memory_input, fresh_user_checkpoint
 from ksadk.runners._langgraph_output import extract_output
 from ksadk.runners._langgraph_runner_streams import _LangGraphStreamMixin
@@ -638,12 +639,12 @@ class LangGraphRunner(
                 self._managed_checkpoint_state = "terminal_failure"
                 return
 
-            # 托管 checkpointer 从 checkpoint 恢复 messages（append-only reducer）。
-            # 若接入方未导出 ksadk_prepare_state，runner 走 _to_state 把 history 再注入
-            # 一遍，与 checkpointer 恢复的 messages 双重叠加。托管 checkpoint 必须同时
-            # 提供 hook，否则 fail-closed，避免生产 auto checkpoint 下静默双重注入。
+            # 标准消息图由 Runner 统一处理历史；非标准业务状态继续使用原 hook。
+            from ksadk.runners._langgraph_context import framework_summary, standard_messages
+
             prepare_state_hook = getattr(self._module, "ksadk_prepare_state", None)
-            if not callable(prepare_state_hook) and self._sdk_mcp_agent() is None:
+            if (not callable(prepare_state_hook) and self._sdk_mcp_agent() is None
+                    and not standard_messages(self._agent) and not framework_summary(self._agent)):
                 self._managed_checkpoint_error = (
                     "PREPARE_STATE_HOOK_REQUIRED",
                     "Managed PostgreSQL checkpoint requires ksadk_prepare_state hook to "
@@ -1015,6 +1016,128 @@ class LangGraphRunner(
             or self._sdk_mcp_agent() is not None
         )
 
+    def uses_ksadk_model_context(self) -> bool:
+        from ksadk.runners._langgraph_context import framework_summary, standard_messages
+
+        return standard_messages(self._agent) and not framework_summary(self._agent)
+
+    async def _prepare_new_turn_state(
+        self,
+        payload: Dict[str, Any],
+        session_id: str,
+        history: list,
+        *,
+        config: dict | None = None,
+        is_resume: bool = False,
+    ) -> Dict[str, Any]:
+        from copy import deepcopy
+
+        from langchain_core.messages import SystemMessage, convert_to_messages
+        from langgraph.types import Overwrite
+
+        from ksadk.runners._langgraph_context import (
+            TURN_KEY,
+            checkpoint_messages,
+            current_hook_messages,
+            effective_history,
+            framework_summary,
+            merge_hook_current,
+            standard_messages,
+        )
+
+        payload = dict(payload)
+        projection = payload.pop("langgraph_model_context", None)
+        standard = standard_messages(self._agent)
+        native_summary = framework_summary(self._agent)
+        append_messages = bool(
+            getattr(getattr(self._agent, "channels", {}).get("messages"), "operator", None)
+        )
+        projected = (
+            self.uses_ksadk_model_context() and isinstance(projection, dict) and not is_resume
+        )
+        saver = getattr(self._agent, "checkpointer", None)
+        saved = []
+        if (standard or native_summary) and saver and not is_resume:
+            saved = await checkpoint_messages(
+                self._agent, config or await self._get_session_config(session_id)
+            )
+        sdk_messages = (
+            deepcopy(self._to_state(payload, []).get("messages", [])) if projected else None
+        )
+        prepare_history = history
+        owns_history = projected or (
+            ((standard and append_messages) or native_summary) and saved and not is_resume
+        )
+        has_hook = self._has_prepare_state_hook()
+        if owns_history and not has_hook:
+            history = []
+            payload["history"] = []
+        state = (
+            self._prepare_state_with_hook(payload, session_id, history, is_resume=is_resume)
+            if has_hook
+            else self._to_state(payload, history)
+        )
+        if projected:
+            # History remains SDK-owned. Preserve legacy hook policies and
+            # custom current input without accepting its history.
+            state["messages"] = merge_hook_current(
+                sdk_messages,
+                state.get("messages"),
+                payload.get("input"),
+                [prepare_history, projection.get("history", [])],
+            )
+        elif owns_history and has_hook and isinstance(state.get("messages"), list):
+            state["messages"] = current_hook_messages(
+                state["messages"],
+                [prepare_history, projection.get("history", []) if projected else []],
+                payload.get("input"),
+            )
+        if not projected or not isinstance(state.get("messages"), list):
+            return state
+
+        current = convert_to_messages(state["messages"])
+        invocation = str(
+            projection.get("invocation_id") or payload.get("invocation_id") or uuid.uuid4()
+        )
+        current = [
+            message.model_copy(
+                update={
+                    "id": message.id
+                    or str(
+                        uuid.uuid5(uuid.NAMESPACE_URL, f"ksadk:{session_id}:{invocation}:{index}")
+                    ),
+                    "response_metadata": {**message.response_metadata, TURN_KEY: invocation},
+                }
+            )
+            for index, message in enumerate(current)
+        ]
+        if not getattr(self._agent.channels["messages"], "operator", None):
+            # LastValue nodes may return only their answer. Session history is
+            # needed on the next turn even when that answer was checkpointed.
+            projection = {**projection, "uncompacted": False}
+        policies = [m for m in current if isinstance(m, SystemMessage)]
+        previous = effective_history(projection, saved)
+        messages = [
+            *policies,
+            *(m for m in previous if not (
+                isinstance(m, SystemMessage)
+                and any(p.content == m.content for p in policies)
+            )),
+            *(m for m in current if not isinstance(m, SystemMessage)),
+        ]
+        # Public LangGraph reducer bypass: replace this turn's messages only.
+        # Other state channels and historical checkpoints are not rewritten.
+        state["messages"] = (
+            Overwrite(messages)
+            if (
+                saver
+                and not getattr(saver, "_ksadk_resume_only", False)
+                and getattr(self._agent.channels["messages"], "operator", None)
+            )
+            else messages
+        )
+        return state
+
     def _prepare_state_with_hook(
         self,
         payload: Dict[str, Any],
@@ -1272,6 +1395,7 @@ class LangGraphRunner(
         return {"output": accumulated_text, "raw": {"chunks": chunks}}
 
     @fresh_user_checkpoint
+    @model_budget_scope
     async def invoke(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         """调用 LangGraph 图
 
@@ -1315,10 +1439,8 @@ class LangGraphRunner(
             # applying it here can rewrite an approval decision into ordinary
             # graph state and turn an approved HITL action into a rejection.
             state = self._unwrap_resume_value(resume_value)
-        elif self._has_prepare_state_hook():
-            state = self._prepare_state_with_hook(payload, session_id, history)
         else:
-            state = self._to_state(payload, history)
+            state = await self._prepare_new_turn_state(payload, session_id, history, config=config)
 
         if not is_resume and not is_checkpoint_resume:
             state = await fresh_memory_input(self._agent, config, state)

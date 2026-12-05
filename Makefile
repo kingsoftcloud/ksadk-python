@@ -404,10 +404,14 @@ PUBLIC_TEST_TARGETS += tests/test_prepare_ksadk_python_export.py
 PUBLIC_TEST_TARGETS += tests/packaging/test_alias_distribution.py
 # Public protocol contracts must remain in the local release gate as well as CI.
 PUBLIC_TEST_TARGETS += tests/a2ui/test_official_wire.py
+PUBLIC_TEST_TARGETS += tests/kernel/test_public_run_cancellation.py
 PUBLIC_TEST_TARGETS += tests/agui/test_protocol_contract.py
 PUBLIC_TEST_TARGETS += tests/agui/test_native_cold_resume.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_declarations.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_local.py
+PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_metadata.py tests/test_mcp_oauth_runtime_io.py
+PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_platform.py
+PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_model_context.py::test_text_hook_cannot_drop_sdk_attachment_or_mutate_shared_messages
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_catalog.py tests/test_mcp_oauth_extension.py tests/test_mcp_oauth_transport.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_documented_graph.py
 PUBLIC_TEST_TARGETS += tests/a2a/test_workload_token_public_compat.py
@@ -415,6 +419,7 @@ PUBLIC_TEST_TARGETS += tests/runners/test_adk_a2a_stream_review.py
 PUBLIC_TEST_TARGETS += tests/events/adapters/test_adk.py
 PUBLIC_TEST_TARGETS += tests/agui/test_foreground_local_interactions.py
 PUBLIC_TEST_TARGETS += tests/memory/test_agent_user_scope_id.py tests/memory/test_memory_namespace_compat.py
+PUBLIC_TEST_TARGETS += tests/test_check_approval_record.py tests/test_resolve_release_approval.py
 
 public-status:
 	@echo "==> internal worktree"
@@ -620,7 +625,9 @@ public-release-approval-check:
 		echo "   Set it to the reviewed source commit recorded in docs/maintainer-approval-record.md"; \
 		exit 1; \
 	fi
-	@uv run python scripts/check_approval_record.py --expected-current-commit "$$KSADK_APPROVED_SOURCE_COMMIT"
+	@uv run python scripts/check_approval_record.py \
+		--approval-record "$${KSADK_RELEASE_APPROVAL_RECORD:-docs/maintainer-approval-record.md}" \
+		--expected-current-commit "$$KSADK_APPROVED_SOURCE_COMMIT"
 
 public-publish-gate: public-release-approval-check
 	@echo "✅ public publish gate passed"

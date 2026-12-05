@@ -536,6 +536,11 @@ class MCPAuthorizationExtension:
             # A previous worker may have confirmed connecting before it could
             # reserve the native resume. Only a still-pending row can take over.
             confirmed = row["status"] == "pending" and _connecting_for(command, snapshot)
+            # The callback may commit a signed completion after get() returned
+            # its snapshot. Keep a newer notice until the next state read;
+            # acknowledging it here would permanently lose the only wake-up.
+            if not confirmed and command["revision"] > snapshot["revision"]:
+                continue
             if not confirmed and (
                 command["revision"] != snapshot["revision"]
                 or command["status"] != snapshot["status"]

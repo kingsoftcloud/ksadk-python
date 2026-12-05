@@ -91,6 +91,10 @@ def run(
 
     setup_environment(agent_path)
 
+    from ksadk.cli.runtime_logging import configure_runtime_logging
+
+    configure_runtime_logging()
+
     # 1. 检测框架类型
     detector = FrameworkDetector(str(agent_path))
     result = detector.detect()

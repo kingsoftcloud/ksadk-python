@@ -268,11 +268,13 @@ class LocalBroker:
             await self.notify(wait)
             return self.view(wait)
 
-    async def registration(self, config):
+    async def registration(self, config, *, refresh_metadata=False):
         auth = self.data["clients"].get(config.id)
-        if auth is None:
+        if auth is None or refresh_metadata:
             metadata = await self.protocol.metadata(config)
-            auth = {"metadata": metadata, "client": await self.protocol.register(config, metadata)}
+            client = (self.protocol.validate_client(config, auth["client"])
+                      if auth else await self.protocol.register(config, metadata))
+            auth = {"metadata": metadata, "client": client}
             self.data["clients"][config.id] = auth
             self.vault.save()
         return auth
@@ -293,11 +295,18 @@ class LocalBroker:
                     raise BrokerError("WAIT_NOT_ACTIONABLE")
                 config = self.config(wait)
                 tx = self.data["transactions"].get(wait.get("transaction", ""))
+                try:
+                    auth = await self.registration(config, refresh_metadata=True)
+                except OAuthError as exc:
+                    self.change(wait, "authorization_failed", exc.code)
+                    self.vault.save()
+                    raise BrokerError(exc.code) from None
+                if tx and tx["status"] == "pending" and tx.get("auth") != auth:
+                    tx["status"] = "cancelled"
                 if not tx or tx["status"] != "pending":
                     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
                     state_hash = digest(state)
                     try:
-                        auth = await self.registration(config)
                         url = self.protocol.authorization_url(
                             config, auth["metadata"], auth["client"], state, verifier
                         )
@@ -305,7 +314,8 @@ class LocalBroker:
                         self.change(wait, "authorization_failed", exc.code)
                         self.vault.save()
                         raise BrokerError(exc.code) from None
-                    tx = {"wait_id": wait_id, "status": "pending", "verifier": verifier, "url": url}
+                    tx = {"wait_id": wait_id, "status": "pending", "verifier": verifier,
+                          "url": url, "auth": auth}
                     self.data["transactions"][state_hash] = tx
                     wait["transaction"] = state_hash
                     self.change(wait, "awaiting_authorization")
@@ -352,8 +362,8 @@ class LocalBroker:
                 self.vault.save()
                 return self.view(wait)
             config = self.config(wait)
-            auth = self.data["clients"][config.id]
-            if (issuer is not None and issuer != config.issuer) or (
+            auth = tx.get("auth") or self.data["clients"][config.id]
+            if (issuer is not None and issuer != auth["metadata"]["issuer"]) or (
                 auth["metadata"].get("authorization_response_iss_parameter_supported")
                 and not issuer
             ):
@@ -426,7 +436,7 @@ class LocalBroker:
         grant["status"] = "refreshing"
         self.vault.save()
         try:
-            auth = await self.registration(config)
+            auth = await self.registration(config, refresh_metadata=True)
             token = await self.protocol.token(
                 config,
                 auth["metadata"],

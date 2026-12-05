@@ -16,6 +16,9 @@ from typing import Any
 
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from ksadk.conversations.runtime_observability import _responses_usage_payload
+from ksadk.events.canonical import UsageReported
+from ksadk.events.usage import apply_usage_report
 from ksadk.kernel import ingress
 from ksadk.kernel.contracts import AgentControlReceipt
 from ksadk.runtime_context import PlatformIdentityContext
@@ -94,17 +97,15 @@ def kernel_stream_response(
     receipt: AgentControlReceipt,
     trusted: ingress.TrustedRuntimeContext,
     session_id: str,
+    response_id: str | None = None,
 ) -> StreamingResponse:
-    """统一 cursor：从 receipt.accepted_seq 之后读 Session 事件。"""
-
-    after_seq = int(receipt.accepted_seq or 0)
+    """Use the admitted command to identify the Run in the Session log."""
 
     async def generator():
         async for seq, projected in ingress.subscribe_projected(
             session_id,
             trusted=trusted,
-            after_seq=after_seq,
-            projector=_new_responses_projector(),
+            projector=_new_responses_projector(receipt=receipt, response_id=response_id),
         ):
             if projected is None:
                 continue
@@ -127,7 +128,10 @@ def kernel_stream_response(
             if kind in {"response.completed", "response.failed", "response.canceled"}:
                 return
 
-    return StreamingResponse(generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        generator(), media_type="text/event-stream",
+        headers=ingress.receipt_response_headers(receipt),
+    )
 
 
 def _responses_projector(envelope: Any) -> tuple[str, dict[str, Any]] | None:
@@ -199,7 +203,9 @@ def _responses_projector(envelope: Any) -> tuple[str, dict[str, Any]] | None:
     return None
 
 
-def _new_responses_projector():
+def _new_responses_projector(
+    *, receipt: AgentControlReceipt | None = None, response_id: str | None = None,
+):
     """Create a session-scoped canonical RuntimeEvent -> Responses projector.
 
     ``run.completed.output_refs`` deliberately point at canonical items instead
@@ -209,10 +215,30 @@ def _new_responses_projector():
     """
 
     item_text: dict[str, str] = {}
+    run_usage: dict[str, dict[str, int]] = {}
+    seen_usage: set[str] = set()
+    command_id = str(receipt.command_id) if receipt else None
+    target_run = receipt.run_id if receipt else None
 
     def project(envelope: Any) -> tuple[str, dict[str, Any]] | None:
+        nonlocal target_run
         payload = envelope.payload or {}
         event_type = envelope.event_type
+        if command_id:
+            if event_type == "control.run_transition" and envelope.causation_id == command_id:
+                target_run = envelope.run_id
+            if not target_run or envelope.run_id != target_run:
+                return None
+        if event_type == "usage.reported":
+            report = UsageReported.model_validate(payload)
+            if (
+                report.event_id not in seen_usage
+                and not report.parent_scope_id
+                and not report.source.metadata.get("parent_run_id")
+            ):
+                seen_usage.add(report.event_id)
+                run_usage[report.run_id] = apply_usage_report(run_usage.get(report.run_id, {}), report)
+            return None
         if event_type == "item.updated":
             item_id = str(payload.get("item_id") or "")
             update = payload.get("update") or {}
@@ -239,9 +265,16 @@ def _new_responses_projector():
             )
             projected_payload = dict(payload)
             projected_payload["output_text"] = output or str(payload.get("output_text") or "")
-            return _responses_projector(
+            kind, result = _responses_projector(
                 type("Envelope", (), {"event_type": event_type, "payload": projected_payload})()
             )
+            if usage := _responses_usage_payload(run_usage.get(str(payload.get("run_id") or ""))):
+                result["usage"] = usage
+            if target_run:
+                result["kernel_run_id"] = target_run
+                result["id"] = response_id or target_run
+                result["session_id"] = envelope.session_id
+            return kind, result
         return _responses_projector(envelope)
 
     return project
@@ -259,14 +292,15 @@ async def kernel_conversation_turn(
     if receipt.status not in ("accepted", "duplicate"):
         return _kernel_error_response(receipt)
     output_text = ""
+    usage = None
+    kernel_run_id = None
     async for _seq, projected in ingress.subscribe_projected(
         session_id,
         trusted=trusted,
-        after_seq=int(receipt.accepted_seq or 0),
-        projector=_new_responses_projector(),
+        projector=_new_responses_projector(receipt=receipt),
     ):
         if projected and projected[0] == "interaction.requested":
-            payload = build_payload(output_text)
+            payload = build_payload(output_text, usage)
             data = payload.get("Data", payload)
             data["status"] = "incomplete"
             data["incomplete_details"] = {"reason": "interaction_required"}
@@ -277,6 +311,8 @@ async def kernel_conversation_turn(
             )
         if projected and projected[0] == "response.completed":
             output_text = str(projected[1].get("output_text") or output_text)
+            usage = projected[1].get("usage")
+            kernel_run_id = projected[1].get("kernel_run_id")
             break
         if projected and projected[0] in {"response.failed", "response.canceled"}:
             return JSONResponse(
@@ -285,7 +321,10 @@ async def kernel_conversation_turn(
             )
         elif projected:
             output_text += str(projected[1].get("delta") or "")
-    payload = build_payload(output_text)
+    payload = build_payload(output_text, usage)
+    data = payload.get("Data", payload)
+    if kernel_run_id:
+        data["kernel_run_id"] = kernel_run_id
     return JSONResponse(
         status_code=ingress.receipt_http_status(receipt),
         content=payload,

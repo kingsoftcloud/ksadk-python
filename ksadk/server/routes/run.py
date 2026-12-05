@@ -329,6 +329,7 @@ async def run_agent_action(
             model=request.Model,
             session_id=resolved_session_id,
             metadata=result.get("metadata"),
+            usage=result.get("usage"),
         )
     else:
         payload = build_responses_payload(
@@ -428,7 +429,7 @@ async def _kernel_run_agent_action(
     if receipt.status not in ("accepted", "duplicate"):
         return _kernel_error_response(receipt)
 
-    def build_payload(output_text: str):
+    def build_payload(output_text: str, usage: dict[str, int] | None):
         if (request.ApiFormat or "responses").strip().lower() == "chat_completions":
             return _action_response(
                 "RunAgent",
@@ -437,6 +438,7 @@ async def _kernel_run_agent_action(
                     model=request.Model,
                     session_id=session_id,
                     metadata=None,
+                    usage=usage,
                 ),
             )
         return _action_response(
@@ -447,7 +449,7 @@ async def _kernel_run_agent_action(
                 session_id=session_id,
                 response_id=f"resp_{uuid.uuid4().hex}",
                 metadata=None,
-                usage=None,
+                usage=usage,
             ),
         )
 

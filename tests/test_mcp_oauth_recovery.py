@@ -40,7 +40,7 @@ async def oauth_pool():
 
 @pytest.mark.parametrize(
     "broker_revision,confirmed_status,should_resume",
-    [(8, "connecting", True), (9, "connecting", False), (8, "cancelled", False),
+    [(6, "connecting", False), (8, "connecting", True), (9, "connecting", False), (8, "cancelled", False),
      (8, "resolve_error", False)],
 )
 async def test_new_worker_reconciles_only_the_confirmed_ready_revision(
@@ -49,7 +49,7 @@ async def test_new_worker_reconciles_only_the_confirmed_ready_revision(
     # The previous worker got through the Broker's connecting transition but
     # did not reserve a native resume. Its verified ready notice is still stored.
     ready = {"wait_id": "wait", "run_id": "run", "status": "credential_ready", "revision": 7, "requires_resume": True}
-    connecting = {**ready, "status": "connecting", "revision": broker_revision}
+    connecting = {**ready, "status": "awaiting_authorization" if broker_revision < 7 else "connecting", "revision": broker_revision}
     run = SimpleNamespace(
         run_id="run",
         session_id="session",
@@ -92,6 +92,19 @@ async def test_new_worker_reconciles_only_the_confirmed_ready_revision(
 
     assert await extension.tick(worker, activation, "session") is should_resume
     persisted = await extension.row("wait")
+    if broker_revision < ready["revision"]:
+        # A newer signed notice raced ahead of the fetched Broker snapshot.
+        # Keep it durable and do not execute any tool until state catches up.
+        assert not await oauth_pool.fetchval(
+            "SELECT done FROM mcp_authorization_completions WHERE id='wait:7'"
+        )
+        execution.interaction_provider.resolve.assert_not_awaited()
+        connecting = {**ready, "status": "connecting", "revision": 8}
+        client.get.return_value = connecting
+        extension._next_poll.clear()
+        assert await extension.tick(worker, activation, "session")
+        assert execution.interaction_provider.resolve.await_count == 1
+        return
     if should_resume:
         submission = execution.interaction_provider.resolve.await_args.args[-1]
         assert submission.idempotency_key == "wait:7"

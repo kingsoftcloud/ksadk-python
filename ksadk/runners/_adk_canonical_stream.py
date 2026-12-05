@@ -32,7 +32,8 @@ from ksadk.events.canonical import (
 )
 from ksadk.events.content import DataContent, TextContent, ToolCallContent, ToolResultContent
 from ksadk.events.identity import stable_event_id, stable_scope_id
-from ksadk.runners.usage_accumulator import accumulate_usage
+from ksadk.runners.usage_accumulator import ADKUsageAccumulator
+from ksadk.runtime.usage import canonical_usage_payload
 from ksadk.tools.gateway import approval_interrupt_info_from_result
 
 
@@ -49,8 +50,8 @@ async def canonical_events(
     context = ADKAdapterContext(run_id=run_id)
     adapter = ADKEventAdapter()
     root_scope_id = stable_scope_id("adk", run_id)
+    usage_accumulator = ADKUsageAccumulator()
     usage: dict[str, Any] = {}
-    last_usage: dict[str, Any] = {}
     approval_ids: set[str] = set()
     message_snapshots: dict[tuple[str, str], dict[str, str]] = {}
     pending_tool_calls = set()
@@ -62,7 +63,7 @@ async def canonical_events(
             framework="adk",
             metadata={
                 "session_id": session_id,
-                **({"last_usage": last_usage} if last_usage else {}),
+                **({"last_usage": usage_accumulator.last_usage} if usage_accumulator.last_usage else {}),
                 **({"usage": usage} if usage else {}),
             },
         )
@@ -99,10 +100,7 @@ async def canonical_events(
                 if target:
                     root_transfer_target = target
 
-            event_usage = runner._extract_event_usage(native_event)
-            if event_usage:
-                usage = accumulate_usage(usage, event_usage)
-                last_usage = event_usage
+            usage_accumulator.observe(native_event, runner._extract_event_usage(native_event))
 
             approval_signals = list(runner._extract_approval_signals(native_event))
             for event in adapter.map(native_event, context):
@@ -243,15 +241,18 @@ async def canonical_events(
         )
         context.mark_failed((scope_id, item_id))
 
-    if usage:
-        yield UsageReported(
-            **envelope("usage.reported"),
-            input_tokens=int(usage.get("input_tokens") or 0),
-            output_tokens=int(usage.get("output_tokens") or 0),
-            total_tokens=int(usage.get("total_tokens") or 0),
-            cached_tokens=int(usage.get("cached_tokens") or 0),
-            reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
+    usage = usage_accumulator.total()
+    for snapshot in usage_accumulator.snapshots.values():
+        fields = envelope("usage.reported", f"{snapshot.invocation_id}:{snapshot.response_id}")
+        fields["source"] = SourceRef(
+            framework="adk", native_run_id=snapshot.invocation_id or None,
+            metadata={"usage_contract": "adk_model_call_delta_v1"},
         )
+        if snapshot.timestamp is not None:
+            fields["timestamp"] = snapshot.timestamp
+        counts = canonical_usage_payload(snapshot.usage, runtime_type="adk")
+        del counts["source"]
+        yield UsageReported(**fields, **counts)
 
     if tunnel_outcome is not None:
         from ksadk.tunnel.failure import failure_events
