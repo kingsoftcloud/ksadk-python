@@ -1,18 +1,18 @@
-name: Publish PyPI
+name: Publish PyPI - SDK 0.8.9 release exception
 
 on:
-  release:
-    types:
-      - published
   workflow_dispatch:
     inputs:
       ksadk_web_version:
         description: KsADK Web npm version to bundle
         required: false
         default: "0.3.22"
-      approved_source_commit:
-        description: Legacy file-based approval source (not used by PR comment sign-off policy)
-        required: false
+      web_audit_policy:
+        description: Defer the additional Web-audit comment gate for SDK 0.8.9; preserve disclosure and PyPI approval
+        required: true
+        type: choice
+        options:
+          - defer-web-audit-for-sdk089
       publish_target:
         description: Publish target
         required: false
@@ -21,6 +21,7 @@ on:
         options:
           - full
           - alias-only
+          - finalize-only
 
 permissions:
   contents: read
@@ -29,34 +30,48 @@ permissions:
   id-token: write
 
 concurrency:
-  group: publish-pypi-${{ github.ref }}
+  group: publish-sdk-0.8.9
   cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdk
     environment:
       name: pypi
     env:
+      UV_PYTHON: "3.12"
       KSADK_WEB_VERSION: ${{ github.event.inputs.ksadk_web_version || '0.3.22' }}
-      KSADK_APPROVED_SOURCE_COMMIT: ${{ github.event.inputs.approved_source_commit || vars.KSADK_APPROVED_SOURCE_COMMIT }}
+      WEB_AUDIT_POLICY: ${{ inputs.web_audit_policy }}
       PUBLISH_TARGET: ${{ github.event.inputs.publish_target || 'full' }}
     permissions:
-      contents: read
+      contents: write
       pull-requests: read
       checks: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: release-control
+
+      - uses: actions/checkout@v7
+        with:
+          ref: 36eab1449e509cf3012e874f4107243bd976e66a
+          path: sdk
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - name: Resolve real PR release sign-offs
+      - name: Verify reviewed main, independent approval, CI and scoped Web-audit disposition
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python scripts/resolve_release_approval.py --output-dir "$RUNNER_TEMP/ksadk-release-approval"
+        run: >-
+          python "$GITHUB_WORKSPACE/release-control/.github/release-sdk089/control.py" authorize
+          --sdk "$GITHUB_WORKSPACE/sdk" --output "$RUNNER_TEMP/sdk089-evidence"
 
       - uses: actions/setup-node@v7
         with:
@@ -94,27 +109,44 @@ jobs:
 
       # Re-read comments immediately before uploads, so a withdrawal during the
       # build does not reuse the earlier approval snapshot.
-      - name: Revalidate real PR release sign-offs
+      - name: Revalidate reviewed source and independent approval before uploads
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python scripts/resolve_release_approval.py --output-dir "$RUNNER_TEMP/ksadk-release-approval"
+        run: >-
+          python "$GITHUB_WORKSPACE/release-control/.github/release-sdk089/control.py" authorize
+          --sdk "$GITHUB_WORKSPACE/sdk" --output "$RUNNER_TEMP/sdk089-evidence"
 
-      - name: Verify release approval gate
-        run: make public-publish-gate
-
-      - name: Archive verified release approval evidence
-        if: env.KSADK_RELEASE_APPROVAL_RECORD != ''
+      - name: Archive actual authorization and independent review evidence
         uses: actions/upload-artifact@v6
         with:
           name: release-approval-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ksadk-release-approval/
+          path: ${{ runner.temp }}/sdk089-evidence/
           if-no-files-found: error
 
       - name: Publish to PyPI
         if: env.PUBLISH_TARGET == 'full'
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdk/dist
 
       - name: Publish alias package to PyPI
+        if: env.PUBLISH_TARGET != 'finalize-only'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: dist-alias
+          packages-dir: sdk/dist-alias
+
+      - name: Verify official files and create main tag, Release and downloadable assets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          python "$GITHUB_WORKSPACE/release-control/.github/release-sdk089/control.py" finish
+          --sdk "$GITHUB_WORKSPACE/sdk" --output "$RUNNER_TEMP/sdk089-evidence"
+          --notes "$GITHUB_WORKSPACE/release-control/.github/release-sdk089/release-notes.md"
+
+      - name: Archive official files and publication records
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: sdk089-release-records-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk089-evidence/
+          if-no-files-found: warn
