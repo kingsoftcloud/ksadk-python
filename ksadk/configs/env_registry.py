@@ -778,24 +778,28 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "KSADK_SANDBOX_SYNC_MAX_FILE_BYTES",
         "sandbox",
         "Maximum single file size for workspace sync into sandbox.",
+        "2097152",
     ),
     EnvVarSpec(
         "KSADK_SANDBOX_SYNC_MAX_FILES",
         "sandbox",
         "Maximum file count for workspace sync into sandbox.",
+        "2000",
     ),
     EnvVarSpec(
         "KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES",
         "sandbox",
         "Maximum total bytes for workspace sync into sandbox.",
+        "26214400",
     ),
     EnvVarSpec("KSADK_SANDBOX_TEMPLATE_ID", "sandbox", "Sandbox console template id."),
-    EnvVarSpec("KSADK_SANDBOX_TIMEOUT", "sandbox", "Sandbox session timeout seconds.", "600"),
+    EnvVarSpec("KSADK_SANDBOX_TIMEOUT", "sandbox", "Sandbox session timeout seconds.", "900"),
     EnvVarSpec(
         "KSADK_SANDBOX_TTL_SECONDS",
         "sandbox",
-        "Hard TTL seconds for sandbox registry sessions.",
-        "900",
+        "Hard TTL seconds for sandbox registry sessions; "
+        "falls back to KSADK_SANDBOX_TIMEOUT when explicitly configured.",
+        "600",
     ),
     EnvVarSpec(
         "KSADK_SANDBOX_TYPE", "sandbox", "Sandbox type: aio, code, browser, or private.", "aio"

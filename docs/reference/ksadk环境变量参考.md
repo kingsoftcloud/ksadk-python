@@ -103,7 +103,7 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | `KSADK_SANDBOX_BACKEND` | 否 | 无 | 否 | 平台 / 开发者 | 默认 `e2b`。后续可扩展其他 backend。 |
 | `KSADK_E2B_KILL_TIMEOUT_SECONDS` | 否 | 无 | 否 | 平台 / 开发者 | E2B 后台命令终止 RPC 的最大等待秒数，默认 `10`，最小 `0.1`；超时保留未确认结果。 |
 | `KSADK_SANDBOX_TYPE` | 否 | 无 | 否 | 平台 / 开发者 | `aio/code/browser/private`，默认 `aio`。 |
-| `KSADK_SANDBOX_TIMEOUT` | 否 | `KSADK_SKILL_RUNTIME_TIMEOUT` | 否 | 平台 / 开发者 | Sandbox 会话超时秒数，默认 `600`（透传 E2B 服务端，上限 86400）。 |
+| `KSADK_SANDBOX_TIMEOUT` | 否 | `KSADK_SKILL_RUNTIME_TIMEOUT` | 否 | 平台 / 开发者 | Sandbox 会话超时秒数，默认 `900`（透传 E2B 服务端，上限 86400）。 |
 | `KSADK_SANDBOX_ALLOW_INTERNET_ACCESS` | 否 | `KSADK_SKILL_RUNTIME_ALLOW_INTERNET_ACCESS` | 否 | 平台 / 开发者 | 是否允许 sandbox 出网，默认 `true`。 |
 | `KSADK_SKILLS_MODE` | 否 | 无 | 否 | Runner 环境 | `auto` 下检测到 sandbox backend/template 会注入 `execute_skills`；也可显式设为 `sandbox`。 |
 | `KSADK_SKILL_RUNTIME_BACKEND` | 否 | 无 | 否 | Runner 环境 | 显式设为 `e2b` 会走远程 backend；显式 `disabled` 会禁止 Skill Runtime 注入。未设置且存在 `KSADK_SANDBOX_TEMPLATE_ID` 时自动使用 `e2b`。 |
@@ -241,18 +241,18 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | `KSADK_SANDBOX_BACKEND` | Sandbox backend factory | 否 | `e2b` | 无 | 否 | 平台 / 开发者 | 否 | 通用 sandbox backend。首版支持 `e2b`。 |
 | `KSADK_SANDBOX_TYPE` | Sandbox spec | 否 | `aio` | 无 | 否 | 沙箱控制台 / 平台 | 否 | `aio/code/browser/private`。Skill Runtime 默认推荐 `aio`。 |
 | `KSADK_SANDBOX_TEMPLATE_ID` | Sandbox spec / Skill Runtime E2B backend | 条件必传 | 未设置 | `KSADK_SKILL_RUNTIME_TEMPLATE_ID` | 否 | 沙箱控制台 / 沙箱团队 | 否 | 远程 sandbox 执行时必传。新部署优先使用。 |
-| `KSADK_SANDBOX_TIMEOUT` | Sandbox spec | 否 | `600` | `KSADK_SKILL_RUNTIME_TIMEOUT` | 否 | 平台 / 开发者 | 否 | Sandbox 会话超时秒数（透传 E2B 服务端，上限 86400）。 |
+| `KSADK_SANDBOX_TIMEOUT` | Sandbox spec | 否 | `900` | `KSADK_SKILL_RUNTIME_TIMEOUT` | 否 | 平台 / 开发者 | 否 | Sandbox 会话超时秒数（透传 E2B 服务端，上限 86400）。 |
 | `KSADK_SANDBOX_ALLOW_INTERNET_ACCESS` | Sandbox spec | 否 | `true` | `KSADK_SKILL_RUNTIME_ALLOW_INTERNET_ACCESS` | 否 | 平台 / 开发者 | 否 | 是否允许 sandbox 出网。 |
 | `KSADK_SANDBOX_STARTUP_RETRY_ATTEMPTS` | E2B Sandbox backend | 否 | `6` | 无 | 否 | 平台 / 开发者 | 否 | 沙箱创建后 readiness 探测最大重试次数，用于兜底短暂 `NotFoundException` / `FileNotFoundException`。 |
 | `KSADK_SANDBOX_STARTUP_RETRY_DELAY` | E2B Sandbox backend | 否 | `0.2` | 无 | 否 | 平台 / 开发者 | 否 | 沙箱 readiness 首次重试间隔秒数，后续指数退避，单次 sleep 上限 1 秒。 |
 | `KSADK_SANDBOX_SWEEP_INTERVAL_SECONDS` | Sandbox registry | 否 | `60` | 无 | 否 | 平台 / 开发者 | 否 | 后台 sweep 间隔秒数；周期回收过期/空闲 sandbox 避免按秒计费泄漏；`0` 禁用后台 sweep。 |
-| `KSADK_SANDBOX_TTL_SECONDS` | Sandbox registry | 否 | `900` | `KSADK_SANDBOX_TIMEOUT` | 否 | 平台 / 开发者 | 否 | sandbox registry 会话硬 TTL 秒数；到期后被后台 sweep 或下次 get_or_create 回收。 |
+| `KSADK_SANDBOX_TTL_SECONDS` | Sandbox registry | 否 | `600` | `KSADK_SANDBOX_TIMEOUT` | 否 | 平台 / 开发者 | 否 | sandbox registry 会话硬 TTL 秒数；未显式设置时继承 `KSADK_SANDBOX_TIMEOUT`，两者均未设置时默认 `600`；到期后被后台 sweep 或下次 get_or_create 回收。 |
 | `KSADK_SANDBOX_IDLE_TTL_SECONDS` | Sandbox registry | 否 | `300` | 无 | 否 | 平台 / 开发者 | 否 | sandbox registry 会话空闲 TTL 秒数；距上次使用超过该值即回收；`0` 禁用空闲回收。 |
 | `KSADK_SANDBOX_MAX_SESSIONS` | Sandbox registry | 否 | `0` | 无 | 否 | 平台 / 开发者 | 否 | sandbox registry 最大并发会话数；`0` 表示不限制。 |
 | `KSADK_SANDBOX_SESSION_ID` | Sandbox registry | 否 | 未设置 | 无 | 否 | 开发者 / 平台 | 否 | 显式指定 sandbox registry 会话 id，用于跨工具调用复用同一 sandbox。 |
-| `KSADK_SANDBOX_SYNC_MAX_FILES` | Sandbox workspace sync | 否 | 未设置 | 无 | 否 | 平台 / 开发者 | 否 | workspace 同步到 sandbox 时的最大文件数。 |
-| `KSADK_SANDBOX_SYNC_MAX_FILE_BYTES` | Sandbox workspace sync | 否 | 未设置 | 无 | 否 | 平台 / 开发者 | 否 | workspace 同步到 sandbox 时的单文件最大字节数。 |
-| `KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES` | Sandbox workspace sync | 否 | 未设置 | 无 | 否 | 平台 / 开发者 | 否 | workspace 同步到 sandbox 时的总字节数上限。 |
+| `KSADK_SANDBOX_SYNC_MAX_FILES` | Sandbox workspace sync | 否 | `2000` | 无 | 否 | 平台 / 开发者 | 否 | workspace 同步到 sandbox 时的最大文件数。 |
+| `KSADK_SANDBOX_SYNC_MAX_FILE_BYTES` | Sandbox workspace sync | 否 | `2097152`（2 MiB） | 无 | 否 | 平台 / 开发者 | 否 | workspace 同步到 sandbox 时的单文件最大字节数。 |
+| `KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES` | Sandbox workspace sync | 否 | `26214400`（25 MiB） | 无 | 否 | 平台 / 开发者 | 否 | workspace 同步到 sandbox 时的总字节数上限。 |
 | `KSADK_ALLOW_POD_PROCESS_TOOLS` | Sandbox backend / pod_process tools | 否 | `false` | 无 | 否 | 平台 / 开发者 | 否 | 显式开启 pod_process sandbox backend 内置工具；未开启时 pod_process 工具不会被注入。仅在可信运行时内启用。 |
 | `KSADK_COMMAND_` | Command policy（内部前缀） | 否 | 未设置 | 无 | 否 | 平台 / 开发者 | 否 | 命令策略环境控制内部前缀；派生变量例如 `KSADK_COMMAND_CWD`，未逐项枚举。 |
 | `KSADK_COMMAND_CWD` | Command policy | 否 | 未设置 | 无 | 否 | 平台 / 开发者 | 否 | 命令执行策略校验时使用的当前工作目录。 |
