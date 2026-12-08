@@ -84,6 +84,98 @@ def test_package_provenance_reads_dist_info(monkeypatch, tmp_path):
     assert _is_release_like_source(info)
 
 
+@pytest.mark.parametrize("direct_url, expected, release_like", [
+    (None, "installed-dist", True),
+    (
+        {"url": "file:///fixture/ksadk-python", "dir_info": {"editable": True}},
+        "editable-install",
+        False,
+    ),
+    (
+        {"url": "file:///fixture/ksadk.whl", "archive_info": {"hash": "sha256=abc"}},
+        "local-wheel",
+        False,
+    ),
+    (
+        {"url": "https://packages.example/ksadk.whl", "archive_info": {"hash": "sha256=abc"}},
+        "remote-dist",
+        True,
+    ),
+])
+def test_package_provenance_uses_owning_distribution(
+    monkeypatch, tmp_path, direct_url, expected, release_like
+):
+    """A top-level package uses the metadata of its owning distribution."""
+
+    class _FakeDist:
+        version = "0.8.9"
+
+        def read_text(self, name):
+            if name == "INSTALLER":
+                return "pip\n"
+            if name == "direct_url.json" and direct_url is not None:
+                return json.dumps(direct_url)
+            return None
+
+    def distribution(name):
+        if name == "ksadk_runtime_common":
+            raise importlib_metadata.PackageNotFoundError(name)
+        if name == "ksadk":
+            return _FakeDist()
+        raise AssertionError(f"unexpected distribution: {name}")
+
+    monkeypatch.setattr(importlib_metadata, "distribution", distribution)
+    monkeypatch.setattr(
+        importlib_metadata,
+        "packages_distributions",
+        lambda: {"ksadk_runtime_common": ["ksadk", "ksadk"]},
+    )
+
+    info = _package_provenance("ksadk_runtime_common", tmp_path)
+    assert info["dist_version"] == "0.8.9"
+    assert info["installer"] == "pip"
+    assert info["source_type"] == expected
+    assert _is_release_like_source(info) is release_like
+
+
+@pytest.mark.parametrize("owners", [[], ["ksadk", "unrelated-dist"]])
+def test_package_provenance_requires_a_unique_owning_distribution(
+    monkeypatch, tmp_path, owners
+):
+    def missing_distribution(name):
+        raise importlib_metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib_metadata, "distribution", missing_distribution)
+    monkeypatch.setattr(
+        importlib_metadata,
+        "packages_distributions",
+        lambda: {"ksadk_runtime_common": owners},
+    )
+
+    info = _package_provenance("ksadk_runtime_common", tmp_path)
+    assert info["dist_version"] is None
+    assert info["source_type"] == "unknown"
+    assert not _is_release_like_source(info)
+
+
+def test_package_provenance_owner_lookup_failure_is_nonfatal(monkeypatch, tmp_path):
+    def missing_distribution(name):
+        raise importlib_metadata.PackageNotFoundError(name)
+
+    def broken_packages_distributions():
+        raise RuntimeError("broken package metadata")
+
+    monkeypatch.setattr(importlib_metadata, "distribution", missing_distribution)
+    monkeypatch.setattr(
+        importlib_metadata,
+        "packages_distributions",
+        broken_packages_distributions,
+    )
+
+    info = _package_provenance("ksadk_runtime_common", tmp_path)
+    assert info["source_type"] == "unknown"
+
+
 def test_package_provenance_detects_editable(monkeypatch, tmp_path):
     class _FakeDist:
         version = "0.8.1"
