@@ -1061,8 +1061,8 @@ The `boundary` field describes the execution scope: isolated backends state
 | --- | --- | --- |
 | `KSADK_SANDBOX_BACKEND` | backend (`e2b` / `local_process` / `pod_process` / `none`) | auto: `e2b` if template id set, else `none` |
 | `KSADK_SANDBOX_TEMPLATE_ID` | E2B template id | — |
-| `KSADK_SANDBOX_TIMEOUT` | per-command timeout seconds | 600 |
-| `KSADK_SANDBOX_TTL_SECONDS` | sandbox lifetime TTL | 600 |
+| `KSADK_SANDBOX_TIMEOUT` | E2B sandbox session timeout in seconds (not the per-command `timeout`) | 900 |
+| `KSADK_SANDBOX_TTL_SECONDS` | Registry hard TTL; falls back to `KSADK_SANDBOX_TIMEOUT` when unset | 600 when neither variable is set |
 | `KSADK_SANDBOX_IDLE_TTL_SECONDS` | idle reclamation seconds | 300 |
 | `KSADK_SANDBOX_MAX_SESSIONS` | max reused sessions (0 = unlimited) | 0 |
 
@@ -1181,23 +1181,24 @@ of `KSADK_SANDBOX_STARTUP_RETRY_DELAY` (default 0.2s).
 | --- | --- | --- |
 | `KSADK_SANDBOX_TEMPLATE_ID` / `KSADK_SKILL_RUNTIME_TEMPLATE_ID` | E2B template id (required; missing raises `SandboxError`) | — |
 | `KSADK_SANDBOX_TIMEOUT` | sandbox lifetime seconds | 900 |
-| `KSADK_SANDBOX_TYPE` | `aio` / `thread` (`SandboxType`) | `aio` |
+| `KSADK_SANDBOX_TYPE` | `aio` / `code` / `browser` / `private` (`SandboxType`) | `aio` |
 | `KSADK_SANDBOX_ALLOW_INTERNET_ACCESS` | allow outbound internet | true |
 | `KSADK_SANDBOX_STARTUP_RETRY_ATTEMPTS` | startup retry count | 6 |
 | `KSADK_SANDBOX_STARTUP_RETRY_DELAY` | startup retry backoff base (seconds) | 0.2 |
 | `KSADK_SANDBOX_SESSION_ID` | pinned reuse session key | derived from `ToolExecutionContext.session_id` |
 
 <Callout type="info">
-E2B requires `e2b>=2.0.0`. When not installed, `create_session` raises
-`SandboxError("e2b>=2.0.0 is required for KSADK_SANDBOX_BACKEND=e2b")`.
+E2B requires `e2b>=2.15.3,<2.25.0`. When not installed, `create_session` raises
+`SandboxError("e2b>=2.15.3,<2.25.0 is required for KSADK_SANDBOX_BACKEND=e2b")`.
 </Callout>
 
 Session reuse is managed by `GLOBAL_SANDBOX_REGISTRY`: `run_command`/`run_code`
 with the same session key share a sandbox, reclaimed after
 `KSADK_SANDBOX_IDLE_TTL_SECONDS` of idle time. Isolated backends also sync the
 workspace root into `/workspace/`, bounded by `KSADK_SANDBOX_SYNC_MAX_FILES` /
-`KSADK_SANDBOX_SYNC_MAX_FILE_BYTES` / `KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES`, and
-skip `.git` / `__pycache__` / `.venv` / `node_modules` / `.pytest_cache`.
+`KSADK_SANDBOX_SYNC_MAX_FILE_BYTES` / `KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES` (defaults:
+2000 files, 2 MiB per file, and 25 MiB total), and skip
+`.git` / `__pycache__` / `.venv` / `node_modules` / `.pytest_cache`.
 
 ## Web Tool Reference
 
