@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ksadk.plugins.providers.codex_native import (
@@ -93,9 +94,11 @@ def kernel_start_request_defaults(context: RuntimeLaunchContext) -> dict[str, An
 
     config = dict(context.config)
     defaults: dict[str, Any] = {}
-    detection_name = str(getattr(context.detection, "name", "") or "").strip()
-    if detection_name:
-        defaults["agent_id"] = detection_name
+    agent_id = os.getenv("AGENT_RUNTIME_ID", "").strip() or str(
+        getattr(context.detection, "name", "") or ""
+    ).strip()
+    if agent_id:
+        defaults["agent_id"] = agent_id
     model = str(config.get("model") or "").strip()
     if model:
         defaults["model"] = model

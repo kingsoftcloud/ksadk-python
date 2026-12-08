@@ -7,6 +7,7 @@ from typing import Any
 
 from ksadk.conversations.runtime_persistence import ensure_conversation_session
 from ksadk.kernel.contracts import AgentControlCommand
+from ksadk.sessions.agent_identity import session_agent_ids
 from ksadk.sessions.invocation_identity import identity_native_user_id
 
 
@@ -44,12 +45,12 @@ async def prepare_worker_identity(
         )
         if existing is not None:
             # Kernel ingress has authorized this exact session/instance. Tenant
-            # is its authority scope, not the owner of a persisted local session.
+            # is its authority scope, not the owner of the persisted session.
             # Only the host-owned record supplies the storage user, never payload.
-            agent_id = str(defaults.get("agent_id") or command.agent_instance_id)
-            if existing.agent_id != agent_id or not existing.user_id:
+            allowed_agent_ids = session_agent_ids(fallback_agent_id)
+            if existing.agent_id not in allowed_agent_ids or not existing.user_id:
                 raise ValueError("prepared session Agent differs from the Kernel Build")
-            return existing.user_id, None, fallback_agent_id
+            return existing.user_id, None, existing.agent_id
         return effective_user_id, None, fallback_agent_id
     if session_service is None:
         return identity_native_user_id(invocation_identity), invocation_identity, fallback_agent_id
