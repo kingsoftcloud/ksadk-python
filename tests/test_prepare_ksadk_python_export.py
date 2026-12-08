@@ -225,3 +225,18 @@ def test_public_export_keeps_new_protocol_regressions_and_local_fixtures():
     exported = set(module.build_export_plan(root).export_paths)
     assert required <= exported, f"protocol regressions excluded: {sorted(required - exported)}"
     assert "tests/a2a/fixtures/restored-assets-manifest.json" not in exported
+
+
+def test_export_preserves_ancestor_test_package_markers():
+    module = _load_module()
+    root = SCRIPT_PATH.parents[1]
+    exported = set(module.build_export_plan(root).export_paths)
+    missing = set()
+    for name in exported:
+        if not name.startswith("tests/") or not name.endswith(".py"):
+            continue
+        for parent in Path(name).parents:
+            marker = (parent / "__init__.py").as_posix()
+            if (root / marker).is_file() and marker not in exported:
+                missing.add(marker)
+    assert not missing, f"Test package identities excluded: {sorted(missing)}"

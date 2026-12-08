@@ -139,3 +139,32 @@ config:
 </Callout>
 
 完整变量列表见 [ksadk 环境变量参考](../../references/environment-variables.mdx)。
+
+## 多知识库资源绑定
+
+0.8.9 候选支持在一个 knowledge-base 资源配置中通过 `additionalDatasetIds` 添加最多 9 个 dataset。主 dataset 使用 `binding.resource.id`，附加 ID 不得重复；`additionalRetrievals` 的键必须来自附加列表，可用 `customInstruction` 提供各数据集的检索指引。此对象属于资源插件的 `config`，不作为模型工具参数传入；连接和鉴权仍由部署环境配置。省略新增字段时保留已有单知识库配置摘要。
+
+```json
+{
+  "binding": {
+    "id": "knowledge",
+    "connectionRef": "configured-connection",
+    "resource": {
+      "kind": "knowledge-base",
+      "id": "dataset-main",
+      "region": "cn-beijing-6"
+    }
+  },
+  "retrieval": {
+    "customInstruction": "Search the primary documents."
+  },
+  "additionalDatasetIds": [
+    "dataset-extra"
+  ],
+  "additionalRetrievals": {
+    "dataset-extra": {
+      "customInstruction": "Search the supplementary documents."
+    }
+  }
+}
+```

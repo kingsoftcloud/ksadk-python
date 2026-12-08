@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import json
 import math
 import time
 import uuid
@@ -579,6 +580,29 @@ class BaseSessionService(abc.ABC):
         if session is not None:
             session.events = []
         return session
+
+    async def get_history_item_manifest_window(
+        self, query: SessionEventQuery, *, byte_limit: int,
+    ) -> list[tuple[SessionEvent, bool]]:
+        """Compatibility reader for backends without a native manifest query."""
+        events = await self.query_events(query)
+        return [(event, len(json.dumps([event.content, event.metadata],
+                                       ensure_ascii=False).encode()) > byte_limit)
+                for event in events]
+
+    async def get_history_item_content(
+        self, session_id: str, seq_id: int, offset: int, limit: int,
+    ) -> tuple[str, int | None] | None:
+        events = await self.query_events(SessionEventQuery(
+            session_ids=[session_id], after_seq_id=seq_id - 1, before_seq_id=seq_id + 1,
+            limit=1, order_by_seq=True,
+        ))
+        if not events:
+            return None
+        text = json.dumps([events[0].content, events[0].metadata], ensure_ascii=False,
+                          separators=(",", ":"))
+        end = offset + limit
+        return text[offset:end], end if end < len(text) else None
 
     async def has_events(
         self, session_id: str, *, after_seq_id: int | None = None,

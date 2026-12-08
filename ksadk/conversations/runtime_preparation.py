@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
 from ksadk.context_engine.shadow_plan import (
@@ -79,8 +80,58 @@ from ksadk.model_policy import model_policy_options_for_model
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, PlatformIdentityContext
 from ksadk.session_context import split_session_context
 from ksadk.sessions import SessionEvent, resolve_session_service
+from ksadk.sessions.model_history import read_model_history
 
 logger = logging.getLogger(__name__)
+
+
+def _langgraph_model_context(
+    events: list[SessionEvent], request_history: list[dict[str, str]], invocation_id: str
+) -> dict[str, Any]:
+    # Compaction runs after persisting the current input. Its summary can share
+    # this invocation_id, but the current user/tool/answer events are not history.
+    previous = [
+        event
+        for event in events
+        if event.invocation_id != invocation_id
+        or canonical_event_type(event.event_type) == "context_checkpoint"
+    ]
+    history = build_history_from_events(previous)
+    checkpoints = [
+        event
+        for event in previous
+        if canonical_event_type(event.event_type) == "context_checkpoint"
+    ]
+    seeded = any(
+        (event.metadata or {}).get("context_source") == "request_history" for event in previous
+    )
+    if not checkpoints and not seeded:
+        history = _merge_request_history_with_session_history(request_history, history)
+    # Once a summary covers a prefix, client replay must not resurrect it.
+    boundary = max(
+        (int((event.metadata or {}).get("compacted_until_seq_id") or 0) for event in checkpoints),
+        default=0,
+    )
+    turns: dict[str, list[SessionEvent]] = {}
+    for event in previous:
+        if (
+            event.seq_id > boundary
+            and event.invocation_id
+            and canonical_event_type(event.event_type) != "context_checkpoint"
+        ):
+            turns.setdefault(event.invocation_id, []).append(event)
+    return {
+        "version": 1,
+        "invocation_id": invocation_id,
+        "history": history,
+        "compacted_until_seq_id": boundary,
+        "uncompacted": not checkpoints,
+        "turns": [
+            {"invocation_id": turn, "history": build_history_from_events(items)}
+            for turn, items in turns.items()
+            if any(canonical_event_type(event.event_type) == "user_message" for event in items)
+        ],
+    }
 
 
 async def build_run_input(
@@ -141,6 +192,10 @@ async def build_run_input(
     resolved_user_id = session.user_id
     resolved_session_id = session.id
     resolved_invocation_id = str(invocation_id or new_run_id(resolved_session_id))
+    uses_model_context = getattr(runner, "uses_ksadk_model_context", None)
+    integrated_model_context = (
+        callable(uses_model_context) and uses_model_context()
+    ) or (runner is None and runtime_type in {"langgraph", "langchain"})
     resolved_model_metadata = await _resolve_runtime_model_metadata(
         model,
         model_metadata=model_metadata,
@@ -203,7 +258,7 @@ async def build_run_input(
                     run_mode=caller_run_mode,
                     run_trigger=RUN_TRIGGER_CHECKPOINT_RESUME,
                 )
-            event_history = await service.get_events(resolved_session_id)
+            event_history = await read_model_history(service, resolved_session_id)
             history = build_history_from_events(event_history)
             responses_history = project_responses_history(event_history)
             return PreparedConversationTurn(
@@ -399,7 +454,7 @@ async def build_run_input(
                 "_ksadk_gateway_approval_resume": True,
             }
         del existing_events
-        event_history = await service.get_events(resolved_session_id)
+        event_history = await read_model_history(service, resolved_session_id)
         history = build_history_from_events(event_history)
         responses_history = project_responses_history(event_history)
         return PreparedConversationTurn(
@@ -475,13 +530,34 @@ async def build_run_input(
 
     if normalized_instructions:
         event_metadata["instructions"] = normalized_instructions
-    deferred_tool_names = _latest_deferred_tool_names(await service.get_events(resolved_session_id))
+    previous_events = await read_model_history(service, resolved_session_id)
+    deferred_tool_names = _latest_deferred_tool_names(previous_events)
     if deferred_tool_names and "deferred_tool_names" not in normalized_request_metadata:
         normalized_request_metadata["deferred_tool_names"] = deferred_tool_names
     if normalized_custom_metadata:
         event_metadata["request_metadata"] = normalized_custom_metadata
     if normalized_request_metadata:
         event_metadata["runtime_metadata"] = normalized_request_metadata
+
+    if integrated_model_context and not build_history_from_events(previous_events):
+        # A new session may arrive with caller-provided history. Seed it once so
+        # later current-only requests and compaction share the same source.
+        seed_turn = 0
+        for index, item in enumerate(build_request_history(normalized_messages[:-1])):
+            if item["role"] == "user":
+                seed_turn += 1
+            await append_conversation_event(
+                session_id=resolved_session_id,
+                author="user" if item["role"] == "user" else agent_id,
+                role=item["role"],
+                text=item["content"],
+                invocation_id=f"{resolved_invocation_id}:history:{seed_turn}",
+                event_id=str(
+                    uuid.uuid5(uuid.NAMESPACE_URL, f"ksadk:{resolved_session_id}:history:{index}")
+                ),
+                metadata={"context_source": "request_history"},
+                session_service_provider=provider,
+            )
 
     await append_conversation_event(
         session_id=resolved_session_id,
@@ -517,9 +593,17 @@ async def build_run_input(
         if runner is not None
         else capabilities_for_runtime_type(runtime_type)
     )
+    # The history prefix consists of committed, immutable events. Read only
+    # its suffix after persisting the input and after committing a summary.
+    history_cursor = max((event.seq_id for event in previous_events), default=0)
+    event_history = previous_events + await read_model_history(
+        service, resolved_session_id, after_seq_id=history_cursor,
+    )
+    history_cursor = max((event.seq_id for event in event_history), default=0)
     checkpoint = await _compact_conversation_history_with_governance(
         governance_state,
         session_id=resolved_session_id,
+        preloaded_events=event_history,
         author=agent_id,
         invocation_id=resolved_invocation_id,
         model=model,
@@ -529,7 +613,7 @@ async def build_run_input(
         prompt_integration_mode=prompt_integration_mode,
         compaction_owner=_caps.compaction_owner,
     )
-    event_history = await service.get_events(resolved_session_id)
+    event_history.extend(await read_model_history(service, resolved_session_id, after_seq_id=history_cursor))
     history = build_history_from_events(event_history)
     responses_history = project_responses_history(event_history)
     request_history = build_request_history(normalized_messages[:-1])
@@ -556,6 +640,12 @@ async def build_run_input(
             [event for event in event_history if event.invocation_id != resolved_invocation_id]
         ),
     )
+    model_context = (
+        _langgraph_model_context(event_history, request_history, resolved_invocation_id)
+        if integrated_model_context else None
+    )
+    if model_context is not None:
+        hosted_history = model_context["history"]
     # PR D2：取最新 checkpoint 的 WorkingState（仅 ksadk_hosted 路径重注入）。
     # 非 ksadk_hosted → working_state=None（零注入，Runner 输入与旧逻辑一致）。
     # PTL retry 后 _refresh_history 也会重读 events，但此处 build_run_input 首次构建时取一次即可；
@@ -566,6 +656,7 @@ async def build_run_input(
 
     prepared = PreparedConversationTurn(
         session_context=session_context.to_payload(),
+        langgraph_model_context=model_context,
         session_id=resolved_session_id,
         invocation_id=resolved_invocation_id,
         user_id=resolved_user_id,
@@ -747,6 +838,13 @@ async def _maybe_fill_hosted_pipeline(
         "estimated_tokens": result.assembled.estimated_tokens,
         "warnings": list(result.assembled.warnings),
     }
+    if prepared.langgraph_model_context is not None:
+        from ksadk.context_engine.hosted_pipeline import assembled_to_payload
+
+        selected = assembled_to_payload(result.assembled)["history"]
+        if selected != prepared.langgraph_model_context["history"]:
+            prepared.langgraph_model_context["uncompacted"] = False
+        prepared.langgraph_model_context["history"] = selected
 
 
 def _latest_checkpoint_working_state(events: Sequence[SessionEvent]) -> dict[str, Any] | None:
@@ -772,7 +870,7 @@ async def _refresh_history(
     """在 compaction 后刷新 prepared turn 的 history 视图。"""
     provider = session_service_provider or resolve_session_service
     service = provider()
-    event_history = await service.get_events(prepared.session_id)
+    event_history = await read_model_history(service, prepared.session_id)
     prepared.history = _merge_request_history_with_session_history(
         prepared.request_history,
         build_history_from_events(event_history),
@@ -781,4 +879,29 @@ async def _refresh_history(
         prepared.request_responses_history,
         project_responses_history(event_history),
     )
+    if prepared.langgraph_model_context is not None:
+        prepared.langgraph_model_context = _langgraph_model_context(
+            event_history, prepared.request_history, prepared.invocation_id
+        )
+        if prepared.assembled_input is not None:
+            # PTL retries must not reuse the pre-compaction planner selection.
+            budget = (prepared.context_plan or {}).get("budget") or {}
+            await _maybe_fill_hosted_pipeline(
+                prepared,
+                compiled_prompt=prepared.compiled_prompt,
+                user_input=prepared.user_input,
+                history=prepared.langgraph_model_context["history"],
+                working_state=prepared.working_state,
+                model_metadata=prepared.model_metadata,
+                prompt_integration_mode=prepared.prompt_integration_mode,
+                context_engine_rollout="enabled",
+                memory_recall_enabled=prepared.memory_recall_enabled,
+                runtime_type="langgraph",
+                session_id=prepared.session_id,
+                invocation_id=prepared.invocation_id,
+                user_id=prepared.user_id,
+                agent_id=prepared.agent_id,
+                agent_max_input_tokens=budget.get("max_input_tokens"),
+                agent_reserve_output_tokens=budget.get("reserved_output_tokens"),
+            )
     return prepared

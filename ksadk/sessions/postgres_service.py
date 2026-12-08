@@ -18,7 +18,10 @@ from ksadk.ids import new_session_id
 from ksadk.sessions._checkpoint_resume_audit import CheckpointResumeAudit
 from ksadk.sessions._postgres_schema import _PostgresSchemaMixin
 from ksadk.sessions._postgres_tables import (
+    ITEM_CHUNK_BYTES,
+    ITEM_CHUNK_THRESHOLD,
     KSADK_PG_EVENTS_TABLE,
+    KSADK_PG_ITEM_CHUNKS,
     KSADK_PG_SESSIONS_TABLE,
     KSADK_PG_STATES_TABLE,
     pg_tool_receipts_table,
@@ -46,6 +49,8 @@ from ksadk.sessions.db_budget import (
 )
 from ksadk.sessions.errors import HistoryProjectionBudgetExceeded, SessionBackendUnavailable
 from ksadk.sessions.history_budget import CURRENT_HISTORY_READ_BUDGET
+from ksadk.sessions.history_tool_refs import with_tool_ref
+from ksadk.sessions.model_history import READING_MODEL_HISTORY
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +255,46 @@ def _message_projection_filter(clauses: list[str], prefix: str = "") -> None:
         f"COALESCE(({event})->'source'->'metadata'->>'protocol','')='')")
 
 
+def _message_projection_content() -> str:
+    """Transfer the fields used by the transcript for canonical text updates."""
+    from ksadk.sessions.history_budget import CURRENT_MESSAGE_PROJECTION
+
+    if not CURRENT_MESSAGE_PROJECTION.get():
+        return "content_json"
+    event = "(content_json->'runtime_event')"
+    source = f"({event}#>'{{source,metadata}}')"
+    # Kernel storage keeps the same update in the RuntimeEvent and its
+    # enclosing SessionEvent. The transcript needs each delta and its exact
+    # sequence, but only the fields used by _normalize_canonical_event.
+    return f"""
+        CASE WHEN event_type='item.updated'
+          AND metadata_json->'ksadk_session_event_envelope'='true'::jsonb
+          AND metadata_json->>'family'='runtime'
+          AND content_json#>>'{{session_event,family}}'='runtime'
+          AND {event}->'schema_version'='2'::jsonb
+          AND {event}->>'event_type'='item.updated'
+          AND {event}->>'item_kind' IN ('message','reasoning')
+        THEN jsonb_build_object('runtime_event', jsonb_build_object(
+            'schema_version', {event}->'schema_version',
+            'event_type', {event}->'event_type',
+            'item_kind', {event}->'item_kind',
+            'item_id', {event}->'item_id',
+            'scope_id', {event}->'scope_id',
+            'op', {event}->'op',
+            'update', jsonb_build_object(
+                'part_id', {event}#>'{{update,part_id}}',
+                'text', COALESCE({event}#>'{{update,text}}', '""'::jsonb)
+            ),
+            'source', jsonb_build_object('metadata', jsonb_build_object(
+                'conversation_visibility', COALESCE(
+                    {source}->'conversation_visibility', {source}->'visibility'
+                )
+            ))
+        ))
+        ELSE content_json END
+    """
+
+
 class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, BaseSessionService):
     # Its get/list/query/count operations never execute Agent or tool effects.
     _retry_safe_reads = True
@@ -258,15 +303,23 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
     @staticmethod
     async def _precheck_history_body(
         connection: _TimedConnection, candidate_sql: str, params: list[Any],
+        *, projected_content: str = "content_json",
     ) -> int | None:
         budget = CURRENT_HISTORY_READ_BUDGET.get()
         if budget is None:
             return
+        sidecar_size = (
+            "COALESCE(octet_length(state_delta_json::text),0) + "
+            "COALESCE(octet_length(metadata_json::text),0)"
+        )
+        transfer_size = (
+            f", COALESCE(SUM(COALESCE(octet_length(({projected_content})::text),0)"
+            f" + {sidecar_size}),0) AS transfer_bytes "
+            if projected_content != "content_json" else ""
+        )
         sizes = await connection.fetchrow(
             "SELECT COALESCE(SUM(COALESCE(octet_length(content_json::text),0) + "
-            "COALESCE(octet_length(state_delta_json::text),0) + "
-            "COALESCE(octet_length(metadata_json::text),0)), 0) AS body_bytes, "
-            "COUNT(*) AS event_count "
+            f"{sidecar_size}), 0) AS body_bytes, COUNT(*) AS event_count {transfer_size} "
             f"FROM ({candidate_sql}) AS history_candidates",
             *params,
         )
@@ -274,7 +327,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         # Preserve the conservative per-event allowance for the hard budget;
         # it is not JSON payload and must not inflate the transfer estimate.
         budget.account(size + 1024 * int(sizes['event_count']))
-        return size
+        return int(sizes['transfer_bytes']) if transfer_size else size
 
     def __init__(
         self,
@@ -301,6 +354,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         self._pool: Any = None
         self._pool_lock = asyncio.Lock()
         self._schema_ready = False
+        self._item_chunks_readable = None
         self._schema_lock = asyncio.Lock()
         self._checkpoint_snapshot_connection: ContextVar[Any | None] = ContextVar(
             f"checkpoint_snapshot_connection_{id(self)}", default=None
@@ -814,11 +868,11 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                     INSERT INTO {KSADK_PG_EVENTS_TABLE} (
                         namespace, tenant_id, workspace_id, id, session_id, author,
                         event_type, content_json, timestamp,
-                        state_delta_json, seq_id, invocation_id, metadata_json
+                        state_delta_json, seq_id, invocation_id, metadata_json, history_body_bytes
                     )
                     VALUES (
                         $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
-                        $10::jsonb, $11, $12, $13::jsonb
+                        $10::jsonb, $11, $12, $13::jsonb, -1
                     )
                     """,
                     self.namespace,
@@ -951,6 +1005,10 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         await self._ensure_schema()
         # seq 过滤先应用,再对结果集应用"最新 N 条" offset/limit 语义。
         conditions = ["namespace = $1", "session_id = $2"]
+        if READING_MODEL_HISTORY.get():
+            # Legacy progress bodies are display-only. Filter before the replay
+            # cursor fetches JSON, preserving unknown message and control types.
+            conditions.append("LOWER(BTRIM(event_type)) IS DISTINCT FROM 'progress'")
         _message_projection_filter(conditions)
         params: list[Any] = [self.namespace, session_id]
         if after_seq_id is not None:
@@ -960,13 +1018,16 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             params.append(before_seq_id)
             conditions.append(f"seq_id < ${len(params)}")
         where_clause = " AND ".join(conditions)
+        content = _message_projection_content()
+        compact = content != "content_json"
+        selected_content = f"({content}) AS content_json" if compact else content
         async with self._connection() as connection:
             if limit is not None:
                 params.extend([limit, offset or 0])
                 limit_param = len(params) - 1
                 offset_param = len(params)
                 query = f"""
-                    SELECT id, session_id, author, event_type, content_json, timestamp,
+                    SELECT id, session_id, author, event_type, {selected_content}, timestamp,
                            state_delta_json, seq_id, invocation_id, metadata_json
                     FROM (
                         SELECT id, session_id, author, event_type, content_json, timestamp,
@@ -982,7 +1043,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 params.append(offset)
                 offset_param = len(params)
                 query = f"""
-                    SELECT id, session_id, author, event_type, content_json, timestamp,
+                    SELECT id, session_id, author, event_type, {selected_content}, timestamp,
                            state_delta_json, seq_id, invocation_id, metadata_json
                     FROM (
                         SELECT id, session_id, author, event_type, content_json, timestamp,
@@ -996,7 +1057,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 """
             else:
                 query = f"""
-                    SELECT id, session_id, author, event_type, content_json, timestamp,
+                    SELECT id, session_id, author, event_type, {selected_content}, timestamp,
                            state_delta_json, seq_id, invocation_id, metadata_json
                     FROM {KSADK_PG_EVENTS_TABLE}
                     WHERE {where_clause}
@@ -1008,7 +1069,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 body_bytes = None
                 if bounded:
                     candidate = (
-                        f"SELECT content_json,state_delta_json,metadata_json "
+                        f"SELECT event_type,content_json,state_delta_json,metadata_json "
                         f"FROM {KSADK_PG_EVENTS_TABLE} WHERE {where_clause} "
                         "ORDER BY seq_id DESC "
                     )
@@ -1016,13 +1077,111 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                         candidate += f"LIMIT ${limit_param} OFFSET ${offset_param}"
                     elif offset is not None:
                         candidate += f"OFFSET ${offset_param}"
-                    body_bytes = await self._precheck_history_body(connection, candidate, params)
+                    if compact:
+                        body_bytes = await self._precheck_history_body(
+                            connection, candidate, params, projected_content=content,
+                        )
+                    else:
+                        body_bytes = await self._precheck_history_body(connection, candidate, params)
                 if bounded:
                     rows = await connection.fetch_history_page(query, *params, estimated_bytes=body_bytes)
                 else:
                     fetch = connection.fetch_replay if limit is None else connection.fetch
                     rows = await fetch(query, *params)
             return [self._event_from_row(row) for row in rows]
+
+    async def get_history_item_manifest_window(
+        self, query: SessionEventQuery, *, byte_limit: int,
+    ) -> list[tuple[SessionEvent, bool]]:
+        """Read immutable display events without transferring oversized JSON or agent state."""
+        if len(query.session_ids or []) != 1 or not 1 <= query.limit <= 200:
+            raise ValueError("Expected one session and at most 200 items")
+        if not 1 <= byte_limit <= 1024 * 1024:
+            raise ValueError("Invalid item window byte limit")
+        await self._ensure_schema()
+        direction = "ASC" if query.from_start else "DESC"
+        # Keep both bounds directly indexable even when one end is open.
+        # Oversize rows cost only their manifest in the page budget. Small
+        # rows that do not fit this page remain eligible on the following page.
+        sql = f"""
+            WITH candidates AS (
+                SELECT id, session_id, author, event_type, timestamp, seq_id,
+                       invocation_id, content_json, metadata_json, history_body_bytes, history_tool_facts
+                FROM {KSADK_PG_EVENTS_TABLE}
+                WHERE namespace=$1 AND session_id=$2 AND seq_id>$3::bigint AND seq_id<$4::bigint
+                ORDER BY seq_id {direction} LIMIT $5
+            ), sized AS (
+                SELECT *, coalesce(history_body_bytes, octet_length(content_json::text)::bigint
+                        + octet_length(metadata_json::text)) AS body_bytes
+                FROM candidates
+            ), windowed AS (
+                SELECT *, sum(CASE WHEN body_bytes > $6 THEN 0 ELSE body_bytes END)
+                           OVER (ORDER BY seq_id {direction}) AS inline_bytes
+                FROM sized
+            )
+            SELECT id, session_id, author, event_type, timestamp, seq_id, invocation_id,
+                   body_bytes > $6 AS deferred,
+                   CASE WHEN body_bytes > $6 THEN coalesce(history_tool_facts,
+                       ksadk_history_tool_facts(event_type, content_json, metadata_json))
+                   END AS tool_facts,
+                   CASE WHEN body_bytes <= $6 THEN content_json END AS content_json,
+                   CASE WHEN body_bytes <= $6 THEN metadata_json END AS metadata_json,
+                   NULL AS state_delta_json
+            FROM windowed WHERE inline_bytes <= $6
+            ORDER BY seq_id ASC
+        """
+        # The persisted seq_id is a PostgreSQL INTEGER. One past its maximum
+        # is a valid exclusive boundary for the last record.
+        end = 2**31
+        lower = min(query.after_seq_id or 0, end)
+        upper = end if query.before_seq_id is None else min(query.before_seq_id, end)
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                sql, self.namespace, query.session_ids[0], lower, upper,
+                query.limit, byte_limit,
+            )
+        return [(with_tool_ref(self._event_from_row(row), self._json_to_dict(row["tool_facts"])),
+                 row["deferred"]) for row in rows]
+
+    async def get_history_item_content(
+        self, session_id: str, seq_id: int, offset: int, limit: int,
+    ) -> tuple[str, int | None] | None:
+        """Read a Unicode-safe slice of a historical event's content and metadata."""
+        if not 0 <= offset < 2**31 or not 1 <= limit <= 256 * 1024:
+            raise ValueError("Invalid item content range")
+        if offset == 2**31 - 1:
+            # PostgreSQL text cannot reach this character offset.
+            return "", None
+        await self._ensure_schema()
+        legacy_slice = ("substring(('[' || content_json::text || ',' || metadata_json::text || ']') "
+                        "FROM $4::integer + 1 FOR $5::integer)")
+        async with self._connection() as connection:
+            if self._item_chunks_readable is None:
+                self._item_chunks_readable = await connection.fetchval(
+                    "SELECT has_table_privilege(current_user, $1, 'SELECT')", KSADK_PG_ITEM_CHUNKS,
+                )
+            # A DML-only deployment might be allowed to read the original events
+            # but not yet the new derived table. Preserve its existing row access.
+            expression = legacy_slice
+            if self._item_chunks_readable:
+                expression = f"""
+                    CASE WHEN history_body_bytes > {ITEM_CHUNK_THRESHOLD} THEN (
+                        SELECT coalesce(substring(string_agg(c.part, '' ORDER BY c.char_start)
+                                   FROM ($4::integer - min(c.char_start)) + 1 FOR $5::integer), '')
+                        FROM {KSADK_PG_ITEM_CHUNKS} AS c
+                        WHERE c.namespace=$1 AND c.session_id=$2 AND c.seq_id=$3
+                          AND c.char_start > $4::bigint - {ITEM_CHUNK_BYTES}
+                          AND c.char_start < $4::bigint + $5::integer
+                          AND c.char_start + char_length(c.part) > $4
+                    ) ELSE {legacy_slice} END
+                """
+            part = await connection.fetchval(f"""
+                SELECT {expression} FROM {KSADK_PG_EVENTS_TABLE}
+                WHERE namespace=$1 AND session_id=$2 AND seq_id=$3
+            """, self.namespace, session_id, seq_id, offset, limit + 1)
+        if part is None:
+            return None
+        return part[:limit], offset + limit if len(part) > limit else None
 
     async def get_message_event_window(
         self, session_id: str, *, limit: int, from_start: bool = False,
@@ -1068,9 +1227,14 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         # snapshot. PostgreSQL withholds all JSON bodies on overflow; only
         # bounded row metadata and the required byte count cross the socket.
         # This avoids BEGIN/preflight/fetch/COMMIT round trips on every page.
+        body_fields = {
+            'content_json': _message_projection_content(),
+            'state_delta_json': 'state_delta_json',
+            'metadata_json': 'metadata_json',
+        }
         returned_fields = ','.join(
-            f'CASE WHEN required_bytes <= ${byte_param}::bigint THEN {field} ELSE NULL END AS {field}'
-            if field in {'content_json', 'state_delta_json', 'metadata_json'} else field
+            f'CASE WHEN required_bytes <= ${byte_param}::bigint THEN ({body_fields[field]}) END AS {field}'
+            if field in body_fields else field
             for field in fields.split(',')
         )
         # Include variable-length identity columns and a conservative allowance
@@ -1423,6 +1587,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             f"WHERE {' AND '.join(clauses)} ORDER BY {order} "
             f"LIMIT ${len(params)-1} OFFSET ${len(params)}"
         )
+        fetch_statement = statement
+        projected_content = "content_json"
         if byte_limit is not None:
             if byte_limit <= 0:
                 raise ValueError("Raw event page byte limit must be positive")
@@ -1442,22 +1608,51 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 "timestamp,state_delta_json,seq_id,invocation_id,metadata_json FROM sized "
                 f"WHERE page_rank=1 OR page_bytes<=${len(params)} ORDER BY {page_order}"
             )
+            # Kernel envelopes preserve the payload's producer seq, while the
+            # flattened copy uses the physical session seq. Transfer the body
+            # once when all its other fields match, and restore the exact raw
+            # payload at the reader. Pagination and limits use the full row.
+            payload = "(content_json#>'{session_event,payload}')"
+            runtime = "(content_json->'runtime_event')"
+            shared_payload = (
+                f"CASE WHEN jsonb_typeof({payload})='object' "
+                f"AND jsonb_typeof({runtime})='object' AND jsonb_typeof({payload}->'seq')='number' "
+                f"THEN ({payload}-'seq')::text=({runtime}-'seq')::text ELSE FALSE END"
+            )
+            projected_content = (
+                f"CASE WHEN {shared_payload} THEN content_json #- '{{session_event,payload}}' "
+                "ELSE content_json END"
+            )
+            fetch_statement = (
+                f"SELECT id,session_id,author,event_type,{projected_content} AS content_json,"
+                "timestamp,state_delta_json,seq_id,invocation_id,metadata_json,"
+                f"CASE WHEN {shared_payload} THEN {payload}->>'seq' END AS envelope_payload_seq "
+                f"FROM ({statement}) AS raw_page ORDER BY {page_order}"
+            )
         async with self._connection() as connection:
             bounded = CURRENT_HISTORY_READ_BUDGET.get() is not None
             async with (connection.transaction(isolation="repeatable_read", readonly=True)
                         if bounded else nullcontext()):
-                body_bytes = await self._precheck_history_body(
-                    connection,
-                    statement,
-                    params,
-                )
+                if byte_limit is not None:
+                    body_bytes = await self._precheck_history_body(
+                        connection, statement, params, projected_content=projected_content,
+                    )
+                else:
+                    body_bytes = await self._precheck_history_body(connection, statement, params)
                 fetch = connection.fetch_history_page if bounded else connection.fetch
                 rows = await fetch(
-                    statement,
+                    fetch_statement,
                     *params,
                     **({'estimated_bytes': body_bytes} if bounded else {}),
                 )
         events = [self._event_from_row(row) for row in rows]
+        if byte_limit is not None:
+            for event, row in zip(events, rows):
+                if (producer_seq := row["envelope_payload_seq"]) is not None:
+                    event.content["session_event"] = {
+                        **event.content["session_event"],
+                        "payload": {**event.content["runtime_event"], "seq": json.loads(producer_seq)},
+                    }
         if not query.from_start:
             events.reverse()
         return events
@@ -1971,6 +2166,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         pool = self._pool
         self._pool = None
         self._schema_ready = False
+        self._item_chunks_readable = None
         if pool is None:
             return
         try:

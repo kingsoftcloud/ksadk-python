@@ -285,7 +285,11 @@ async def invoke_conversation_once(
                 )
                 raise
             except Exception as exc:
-                if attempt == 0 and _is_prompt_too_long_error(exc):
+                if (
+                    attempt == 0
+                    and _is_prompt_too_long_error(exc)
+                    and not getattr(exc, "ksadk_model_boundary_failure", False)
+                ):
                     _baseline_ptl = True
                     _baseline_attempts = attempt + 1
                     try:

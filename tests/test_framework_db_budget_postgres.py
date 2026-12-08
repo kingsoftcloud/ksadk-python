@@ -413,6 +413,12 @@ async def test_adk_first_setup_and_write_share_one_operation_budget(
     prepare_name = "prepare_tables" if hasattr(DatabaseSessionService, "prepare_tables") else "_prepare_tables"
     original_prepare = getattr(DatabaseSessionService, prepare_name)
     original_create = DatabaseSessionService.create_session
+    original_bounded = service._bounded
+    operation_budgets: list[float] = []
+
+    async def observe_budget(operation, seconds):
+        operation_budgets.append(seconds)
+        return await original_bounded(operation, seconds)
 
     async def delayed_prepare(db):
         if not db._tables_created:
@@ -426,12 +432,22 @@ async def test_adk_first_setup_and_write_share_one_operation_budget(
 
     try:
         with monkeypatch.context() as patch:
+            patch.setattr(service, "_bounded", observe_budget)
             patch.setattr(DatabaseSessionService, prepare_name, delayed_prepare)
             patch.setattr(DatabaseSessionService, "create_session", delayed_create)
             started = asyncio.get_running_loop().time()
             with pytest.raises(TimeoutError):
                 await service.create_session(app_name="budget-setup-" + uuid4().hex, user_id="u")
-            assert asyncio.get_running_loop().time() - started < 0.35
+            # Preparation and the write must receive one shared deadline. The
+            # separate cancellation cleanup budget is not write time.
+            assert operation_budgets == [service.db_budget.write_operation_seconds]
+            assert asyncio.get_running_loop().time() - started < (
+                service.db_budget.write_operation_seconds
+                + service.db_budget.cleanup_seconds
+                + 0.5
+            )
+            assert not service._active_connections
+            assert not service._checked_out_drivers
     finally:
         await service.close()
 
@@ -568,17 +584,22 @@ async def test_adk_receipt_loss_after_write_deadline_stays_dirty_with_one_commit
     service = ResilientADKSessionService(primary)
     try:
         session = await service.create_session(app_name=app, user_id="u", session_id="s")
-        primary.db_budget = DatabaseBudget(write_operation_seconds=0.25, cleanup_seconds=0.1)
+        primary.db_budget = DatabaseBudget(write_operation_seconds=2.0, cleanup_seconds=0.1)
         event = Event(author="agent", invocation_id="late-receipt")
         original = DatabaseSessionService.append_event
         calls = 0
+        committed = asyncio.Event()
+        receipt = asyncio.Event()
 
         async def committed_but_receipt_stalls(db, durable, item):
             nonlocal calls
             calls += 1
             await original(db, durable, item)
-            await asyncio.sleep(1)
-            raise ConnectionError("receipt never arrived")
+            committed.set()
+            # Lose the receipt only after PostgreSQL confirms the real commit;
+            # an arbitrary sleep could expire before a slow CI commit finishes.
+            await receipt.wait()
+            raise AssertionError("the lost receipt must never be released")
 
         with monkeypatch.context() as patch:
             patch.setattr(DatabaseSessionService, "append_event", committed_but_receipt_stalls)
@@ -586,7 +607,10 @@ async def test_adk_receipt_loss_after_write_deadline_stays_dirty_with_one_commit
             stored = await service.append_event(session, event)
             elapsed = asyncio.get_running_loop().time() - started
         assert stored.id == event.id
-        assert elapsed < 0.5
+        assert committed.is_set(), "the scenario requires a confirmed commit"
+        assert elapsed < (
+            primary.db_budget.write_operation_seconds + primary.db_budget.cleanup_seconds + 0.5
+        )
         assert calls == 1
         assert ADKEventCommitUnknown(app, "u", "s", event.id) in service.unknown_event_commits
         durable = await primary.get_session(app_name=app, user_id="u", session_id="s")
@@ -599,7 +623,7 @@ async def test_adk_receipt_loss_after_write_deadline_stays_dirty_with_one_commit
 async def test_checkpoint_receipt_loss_after_write_deadline_is_typed_unknown(
     postgres_dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    budget = DatabaseBudget(write_operation_seconds=0.25, cleanup_seconds=0.1)
+    budget = DatabaseBudget(write_operation_seconds=2.0, cleanup_seconds=0.1)
     saver, pool = await create_bounded_postgres_saver(postgres_dsn, budget=budget)
     thread = "budget-deadline-lg-" + uuid4().hex
     config = {"configurable": {"thread_id": thread, "checkpoint_ns": ""}}
@@ -607,13 +631,16 @@ async def test_checkpoint_receipt_loss_after_write_deadline_is_typed_unknown(
     checkpoint["id"] = uuid4().hex
     original = AsyncPostgresSaver.aput
     calls = 0
+    committed = asyncio.Event()
+    receipt = asyncio.Event()
 
     async def committed_but_receipt_stalls(db, *args, **kwargs):
         nonlocal calls
         calls += 1
         await original(db, *args, **kwargs)
-        await asyncio.sleep(1)
-        raise ConnectionError("receipt never arrived")
+        committed.set()
+        await receipt.wait()
+        raise AssertionError("the lost receipt must never be released")
 
     try:
         with monkeypatch.context() as patch:
@@ -623,7 +650,8 @@ async def test_checkpoint_receipt_loss_after_write_deadline_is_typed_unknown(
                 await saver.aput(config, checkpoint, {"source": "input", "step": 0}, {})
             elapsed = asyncio.get_running_loop().time() - started
         assert error.value.checkpoint_id == checkpoint["id"]
-        assert elapsed < 0.5
+        assert committed.is_set(), "the scenario requires a confirmed checkpoint commit"
+        assert elapsed < budget.write_operation_seconds + budget.cleanup_seconds + 0.5
         assert calls == 1
         assert [item.checkpoint["id"] async for item in saver.alist(config)] == [checkpoint["id"]]
 
@@ -632,13 +660,15 @@ async def test_checkpoint_receipt_loss_after_write_deadline_is_typed_unknown(
         }
         original_writes = AsyncPostgresSaver.aput_writes
         write_calls = 0
+        writes_committed = asyncio.Event()
 
         async def writes_committed_but_receipt_stalls(db, *args, **kwargs):
             nonlocal write_calls
             write_calls += 1
             await original_writes(db, *args, **kwargs)
-            await asyncio.sleep(1)
-            raise ConnectionError("writes receipt never arrived")
+            writes_committed.set()
+            await receipt.wait()
+            raise AssertionError("the lost writes receipt must never be released")
 
         with monkeypatch.context() as patch:
             patch.setattr(AsyncPostgresSaver, "aput_writes", writes_committed_but_receipt_stalls)
@@ -647,7 +677,8 @@ async def test_checkpoint_receipt_loss_after_write_deadline_is_typed_unknown(
                 await saver.aput_writes(write_config, [("task-result", 7)], "task-deadline")
             elapsed = asyncio.get_running_loop().time() - started
         assert writes_error.value.operation == "aput_writes"
-        assert elapsed < 0.5
+        assert writes_committed.is_set(), "the scenario requires confirmed pending writes"
+        assert elapsed < budget.write_operation_seconds + budget.cleanup_seconds + 0.5
         assert write_calls == 1
         assert ("task-deadline", "task-result", 7) in (
             await saver.aget_tuple(write_config)

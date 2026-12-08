@@ -296,7 +296,7 @@ def _sandbox_status_impl() -> dict[str, Any]:
     timeout = int(
         os.environ.get("KSADK_SANDBOX_TIMEOUT")
         or os.environ.get("KSADK_SKILL_RUNTIME_TIMEOUT")
-        or "600"
+        or "900"
     )
     idle_ttl = _int_env("KSADK_SANDBOX_IDLE_TTL_SECONDS", 300)
     max_sessions = _int_env("KSADK_SANDBOX_MAX_SESSIONS", 0)

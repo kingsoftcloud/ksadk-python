@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +34,20 @@ def _managed_a2a_card() -> Any:
     return build_managed_a2a_card_if_configured()
 
 
-def create_runtime_web_app(
-    detection: Any, agent_path: Path, *, auto_tracing: bool = True,
-) -> FastAPI:
-    """Compose one detected project around the canonical RuntimeExecutor."""
+@dataclass
+class LocalRuntimeComposition:
+    """Framework-neutral Runtime objects shared by local CLI frontends."""
+
+    launch_context: RuntimeLaunchContext
+    executor: RuntimeExecutor
+    managed_a2a: Any = None
+    managed_a2a_adapter: Any = None
+
+
+def create_local_runtime_composition(
+    detection: Any, agent_path: Path,
+) -> LocalRuntimeComposition:
+    """Build the canonical Runtime boundary without creating an HTTP app."""
 
     config = dict(getattr(detection, "raw_config", None) or {})
     managed_runtime = os.getenv("AGENTENGINE_MANAGED_RUNTIME") == "1"
@@ -82,13 +93,28 @@ def create_runtime_web_app(
     ):
         executor.configure_managed_a2a(managed_a2a)
         adapter = executor.create_adapter(context)
+    return LocalRuntimeComposition(
+        launch_context=context,
+        executor=executor,
+        managed_a2a=managed_a2a,
+        managed_a2a_adapter=adapter,
+    )
+
+
+def create_runtime_web_app(
+    detection: Any, agent_path: Path, *, auto_tracing: bool = True,
+) -> FastAPI:
+    """Compose one detected project around the canonical RuntimeExecutor."""
+
+    composition = create_local_runtime_composition(detection, agent_path)
+    managed_runtime = os.getenv("AGENTENGINE_MANAGED_RUNTIME") == "1"
     return create_runtime_app(
         RuntimeAppConfig(
-            runtime_executor=executor,
-            launch_context=context,
+            runtime_executor=composition.executor,
+            launch_context=composition.launch_context,
             agui=agui_config_for_detection(detection),
-            a2a=managed_a2a,
-            a2a_runtime_adapter=adapter,
+            a2a=composition.managed_a2a,
+            a2a_runtime_adapter=composition.managed_a2a_adapter,
             local_mcp_oauth=not managed_runtime,
             auto_tracing=auto_tracing,
         ),
@@ -96,4 +122,8 @@ def create_runtime_web_app(
     )
 
 
-__all__ = ["create_runtime_web_app"]
+__all__ = [
+    "LocalRuntimeComposition",
+    "create_local_runtime_composition",
+    "create_runtime_web_app",
+]

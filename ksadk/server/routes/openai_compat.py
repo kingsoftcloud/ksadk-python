@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
@@ -265,7 +266,11 @@ async def _kernel_responses(
             identity_scope_ref(invocation_identity) if not invocation_identity.is_empty else None
         ),
     )
-    response_id = f"resp_{uuid.uuid4().hex}"
+    response_key = json.dumps(
+        [_runtime_agent_id(launch_context), session_id, idempotency_key],
+        ensure_ascii=False, separators=(",", ":"),
+    )
+    response_id = f"resp_{uuid.uuid5(uuid.NAMESPACE_URL, response_key).hex}"
     receipt, trusted = await _kernel_submit(
         mapper="map_responses_request",
         session_id=session_id,
@@ -278,14 +283,14 @@ async def _kernel_responses(
     if receipt.status not in ("accepted", "duplicate"):
         return _kernel_error_response(receipt)
 
-    def build_payload(output_text: str):
+    def build_payload(output_text: str, usage: dict[str, int] | None):
         return build_responses_payload(
             output_text=output_text,
             model=request.model,
             session_id=session_id,
             response_id=response_id,
             metadata=None,
-            usage=None,
+            usage=usage,
         )
 
     if request.stream:
@@ -293,6 +298,7 @@ async def _kernel_responses(
             receipt=receipt,
             trusted=trusted,
             session_id=session_id,
+            response_id=response_id,
         )
     return await kernel_conversation_turn(
         receipt=receipt,
@@ -381,4 +387,5 @@ async def chat_completions(
         model=request.model,
         session_id=resolved_session_id,
         metadata=result.get("metadata"),
+        usage=result.get("usage"),
     )

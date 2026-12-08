@@ -304,14 +304,19 @@ def _durable_checkpoint_active(runner: Any) -> bool:
 def _downgrade_compaction_owner_for_checkpoint_hook(
     runner: Any, caps: ContextCapabilities
 ) -> ContextCapabilities:
-    """durable checkpointer + ``ksadk_prepare_state`` hook 同时存在时，compaction 降级 framework。
+    """Standard message graphs receive SDK context at the Runner boundary.
 
-    该组合下 checkpointer 独占 messages（framework 侧压缩/摘要直接作用于 checkpointer
-    状态），ksadk compaction 只能写 session event store 的 append-only
-    ``context_checkpoint`` 事件，对模型输入零贡献——继续声明 ``compaction_owner="ksadk"``
-    会让 compaction 门控在每个双阈值触发点白耗一次摘要 LLM 调用。降级后
-    ``_plan_compaction`` 落 ``none`` 带，不产生 LLM 调用。其余字段不变。
+    Graphs with explicit framework summarization retain framework ownership.
+    Nonstandard state/hooks retain the existing capability contract.
     """
+    uses_model_context = getattr(runner, "uses_ksadk_model_context", None)
+    if callable(uses_model_context):
+        if uses_model_context():
+            return replace(caps, compaction_owner="ksadk")
+        from ksadk.runners._langgraph_context import framework_summary
+
+        if framework_summary(getattr(runner, "_agent", None)):
+            return replace(caps, compaction_owner="framework")
     if caps.compaction_owner != "ksadk":
         return caps
     if not _prepare_state_hook_exported(runner) or not _durable_checkpoint_active(runner):
@@ -327,9 +332,8 @@ def capabilities_for_runner(runner: Any | None) -> ContextCapabilities:
     ``describe_context_capabilities``
     走 ``_capabilities_for_detection_type``，故本函数对 BaseRunner 子类不会递归。已被 compaction
     门控（``runtime_preparation`` proactive compaction）与 shadow plan / conformance 测试消费。
-    运行时证据覆盖：durable checkpointer + prepare_state hook 同时存在时，
-    ``compaction_owner`` 从 ``ksadk`` 降级为 ``framework``（见
-    ``_downgrade_compaction_owner_for_checkpoint_hook``）。
+    标准消息图由共用 Runner 接入 SDK 压缩；显式框架摘要保留 framework ownership。
+    非标准图继续使用原有 checkpoint + hook 降级规则。
     """
     if runner is None:
         return DEFAULT_CONTEXT_CAPABILITIES()

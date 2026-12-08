@@ -8,6 +8,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.stream import AsyncGraphRunStream
+from langgraph.types import Command
 
 from ksadk.events.adapters._langgraph_custom import CustomOutputMapper
 from ksadk.events.adapters._langgraph_model_tasks import NativeModelTasks
@@ -91,6 +92,50 @@ _TOOL_CALL_BLOCKS = frozenset(
 _TOOL_DELTA_TYPES = frozenset(
     "tool_call tool_call_chunk tool_call-delta server_tool_call server_tool_call_chunk".split()
 )
+
+
+def _tool_output(output: Any, call_id: str) -> Any:
+    """Project a Command's tool reply without exposing graph state or routing data."""
+    if isinstance(output, Command):
+        items = [output]
+    elif isinstance(output, (list, tuple)) and any(
+        isinstance(item, (Command, ToolMessage)) for item in output
+    ):
+        items = output
+    else:
+        return output
+
+    for item in items:
+        if isinstance(item, Command):
+            update = item.update
+            messages = update.get("messages") if isinstance(update, Mapping) else update
+        else:
+            messages = item
+        reply = _command_reply(messages, call_id)
+        if reply is not None:
+            return reply
+    # Routing and parent-graph Commands can finish without a user-facing reply.
+    return None
+
+
+def _command_reply(messages: Any, call_id: str) -> ToolMessage | None:
+    # LangGraph accepts message lists and (channel, value) updates. Traverse
+    # only the messages channel. Other state can be sensitive or non-JSON.
+    candidates = messages if isinstance(messages, (list, tuple)) else (messages,)
+    for candidate in candidates:
+        if isinstance(candidate, ToolMessage) and candidate.tool_call_id == call_id:
+            return candidate
+        if (
+            isinstance(candidate, Mapping)
+            and candidate.get("tool_call_id") == call_id
+            and candidate.get("role", candidate.get("type")) == "tool"
+        ):
+            return ToolMessage.model_validate(candidate)
+        if isinstance(candidate, tuple) and len(candidate) == 2 and candidate[0] == "messages":
+            reply = _command_reply(candidate[1], call_id)
+            if reply is not None:
+                return reply
+    return None
 
 
 class LangGraphEventAdapter:
@@ -415,6 +460,9 @@ class LangGraphEventAdapter:
                     f"LangGraph tool call {call_id!r} started twice",
                 )
             name = _required_string(payload.get("tool_name"), "tools tool_name")
+            source = source.model_copy(update={"metadata": {
+                **source.metadata, "tool_name": name,
+            }})
             occurrence = self._tool_occurrences.get(state_key, 0)
             self._tool_occurrences[state_key] = occurrence + 1
             item_id = (
@@ -459,6 +507,10 @@ class LangGraphEventAdapter:
                 "tools tool_call_id",
                 f"LangGraph tool call {call_id!r} mutated before tool-started",
             )
+        # Finish frames need not repeat the name; retain this execution's name.
+        source = source.model_copy(update={"metadata": {
+            **source.metadata, "tool_name": state.name,
+        }})
         envelope = lambda event_type, part_id: env(  # noqa: E731
             frame.scope_id, frame.parent_scope_id, state.item_id, event_type, part_id, source
         )
@@ -480,7 +532,7 @@ class LangGraphEventAdapter:
         if native_type == "tool-finished":
             if self._tool_outcomes is not None:
                 self._tool_outcomes.consume(frame.namespace, call_id, native_type)
-            output = payload.get("output")
+            output = _tool_output(payload.get("output"), call_id)
             result_value = output.content if isinstance(output, ToolMessage) else output
             is_error = isinstance(output, ToolMessage) and output.status == "error"
             result = ToolResultContent(

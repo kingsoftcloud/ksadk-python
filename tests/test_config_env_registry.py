@@ -29,6 +29,8 @@ def test_env_registry_covers_ksadk_env_vars_in_source():
     # The broad source scan intentionally finds their constant names too, so keep
     # the exception explicit rather than documenting fictional configuration.
     non_environment_symbols = {
+        # SQL table name constant; not read from the process environment.
+        "KSADK_PG_ITEM_CHUNKS",
         "KSADK_DB_",  # Database phase environment-name prefix.
         "KSADK_SANDBOX_",  # Environment-name prefix, not a configurable key.
         "KSADK_LOCAL_PROCESS_",  # Local-process environment-name prefix.
@@ -152,3 +154,58 @@ def test_env_reference_documents_operational_metadata_and_common_runtime_vars():
         "PLAYWRIGHT_DOWNLOAD_HOST",
     ):
         assert name in doc_text
+
+
+def test_sandbox_timeout_defaults_and_registry_ttl_fallback(monkeypatch) -> None:
+    from ksadk.sandbox.factory import sandbox_spec_from_env
+    from ksadk.toolsets.sandbox import _sandbox_ttl_seconds, sandbox_status
+
+    for name in (
+        "KSADK_SANDBOX_TIMEOUT",
+        "KSADK_SANDBOX_TTL_SECONDS",
+        "KSADK_SKILL_RUNTIME_TIMEOUT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    assert sandbox_spec_from_env().timeout == 900
+    assert sandbox_status()["timeout_seconds"] == 900
+    assert _sandbox_ttl_seconds() == 600
+
+    monkeypatch.setenv("KSADK_SANDBOX_TIMEOUT", "1200")
+
+    assert sandbox_spec_from_env().timeout == 1200
+    assert sandbox_status()["timeout_seconds"] == 1200
+    assert _sandbox_ttl_seconds() == 1200
+
+    monkeypatch.setenv("KSADK_SANDBOX_TTL_SECONDS", "300")
+
+    assert sandbox_spec_from_env().timeout == 1200
+    assert sandbox_status()["timeout_seconds"] == 1200
+    assert _sandbox_ttl_seconds() == 300
+
+
+def test_sandbox_environment_registry_matches_runtime_defaults() -> None:
+    specs = {item.name: item for item in ENV_VAR_REGISTRY}
+
+    assert specs["KSADK_SANDBOX_TIMEOUT"].default == "900"
+    assert specs["KSADK_SANDBOX_TTL_SECONDS"].default == "600"
+    assert specs["KSADK_SANDBOX_SYNC_MAX_FILES"].default == "2000"
+    assert specs["KSADK_SANDBOX_SYNC_MAX_FILE_BYTES"].default == "2097152"
+    assert specs["KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES"].default == "26214400"
+
+
+def test_sandbox_reference_defaults_match_runtime_registry() -> None:
+    doc_text = Path("docs/reference/ksadk环境变量参考.md").read_text(encoding="utf-8")
+    expected_defaults = {
+        "KSADK_SANDBOX_TIMEOUT": "`900`",
+        "KSADK_SANDBOX_TTL_SECONDS": "`600`",
+        "KSADK_SANDBOX_SYNC_MAX_FILES": "`2000`",
+        "KSADK_SANDBOX_SYNC_MAX_FILE_BYTES": "`2097152`（2 MiB）",
+        "KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES": "`26214400`（25 MiB）",
+    }
+
+    for name, expected_default in expected_defaults.items():
+        rows = [line for line in doc_text.splitlines() if line.startswith(f"| `{name}` | Sandbox ")]
+        assert len(rows) == 1
+        cells = [cell.strip() for cell in rows[0].strip("|").split("|")]
+        assert cells[3] == expected_default

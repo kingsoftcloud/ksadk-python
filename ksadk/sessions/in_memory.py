@@ -5,6 +5,8 @@ import bisect
 import copy
 import json
 import time
+from dataclasses import replace
+from operator import attrgetter
 from weakref import WeakMethod, WeakValueDictionary
 from typing import Any, AsyncIterator, Literal, Optional
 
@@ -24,6 +26,7 @@ from ksadk.sessions.base import (
     checkpoint_resume_identity,
     generate_id,
 )
+from ksadk.sessions.history_tool_refs import tool_facts, with_tool_ref
 
 
 class _CheckpointSnapshotView:
@@ -232,6 +235,45 @@ class InMemorySessionService(BaseSessionService):
                               "run_trigger": classification.get("run_trigger", "unknown")},
                 )
             return sorted(selected.values(), key=lambda e: e.seq_id)
+
+    async def get_history_item_manifest_window(self, query: SessionEventQuery, *, byte_limit: int):
+        session_id, = query.session_ids or ()
+        async with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None:
+                return []
+            events = session.events
+            seq = attrgetter("seq_id")
+            start = bisect.bisect_right(events, query.after_seq_id or 0, key=seq)
+            end = bisect.bisect_left(events, query.before_seq_id or 2**63 - 1, key=seq)
+            indices = (range(start, min(end, start + query.limit)) if query.from_start
+                       else range(end - 1, max(start, end - query.limit) - 1, -1))
+            result = []
+            used = 0
+            for idx in indices:
+                event = events[idx]
+                size = len(json.dumps([event.content, event.metadata], ensure_ascii=False).encode())
+                deferred = size > byte_limit
+                inline_bytes = 1024 if deferred else size + 1024
+                if result and used + inline_bytes > byte_limit:
+                    break
+                item = replace(event, state_delta={})
+                if deferred:
+                    item.content, item.metadata = {}, {}
+                    item = with_tool_ref(item, tool_facts(event.event_type, event.content, event.metadata))
+                result.append((copy.deepcopy(item), deferred))
+                used += inline_bytes
+            return result if query.from_start else result[::-1]
+
+    async def has_events(self, session_id: str, *, after_seq_id=None, before_seq_id=None) -> bool:
+        async with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None:
+                return False
+            idx = bisect.bisect_right(session.events, after_seq_id or 0, key=attrgetter("seq_id"))
+            return idx < len(session.events) and (
+                before_seq_id is None or session.events[idx].seq_id < before_seq_id
+            )
 
     async def get_max_seq_id(self, session_id: str) -> int:
         async with self._lock:

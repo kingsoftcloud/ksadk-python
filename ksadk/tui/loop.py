@@ -191,9 +191,10 @@ async def render_stream(
             chunk_type = str(chunk.get("type") or "text")
 
             if chunk_type == "thinking":
-                delta = chunk.get("delta") or ""
-                if delta:
-                    full_thinking += str(delta)
+                delta = str(chunk.get("delta") or "")
+                replace = bool(chunk.get("replace") or chunk.get("operation") == "replace")
+                if delta or replace:
+                    full_thinking = delta if replace else full_thinking + delta
                     saw_content = True
                     await r.on_thinking(full_thinking)
                 continue
@@ -252,8 +253,9 @@ async def render_stream(
                     await r.on_usage(chunk_usage)
                 saw_content = True
                 continue
-            if delta:
-                full_response += delta
+            replace = bool(chunk.get("replace") or chunk.get("operation") == "replace")
+            if delta or replace:
+                full_response = delta if replace else full_response + delta
                 saw_content = True
                 await r.on_text(full_response)
     except InterruptPending:
@@ -354,10 +356,12 @@ class RichLiveRenderer:
         assistant_entry: TranscriptEntry | None = None,
         *,
         show_thinking: bool = False,
+        stream_updates: bool = True,
     ) -> None:
         self.loop = loop
         self.assistant_entry = assistant_entry
         self.show_thinking = show_thinking
+        self.stream_updates = stream_updates
         self._tool_entries: list[TranscriptEntry] = []
         self._ordered_entries: list[TranscriptEntry] = []
         self._tool_entries_by_key: dict[str, TranscriptEntry] = {}
@@ -400,7 +404,8 @@ class RichLiveRenderer:
                     self._ordered_entries.append(self._active_text_entry)
                 self._active_text_entry.content += delta
             self._last_full_text = full_text
-            self.loop._set_streaming(self._compose_streaming())
+            if self.stream_updates:
+                self.loop._set_streaming(self._compose_streaming())
 
     async def on_thinking(self, full_thinking: str) -> None:
         if self.loop is not None and self.assistant_entry is not None:
@@ -432,7 +437,8 @@ class RichLiveRenderer:
             entry = existing
         entry._tool_call_id = merge_key  # type: ignore[attr-defined]
         # tool 行立即进动态区（就地在文本流里显示），不中途落定避免时序错乱。
-        self.loop._set_streaming(self._compose_streaming())
+        if self.stream_updates:
+            self.loop._set_streaming(self._compose_streaming())
 
     async def on_usage(self, usage: dict) -> None:
         if self.loop is not None and self.assistant_entry is not None:
@@ -491,11 +497,13 @@ class InteractionLoop:
         runner,
         *,
         show_thinking: bool = False,
+        no_stream: bool = False,
         project_dir: str = ".",
         no_alt_screen: bool = False,
     ) -> None:
         self.runner = runner
         self.show_thinking = show_thinking
+        self.no_stream = no_stream
         self.project_dir = Path(project_dir).resolve()
         self._no_alt_screen = no_alt_screen
         self.session_id = str(getattr(runner, "session_id", None) or uuid.uuid4().hex[:8])
@@ -992,6 +1000,7 @@ class InteractionLoop:
             self,
             assistant_entry,
             show_thinking=self.show_thinking,
+            stream_updates=not self.no_stream,
         )
         try:
             response, usage = await render_stream(self.runner, input_data, renderer=renderer)
@@ -1911,15 +1920,22 @@ def _strip_ansi_backgrounds(text: str) -> str:
 
 
 def run_tui(
-    runner, *, show_thinking: bool = False, project_dir: str = ".", no_alt_screen: bool = False
+    runner,
+    *,
+    show_thinking: bool = False,
+    no_stream: bool = False,
+    project_dir: str = ".",
+    no_alt_screen: bool = False,
 ) -> None:
-    """TUI 入口：被 cmd_invoke._invoke_tui / cmd_run._run_custom 调用。
+    """Legacy Runner/RemoteRunner TUI 入口。
 
-    ``no_alt_screen`` 作为兼容参数保留；TUI 现在默认使用 Codex-style inline viewport。
+    本地 RuntimeAdapter 项目使用 ``ksadk.tui.runtime_runner.run_runtime_tui``。
+    ``no_alt_screen`` 作为兼容参数保留；TUI 默认使用 inline viewport。
     """
     InteractionLoop(
         runner,
         show_thinking=show_thinking,
+        no_stream=no_stream,
         project_dir=project_dir,
         no_alt_screen=no_alt_screen,
     ).run()

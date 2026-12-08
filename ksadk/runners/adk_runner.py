@@ -27,7 +27,7 @@ from ksadk.conversations.attachments import classify_attachment_kind, read_attac
 from ksadk.conversations.model_context import supports_native_image_input
 from ksadk.runners._session_identity import ADKSessionIdentityMixin
 from ksadk.runners.base_runner import BaseRunner
-from ksadk.runners.usage_accumulator import accumulate_usage
+from ksadk.runners.usage_accumulator import ADKUsageAccumulator
 from ksadk.runners.utils import load_agent_module
 from ksadk.sessions.continuity import ADKSessionAdapter
 
@@ -1414,10 +1414,11 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
             except (TypeError, ValueError):
                 pass
 
-        if "input_tokens" in usage_metadata or "output_tokens" in usage_metadata:
+        if any(usage_metadata.get(key) is not None for key in ("input_tokens", "output_tokens", "total_tokens")):
             input_tokens = int(usage_metadata.get("input_tokens") or 0)
             output_tokens = int(usage_metadata.get("output_tokens") or 0)
-            total_tokens = int(usage_metadata.get("total_tokens") or (input_tokens + output_tokens))
+            total = usage_metadata.get("total_tokens")
+            total_tokens = int(total) if total is not None else input_tokens + output_tokens
             direct_input_details = usage_metadata.get("input_token_details")
             if isinstance(direct_input_details, Mapping):
                 input_token_details.update(dict(direct_input_details))
@@ -1435,16 +1436,11 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
 
         input_tokens = int(usage_metadata.get("prompt_token_count") or 0)
         output_tokens = int(usage_metadata.get("candidates_token_count") or 0)
-        total_tokens = int(
-            usage_metadata.get("total_token_count") or (input_tokens + output_tokens)
-        )
-        if not (
-            input_tokens
-            or output_tokens
-            or total_tokens
-            or input_token_details
-            or output_token_details
-        ):
+        total = usage_metadata.get("total_token_count")
+        total_tokens = int(total) if total is not None else input_tokens + output_tokens
+        if not any(usage_metadata.get(key) is not None for key in (
+            "prompt_token_count", "candidates_token_count", "total_token_count",
+        )):
             return {}
         return {
             "input_tokens": input_tokens,
@@ -2129,17 +2125,13 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
             # P1.4: Track last_event to avoid UnboundLocalError when ADK returns
             # zero events (e.g. resuming a completed invocation).
             last_event = None
-            usage: dict[str, Any] = {}
-            last_usage: dict[str, Any] = {}
+            usage_accumulator = ADKUsageAccumulator()
             tunnel_outcome = None
             try:
                 async for event in wrapped_async:
                     events_list.append(event)
                     last_event = event
-                    event_usage = self._extract_event_usage(event)
-                    if event_usage:
-                        usage = accumulate_usage(usage, event_usage)
-                        last_usage = event_usage  # 保留最后一个非空(窗口占用=最后一次 input)
+                    usage_accumulator.observe(event, self._extract_event_usage(event))
                     if hasattr(event, "content") and event.content:
                         if hasattr(event.content, "parts"):
                             for part in event.content.parts:
@@ -2183,10 +2175,10 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
             }
             if tunnel_outcome is not None:
                 result["metadata"] = tunnel_outcome.metadata
-            if usage:
+            if usage := usage_accumulator.total():
                 result["usage"] = usage
                 # last_usage = 最后一次 LLM 调用快照(input_tokens = 当前上下文窗口占用)
-                result.setdefault("metadata", {})["last_usage"] = last_usage
+                result.setdefault("metadata", {})["last_usage"] = usage_accumulator.last_usage
             return result
 
     async def stream_canonical_events(

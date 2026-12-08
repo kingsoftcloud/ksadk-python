@@ -10,7 +10,7 @@ from pydantic import Field, field_validator, model_validator
 
 from ksadk.plugins.contracts import PluginContractModel
 
-Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=256, pattern=r"^\S+$")]
+Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
 Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 ResourceKind = Literal["knowledge-base", "memory-instance", "skill-space"]
 
@@ -45,6 +45,11 @@ class ResourceConfig(PluginContractModel):
     schema_version: Literal[1] = 1
     binding: ResourceBinding
     retrieval: RetrievalPolicy | None = None
+    # Additional dataset IDs for multi-knowledge-base within a single binding.
+    # Only valid for knowledge-base bindings; primary dataset is binding.resource.id.
+    additional_dataset_ids: tuple[Identifier, ...] = Field(default=(), max_length=9)
+    # Per-dataset retrieval policies for additional datasets.
+    additional_retrievals: dict[str, RetrievalPolicy] = Field(default_factory=dict)
     selection_mode: Literal["pinned", "discovery"] | None = None
     selected_skills: tuple[SelectedSkill, ...] = ()
     include_public: bool = Field(default=False, strict=True)
@@ -62,6 +67,15 @@ class ResourceConfig(PluginContractModel):
         kind = self.binding.resource.kind
         if kind != "knowledge-base" and self.retrieval is not None:
             raise ValueError("retrieval is only valid for knowledge-base bindings")
+        if kind != "knowledge-base" and (self.additional_dataset_ids or self.additional_retrievals):
+            raise ValueError("additional_dataset_ids is only valid for knowledge-base bindings")
+        if kind == "knowledge-base":
+            all_ids = [self.binding.resource.id, *self.additional_dataset_ids]
+            if len(all_ids) != len(set(all_ids)):
+                raise ValueError("additional_dataset_ids must not duplicate the primary dataset id")
+            extra_keys = set(self.additional_retrievals) - set(self.additional_dataset_ids)
+            if extra_keys:
+                raise ValueError("additional_retrievals keys must match additional_dataset_ids")
         if kind != "skill-space":
             if (
                 self.selection_mode is not None
@@ -83,6 +97,19 @@ class ResourceConfig(PluginContractModel):
         data = self.model_dump(by_alias=True, mode="json", exclude_none=True)
         if self.binding.resource.kind == "knowledge-base":
             data["retrieval"] = (self.retrieval or RetrievalPolicy()).model_dump(by_alias=True)
+            # Pop multi-dataset fields that model_dump includes as defaults
+            # (empty tuple / empty dict are not None, so exclude_none won't strip them).
+            # Only add them back when non-default to preserve digest stability for
+            # existing single-KB configs.
+            data.pop("additionalDatasetIds", None)
+            data.pop("additionalRetrievals", None)
+            if self.additional_dataset_ids:
+                data["additionalDatasetIds"] = list(self.additional_dataset_ids)
+            if self.additional_retrievals:
+                data["additionalRetrievals"] = {
+                    key: policy.model_dump(by_alias=True)
+                    for key, policy in self.additional_retrievals.items()
+                }
         if self.binding.resource.kind == "skill-space":
             data["selectionMode"] = self.selection_mode or "pinned"
             data["executionMode"] = self.execution_mode or "outer-agent"
@@ -94,6 +121,17 @@ class ResourceConfig(PluginContractModel):
     def digest(self) -> str:
         return "sha256:" + hashlib.sha256(self.canonical_bytes()).hexdigest()
 
+
+
+def collect_dataset_instructions(config: ResourceConfig) -> dict[str, str]:
+    """Collect per-dataset custom instructions from retrieval + additional_retrievals."""
+    instructions = {}
+    if config.retrieval and config.retrieval.custom_instruction:
+        instructions[config.binding.resource.id] = config.retrieval.custom_instruction
+    for ds_id, policy in config.additional_retrievals.items():
+        if policy and policy.custom_instruction:
+            instructions[ds_id] = policy.custom_instruction
+    return instructions
 
 def validate_resource_bindings(configs: tuple[ResourceConfig, ...]) -> None:
     """Validate resource binding uniqueness and per-kind cardinality."""

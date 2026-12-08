@@ -416,7 +416,7 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
             return
         try:
             service = factory()
-            session = await service.get_session(session_id)
+            session = await service.get_session_metadata(session_id)
             if session is not None:
                 await prime_session_metadata_for_user_turn(
                     service=service,

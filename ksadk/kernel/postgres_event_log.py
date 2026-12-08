@@ -35,6 +35,7 @@ class PostgresKernelEventLog:
         workspace_id: str = "default",
     ) -> None:
         self._pool = pool
+        self._history_insert_fields = None
         self._namespace = namespace.strip() or "default"
         self._tenant_id = tenant_id.strip() or "default"
         self._workspace_id = workspace_id.strip() or "default"
@@ -78,15 +79,22 @@ class PostgresKernelEventLog:
         )
         seq = int(next_seq or 1)
         packed.bind_seq_id(seq)  # 把物理 seq 绑定回 runtime/session envelope 内容
+        # Standalone ingress may connect to a previous Session schema during rollout.
+        # Decide once per writer; legacy INSERTs keep working until its next restart.
+        if self._history_insert_fields is None:
+            from ksadk.sessions._postgres_schema import history_item_insert_fields
+
+            self._history_insert_fields = await history_item_insert_fields(connection)
+        history_column, history_value = self._history_insert_fields
         await connection.execute(
             f"""
             INSERT INTO {KSADK_PG_EVENTS_TABLE} (
                 namespace, tenant_id, workspace_id, id, session_id, author,
                 event_type, content_json, timestamp, state_delta_json,
-                seq_id, invocation_id, metadata_json
+                seq_id, invocation_id, metadata_json{history_column}
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
-                '{{}}'::jsonb, $10, $11, $12::jsonb
+                '{{}}'::jsonb, $10, $11, $12::jsonb{history_value}
             )
             ON CONFLICT (namespace, id) DO NOTHING
             """,

@@ -1089,8 +1089,8 @@ sandbox_status() -> dict
 | --- | --- | --- |
 | `KSADK_SANDBOX_BACKEND` | backend（`e2b` / `local_process` / `pod_process` / `none`） | 自动推断：有 template id 用 `e2b`，否则 `none` |
 | `KSADK_SANDBOX_TEMPLATE_ID` | E2B 模板 id | — |
-| `KSADK_SANDBOX_TIMEOUT` | 单次命令超时秒数 | 600 |
-| `KSADK_SANDBOX_TTL_SECONDS` | sandbox 存活 TTL | 600 |
+| `KSADK_SANDBOX_TIMEOUT` | E2B 沙箱会话超时秒数（非单次命令 `timeout`） | 900 |
+| `KSADK_SANDBOX_TTL_SECONDS` | Registry 硬 TTL；未设置时继承 `KSADK_SANDBOX_TIMEOUT` | 两者均未设置时 600 |
 | `KSADK_SANDBOX_IDLE_TTL_SECONDS` | 空闲回收秒数 | 300 |
 | `KSADK_SANDBOX_MAX_SESSIONS` | 最大复用会话数（0 = 不限） | 0 |
 
@@ -1204,21 +1204,22 @@ assert result["ok"]
 | --- | --- | --- |
 | `KSADK_SANDBOX_TEMPLATE_ID` / `KSADK_SKILL_RUNTIME_TEMPLATE_ID` | E2B 模板 id（必填，缺失抛 `SandboxError`） | — |
 | `KSADK_SANDBOX_TIMEOUT` | sandbox 存活秒数 | 900 |
-| `KSADK_SANDBOX_TYPE` | `aio` / `thread`（`SandboxType`） | `aio` |
+| `KSADK_SANDBOX_TYPE` | `aio` / `code` / `browser` / `private`（`SandboxType`） | `aio` |
 | `KSADK_SANDBOX_ALLOW_INTERNET_ACCESS` | 是否允许出网 | true |
 | `KSADK_SANDBOX_STARTUP_RETRY_ATTEMPTS` | 启动重试次数 | 6 |
 | `KSADK_SANDBOX_STARTUP_RETRY_DELAY` | 启动重试退避基数（秒） | 0.2 |
 | `KSADK_SANDBOX_SESSION_ID` | 固定复用 session key | 按 `ToolExecutionContext.session_id` 推断 |
 
 <Callout type="info">
-E2B 需要 `e2b>=2.0.0`。未安装时 `create_session` 抛
-`SandboxError("e2b>=2.0.0 is required for KSADK_SANDBOX_BACKEND=e2b")`。
+E2B 需要 `e2b>=2.15.3,<2.25.0`。未安装时 `create_session` 抛
+`SandboxError("e2b>=2.15.3,<2.25.0 is required for KSADK_SANDBOX_BACKEND=e2b")`。
 </Callout>
 
 会话复用由 `GLOBAL_SANDBOX_REGISTRY` 管理：同一 session key 的 `run_command`/`run_code`
 共享 sandbox，空闲超过 `KSADK_SANDBOX_IDLE_TTL_SECONDS` 回收。隔离 backend 还会把
 workspace 根目录文件同步进 `/workspace/`，受 `KSADK_SANDBOX_SYNC_MAX_FILES` /
-`KSADK_SANDBOX_SYNC_MAX_FILE_BYTES` / `KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES` 限制，并跳过
+`KSADK_SANDBOX_SYNC_MAX_FILE_BYTES` / `KSADK_SANDBOX_SYNC_MAX_TOTAL_BYTES` 限制（默认分别为
+2000 个文件、单文件 2 MiB、总计 25 MiB），并跳过
 `.git` / `__pycache__` / `.venv` / `node_modules` / `.pytest_cache`。
 
 ## Web 工具参考

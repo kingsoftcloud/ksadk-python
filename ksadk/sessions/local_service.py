@@ -40,6 +40,7 @@ from ksadk.sessions.errors import (
     HistoryProjectionBudgetExceeded,
     SessionBackendUnavailable,
 )
+from ksadk.sessions.history_tool_refs import sqlite_tool_facts_sql, with_tool_ref
 
 
 def resolve_local_session_dir(project_dir: Optional[str] = None) -> Path:
@@ -504,6 +505,83 @@ class LocalSessionService(_LocalServiceSyncMixin, BaseSessionService):
     async def query_events(self, query: SessionEventQuery) -> list[SessionEvent]:
         async with self._lock:
             return await asyncio.to_thread(self._query_events_sync, query, False)
+
+    async def get_history_item_manifest_window(self, query: SessionEventQuery, *, byte_limit: int):
+        def read():
+            session_id, = query.session_ids or ()
+            direction = "ASC" if query.from_start else "DESC"
+            with self._connection() as connection:
+                cursor = connection.execute(f"""
+                    WITH candidates AS (
+                        SELECT *, length(CAST(content_json AS BLOB)) +
+                                  length(CAST(metadata_json AS BLOB)) + 1024 > ? AS deferred
+                        FROM {KSADK_EVENTS_TABLE}
+                        WHERE session_id=? AND seq_id>? AND seq_id<?
+                        ORDER BY seq_id {direction} LIMIT ?
+                    )
+                    SELECT id,session_id,author,event_type,timestamp,seq_id,invocation_id,deferred,
+                           CASE WHEN deferred THEN {sqlite_tool_facts_sql()} END AS tool_facts,
+                           CASE WHEN NOT deferred THEN content_json END AS content_json,
+                           CASE WHEN NOT deferred THEN metadata_json END AS metadata_json,
+                           NULL AS state_delta_json
+                    FROM candidates ORDER BY seq_id {direction}
+                """, (byte_limit, session_id, query.after_seq_id or 0,
+                      query.before_seq_id or 2**63 - 1, query.limit))
+                result = []
+                used = 0
+                for row in cursor:
+                    size = sum(len((row[key] or "").encode()) for key in
+                               ("content_json", "metadata_json")) + 1024
+                    if result and used + size > byte_limit:
+                        break
+                    event = self._event_from_query_row(row)
+                    if row["tool_facts"]:
+                        event = with_tool_ref(event, json.loads(row["tool_facts"]))
+                    result.append((event, bool(row["deferred"])))
+                    used += size
+            return result if query.from_start else result[::-1]
+
+        async with self._lock:
+            return await asyncio.to_thread(read)
+
+    async def get_history_item_content(self, session_id: str, seq_id: int, offset: int, limit: int):
+        def read():
+            with self._connection() as connection:
+                row = connection.execute(f"""
+                    SELECT substr('[' || content_json || ',' || metadata_json || ']', ?, ?)
+                    FROM {KSADK_EVENTS_TABLE} WHERE session_id=? AND seq_id=?
+                """, (offset + 1, limit + 1, session_id, seq_id)).fetchone()
+                if row is None:
+                    return None
+                chunk = row[0]
+                return chunk[:limit], offset + limit if len(chunk) > limit else None
+
+        async with self._lock:
+            return await asyncio.to_thread(read)
+
+    async def get_max_seq_id(self, session_id: str) -> int:
+        def read():
+            with self._connection() as connection:
+                return connection.execute(
+                    f"SELECT COALESCE(MAX(seq_id), 0) FROM {KSADK_EVENTS_TABLE} WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()[0]
+
+        async with self._lock:
+            return await asyncio.to_thread(read)
+
+    async def has_events(self, session_id: str, *, after_seq_id=None, before_seq_id=None) -> bool:
+        def read():
+            with self._connection() as connection:
+                return connection.execute(
+                    f"SELECT 1 FROM {KSADK_EVENTS_TABLE} WHERE session_id=? "
+                    "AND seq_id>? AND seq_id<? LIMIT 1",
+                    (session_id, after_seq_id or 0,
+                     before_seq_id if before_seq_id is not None else 2**63 - 1),
+                ).fetchone() is not None
+
+        async with self._lock:
+            return await asyncio.to_thread(read)
 
     async def count_event_query(self, query: SessionEventQuery) -> int:
         async with self._lock:

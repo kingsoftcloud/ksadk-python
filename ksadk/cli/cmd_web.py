@@ -251,6 +251,10 @@ def web(agent_dir: str, port: int, host: str, model: str, no_open: bool):
 
     setup_environment(agent_path)
 
+    from ksadk.cli.runtime_logging import configure_runtime_logging
+
+    configure_runtime_logging()
+
     # 托管 Code 包直接启动 web，必须在加载 Agent 前初始化采集与上报。
     try:
         from ksadk.tracing import setup_tracing

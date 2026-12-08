@@ -136,7 +136,8 @@ async def test_existing_local_broker_does_not_invoke_runtime_io():
 
 
 @pytest.mark.asyncio
-async def test_executor_discovers_registers_exchanges_refreshes_and_revokes_over_http():
+@pytest.mark.parametrize("ksyun", [False, True])
+async def test_executor_discovers_registers_exchanges_refreshes_and_revokes_over_http(ksyun):
     from dataclasses import asdict, replace
     from urllib.parse import parse_qs
 
@@ -158,6 +159,16 @@ async def test_executor_discovers_registers_exchanges_refreshes_and_revokes_over
         "revocation_endpoint": "https://iam.test/revoke",
         "code_challenge_methods_supported": ["S256"],
     }
+    authority = "https://iam.api.ksyun.com/id/fixture-mcp" if ksyun else "https://iam.test"
+    if ksyun:
+        origin = "https://iam.api.ksyun.com"
+        metadata.update(
+            issuer=authority,
+            authorization_endpoint=origin + "/oauth/authorize/id/fixture-mcp",
+            token_endpoint=origin + "/oauth/token",
+            registration_endpoint=origin + "/oauth/register/id/fixture-mcp",
+            revocation_endpoint=origin + "/oauth/revoke",
+        )
     calls = []
 
     async def provider(req):
@@ -167,18 +178,19 @@ async def test_executor_discovers_registers_exchanges_refreshes_and_revokes_over
         if req.url.path == "/.well-known/oauth-protected-resource/mcp":
             return httpx.Response(
                 200,
-                json={"resource": config.resource, "authorization_servers": ["https://iam.test"]},
+                json={"resource": config.resource, "authorization_servers": [authority]},
             )
-        if req.url.path == "/.well-known/oauth-authorization-server":
+        discovery_path = "/.well-known/oauth-authorization-server"
+        if req.url.path == discovery_path + ("/id/fixture-mcp" if ksyun else ""):
             return httpx.Response(200, json=metadata)
-        if req.url.path == "/register":
+        if str(req.url) == metadata["registration_endpoint"]:
             body = __import__("json").loads(req.content)
             assert body["redirect_uris"] == [config.redirect_uri]
             return httpx.Response(
                 201, json={"client_id": "fixture-client", "redirect_uris": body["redirect_uris"]}
             )
         body = parse_qs(req.content.decode())
-        if req.url.path == "/token":
+        if str(req.url) == metadata["token_endpoint"]:
             assert body["client_id"] == ["fixture-client"]
             if body["grant_type"] == ["authorization_code"]:
                 assert body["code_verifier"] == ["fixture-verifier"]
@@ -195,7 +207,7 @@ async def test_executor_discovers_registers_exchanges_refreshes_and_revokes_over
                     "expires_in": 300,
                 },
             )
-        assert req.url.path == "/revoke"
+        assert str(req.url) == metadata["revocation_endpoint"]
         assert body["token_type_hint"][0] in {"access_token", "refresh_token"}
         return httpx.Response(200)
 
@@ -207,7 +219,7 @@ async def test_executor_discovers_registers_exchanges_refreshes_and_revokes_over
         )
 
     prepared = await run("prepare", {"config": asdict(config)})
-    config = replace(config, issuer="https://iam.test", authorization_server="https://iam.test")
+    config = replace(config, issuer=authority, authorization_server=authority)
     base = {
         "config": asdict(config),
         "metadata": prepared["metadata"],

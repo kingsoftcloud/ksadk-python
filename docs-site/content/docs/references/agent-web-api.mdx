@@ -218,6 +218,11 @@ AgentId、UserId、SessionId 等用于定位资源，不代替身份认证和授
 
 | 参数 | 位置 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
+| `HistoryView` | body | `string / null` | 否 | `null` | 设为 items-v1 使用快照事件项分页；省略时保留原消息投影。 |
+| `ItemCursor` | body | `string / null` | 否 | `null` | 服务返回的不透明游标，长度 1–768；要求 items-v1，不能与 AfterSeqId/BeforeSeqId 混用。 |
+| `ContentPart` | body | `string / null` | 否 | `null` | 可选 inbox，读取输入内容分块；要求 ContentSeqId。 |
+| `ContentSeqId` | body | `integer / null` | 否 | `null` | 读取大内容的事件序号，最小 1；同时传入原 HistoryEpoch、SnapshotSeqId 和 items-v1，不得与游标或序号边界混用。 |
+| `ContentOffset` | body | `integer / null` | 否 | `null` | 分块偏移，0 ≤ 值 < 2147483647；要求 ContentSeqId。 |
 | `AgentId` | body | `string / null` | 否 | `null` | 目标 Agent 标识。 |
 | `UserId` | body | `string / null` | 否 | `null` | 逻辑用户标识；访问范围仍受认证身份约束。 |
 | `SessionId` | body | `string` | 是 | `—` | 会话标识。 |
@@ -241,17 +246,22 @@ AgentId、UserId、SessionId 等用于定位资源，不代替身份认证和授
 
 CursorSource、HistoryEpoch、SnapshotSeqId 应沿用上次响应，不自行生成。服务端要求重载历史时，清空旧游标后重新读取。
 
+items-v1 返回 Items、NextItemCursor、HasMore、LatestSeqId、HistoryEpoch 和 SnapshotSeqId。每项包含 ItemId、InvocationId、SeqId、EventType、Event；大内容可返回 ContentRef，按同一快照读取 ContentChunk 与 NextContentOffset。带回服务端返回的游标和历史版本，不自行拼接。历史来源或快照失效时按 HTTP 409 重载。
+
 ### 读取会话事件
 
 `POST /agentengine/api/v1/ListSessionEvents`
 
 读取会话事件，用于恢复进度、工具结果和原始时间线。
 
+托管入口经过平台参数校验，`Limit` 默认 10、最大 1000；下表中的默认 200、最大 2000 适用于直接访问本地 Runtime。兼容两种入口的客户端可显式传入 1–1000。
+
 | 参数 | 位置 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
 | `AgentId` | body | `string / null` | 否 | `null` | 目标 Agent 标识。 |
 | `SessionId` | body | `string / null` | 否 | `null` | 会话标识。 |
 | `UserId` | body | `string / null` | 否 | `null` | 逻辑用户标识；访问范围仍受认证身份约束。 |
+| `InvocationId` | body | `string / null` | 否 | `null` | 按运行过滤，必须同时提供 SessionId。 |
 | `CheckpointIds` | body | `array<string>` | 否 | `[]` | 按 checkpoint 标识过滤。 |
 | `EventTypes` | body | `array<string>` | 否 | `[]` | 按事件类型过滤；空数组表示不按类型过滤。 |
 | `Offset` | body | `integer / null` | 否 | `null` | 结果偏移量，从 0 开始。 最小 0。 |
@@ -360,7 +370,7 @@ Authorization: Bearer <API_KEY>
 
 **返回**：Cancelled 表示取消已请求或被运行时接受；Found 表示是否定位到运行；Status 为当前取消状态；RuntimeCancelStatus 为运行时取消结果。`Cancelled=true` 不保证后台任务在此时已经结束，应继续观察运行事件。
 
-InvocationId 必须来自实际运行。在带可信业务身份的请求中必须提供 AgentId、SessionId；其他请求也建议同时提供以限定取消范围。取消接口不能使用 Responses id 或 CheckpointId 代替 InvocationId。
+InvocationId 必须来自实际运行；AG-UI 客户端可使用原始 runId，SDK 会通过同租户、实例、会话的受理记录定位原运行。旧运行的标识不会取消同一会话中后来启动的任务。在带可信业务身份的请求中必须提供 AgentId、SessionId；其他请求也建议同时提供以限定取消范围。取消接口不能使用 Responses id 或 CheckpointId 代替 InvocationId。
 
 ## 恢复与交互
 

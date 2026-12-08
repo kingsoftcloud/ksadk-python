@@ -19,6 +19,18 @@ MCP OAuth 是显式接入的 LangGraph 能力。服务声明只包含连接地�
 本地项目需要安装包含此能力的 SDK 和 LangGraph 依赖，例如 `ksadk[langgraph,agui]`，并配置自己的模型。
 托管模式还需要平台启用兼容 Broker、Kernel 与工作负载投射；SDK 安装成功不代表平台已启用这些能力。
 
+## 授权服务发现与端点更新
+
+SDK 根据 MCP 受保护资源元数据发现授权服务，使用通过 issuer、HTTPS 和同源校验的
+`authorization_endpoint`、`token_endpoint`、`registration_endpoint` 与 `revocation_endpoint`。
+端点路径由服务方元数据决定，不要在项目中硬编码 `/oauth/authorize` 等路径，也不要把授权服务的
+路径当作 MCP 资源归属；资源、作用域、回调地址和 PKCE 仍独立校验。
+
+本地重新打开授权或刷新 token 时会重新发现元数据，复用已注册的客户端；每次授权事务保存自己的
+元数据快照。若重新打开时元数据变化，旧的待授权事务取消，新链接对应新的事务，回调不会错误地
+使用后续刷新的元数据。无需新增环境变量，也无需清空本地凭据库。托管模式需要配套平台 Broker
+同样支持服务方公布的端点；只升级 SDK 不会替换平台的协议实现。
+
 ## 接入自有图
 
 在入口模块中先定义现有的异步 LangChain 聊天模型 `model`，再加入下面的图。

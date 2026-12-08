@@ -324,27 +324,13 @@ class AgentKernel:
     async def public_run_id(self, query, public_ref: str, *, permit) -> str | None:
         """Resolve an authorized logical Run or its admitted wire attempt ID."""
         await self._permit_verifier.verify(permit, query, "get_status", self._clock())
-        if not query.session_id:
-            return None
-        run = await self._store.load_run(public_ref)
-        if (run is not None and run.session_id == query.session_id
-                and run.agent_instance_id == query.agent_instance_id
-                and run.metadata.get("tenant_id") == query.tenant_id):
-            return run.run_id
-        message = await self._store.load_by_idempotency(query.session_id, public_ref)
-        command = message.command if message is not None else None
-        if (command is None or command.command_type != "enqueue"
-                or command.tenant_id != query.tenant_id
-                or command.agent_instance_id != query.agent_instance_id):
-            return None
-        prior = await self._store.find_command_run(
-            query.agent_instance_id, query.session_id, str(command.command_id),
-        )
-        if prior is not None:
-            return prior.run_id
-        from ksadk.kernel.execution_grants import execution_grant_run_id
+        from ksadk.kernel.run_references import resolve_public_run_id
 
-        return execution_grant_run_id(command)
+        return await resolve_public_run_id(
+            self._store, tenant_id=query.tenant_id,
+            agent_instance_id=query.agent_instance_id, session_id=query.session_id,
+            public_ref=public_ref,
+        )
 
     async def pending_interactions(
         self, query: AgentStatusQuery, *, permit: AgentControlPermit
@@ -386,6 +372,14 @@ class AgentKernel:
             )
         active = await self._store.find_active_run(query.agent_instance_id, query.session_id)
         lease = await self._store.current_lease(query.agent_instance_id, query.session_id)
+        inbox_depth = await self._store.inbox_depth(query.agent_instance_id, query.session_id)
+        claimed = getattr(self._store, "has_claimed_work", None)
+        has_claimed_work = (
+            active is None and bool(query.session_id) and callable(claimed)
+            and await claimed(query.agent_instance_id, query.session_id)
+        )
+        # Observe the watermark last. If a claim became an active or terminal
+        # Run during these reads, its newer fact still keeps consumers following.
         watermark = None
         read_watermark = getattr(self._events, "get_max_seq_id", None)
         if query.session_id and callable(read_watermark):
@@ -396,8 +390,8 @@ class AgentKernel:
             session_id=query.session_id or (active.session_id if active else None),
             session_event_seq=watermark,
             active_run_id=active.run_id if active else None,
-            active_run_state=active.state.value if active else None,
-            inbox_depth=await self._store.inbox_depth(query.agent_instance_id, query.session_id),
+            active_run_state=active.state.value if active else ("pending" if has_claimed_work else None),
+            inbox_depth=inbox_depth,
             activation_id=lease.activation_id if lease else None,
             lease_expires_at=lease.lease_expires_at if lease else None,
             capability=self._capabilities(),

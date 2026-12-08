@@ -15,7 +15,10 @@ import uvicorn
 
 from ksadk.cli.error_utils import ensure_json_output_supported, print_exception
 from ksadk.cli.local_runtime import reexec_with_project_venv_if_needed
-from ksadk.cli.runtime_bootstrap import create_runtime_web_app
+from ksadk.cli.runtime_bootstrap import (
+    create_local_runtime_composition,
+    create_runtime_web_app,
+)
 from ksadk.cli.ui import (
     print_error,
     print_info,
@@ -90,6 +93,10 @@ def run(
     from ksadk.configs import setup_environment
 
     setup_environment(agent_path)
+
+    from ksadk.cli.runtime_logging import configure_runtime_logging
+
+    configure_runtime_logging()
 
     # 1. 检测框架类型
     detector = FrameworkDetector(str(agent_path))
@@ -203,11 +210,25 @@ def _run_custom(
             print_warn(f"Tracing 初始化失败: {e}")
 
     if interactive:
-        del show_thinking, no_stream, no_alt_screen
-        print_error(
-            "RuntimeAdapter TUI 尚未接通；请使用 `ksadk web` 或不带 --interactive 启动"
+        from ksadk.tui.runtime_runner import CanonicalRuntimeRunner, run_runtime_tui
+
+        try:
+            composition = create_local_runtime_composition(result, agent_path)
+            runner = CanonicalRuntimeRunner(
+                composition,
+                agent_id=str(result.name),
+            )
+        except Exception as e:
+            print_exception("RuntimeAdapter 初始化失败", e)
+            raise SystemExit(1)
+        run_runtime_tui(
+            runner,
+            show_thinking=show_thinking,
+            no_stream=no_stream,
+            project_dir=str(agent_path),
+            no_alt_screen=no_alt_screen,
         )
-        raise SystemExit(2)
+        return
 
     try:
         runtime_app = create_runtime_web_app(result, agent_path, auto_tracing=not no_trace)

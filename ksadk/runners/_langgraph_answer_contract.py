@@ -1,4 +1,4 @@
-"""Distinguish an explicit graph answer from intermediate model messages."""
+"""Preserve final-answer snapshot precedence without suppressing model tokens."""
 
 from collections.abc import Mapping
 
@@ -18,12 +18,6 @@ def _output_properties(graph):
 def has_explicit_answer_field(graph) -> bool:
     properties = _output_properties(graph)
     return "output" in properties or "answer" in properties
-
-
-def uses_explicit_answer_contract(graph) -> bool:
-    """Use only the graph's public output schema; unknown shapes stay streaming."""
-    properties = _output_properties(graph)
-    return "messages" not in properties and ("output" in properties or "answer" in properties)
 
 
 def internal_model_event(event: RuntimeEvent) -> RuntimeEvent:

@@ -24,7 +24,7 @@ LANGCHAIN_ECOSYSTEM_REQUIREMENTS = (
     "langgraph-checkpoint-sqlite>=2.0.0",
 )
 
-DEEPAGENTS_REQUIREMENTS = ("deepagents>=0.6.2,<1.0.0",)
+DEEPAGENTS_REQUIREMENTS = ("deepagents>=0.6.8,<1.0.0",)
 
 # codex runtime:openai-codex SDK(自带 codex CLI 二进制,见 PyPI cli-bin wheel)。
 # 版本必须与 pyproject.toml 的 ksadk[codex] extra 保持一致:适配层

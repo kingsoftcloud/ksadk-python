@@ -218,6 +218,11 @@ Read projected chat messages, with backward pagination and incremental queries.
 
 | Parameter | Location | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- | --- |
+| `HistoryView` | body | `string / null` | No | `null` | Set items-v1 for snapshot event-item paging; omit for the existing message projection. |
+| `ItemCursor` | body | `string / null` | No | `null` | Opaque server cursor, length 1–768; requires items-v1 and excludes AfterSeqId/BeforeSeqId. |
+| `ContentPart` | body | `string / null` | No | `null` | Optional inbox content part; requires ContentSeqId. |
+| `ContentSeqId` | body | `integer / null` | No | `null` | Content event sequence, minimum 1; requires its source HistoryEpoch, SnapshotSeqId and items-v1, without a cursor or sequence bounds. |
+| `ContentOffset` | body | `integer / null` | No | `null` | Chunk offset, 0 ≤ value < 2147483647; requires ContentSeqId. |
 | `AgentId` | body | `string / null` | No | `null` | Target Agent identifier. |
 | `UserId` | body | `string / null` | No | `null` | Logical user identifier; authorization is still enforced by the authenticated identity. |
 | `SessionId` | body | `string` | Yes | `—` | Session identifier. |
@@ -241,17 +246,22 @@ Example request:
 
 Reuse the returned CursorSource, HistoryEpoch, and SnapshotSeqId. When the service requires a history reload, discard the old cursor before querying again.
 
+items-v1 returns Items, NextItemCursor, HasMore, LatestSeqId, HistoryEpoch and SnapshotSeqId. Items contain ItemId, InvocationId, SeqId, EventType and Event. Large content may carry ContentRef; fetch ContentChunk and NextContentOffset with the original snapshot. Reuse server cursors and epochs. Reload on HTTP 409 when the history source or snapshot is no longer valid.
+
 ### Read session events
 
 `POST /agentengine/api/v1/ListSessionEvents`
 
 Read events for progress recovery, tool results, and the event timeline.
 
+The hosted platform validates `Limit` with a default of 10 and a maximum of 1000. The default of 200 and maximum of 2000 in the table below apply to direct local Runtime requests. Clients supporting both entry points can explicitly request 1–1000 items.
+
 | Parameter | Location | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- | --- |
 | `AgentId` | body | `string / null` | No | `null` | Target Agent identifier. |
 | `SessionId` | body | `string / null` | No | `null` | Session identifier. |
 | `UserId` | body | `string / null` | No | `null` | Logical user identifier; authorization is still enforced by the authenticated identity. |
+| `InvocationId` | body | `string / null` | No | `null` | Filter by invocation; requires SessionId. |
 | `CheckpointIds` | body | `array<string>` | No | `[]` | Filter by checkpoint identifiers. |
 | `EventTypes` | body | `array<string>` | No | `[]` | Filter by event type; an empty array disables this filter. |
 | `Offset` | body | `integer / null` | No | `null` | Result offset, starting at 0. minimum 0. |
@@ -360,7 +370,7 @@ Example request:
 
 **Response:** Data.Cancelled indicates cancellation was requested or accepted; Found indicates whether a run was located; Status and RuntimeCancelStatus describe the cancellation state. Cancelled=true does not guarantee the task has already stopped.
 
-Use the actual InvocationId. Requests carrying a trusted business identity must also provide AgentId and SessionId; other requests should provide both to scope cancellation. A response ID or CheckpointId cannot replace InvocationId.
+Use the actual InvocationId. AG-UI clients may use the original runId; the SDK resolves it through the admitted request in the same tenant, instance and session. A reference to an older run cannot cancel a later run in that session. Requests carrying a trusted business identity must also provide AgentId and SessionId; other requests should provide both to scope cancellation. A response ID or CheckpointId cannot replace InvocationId.
 
 ## Recovery and interactions
 

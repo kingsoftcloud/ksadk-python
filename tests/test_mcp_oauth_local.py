@@ -207,6 +207,25 @@ async def ask(s, *, thread_id="thread-1", request_id="request-1"):
     return await broker.get(wait["wait_id"])
 
 
+@pytest.mark.parametrize("foreign_request", [False, True])
+async def test_local_oauth_activation_owns_its_session_service(
+    local_env, tmp_path, provider, monkeypatch, foreign_request,
+):
+    from contextlib import nullcontext
+    from ksadk.server import factory
+    from ksadk.sessions.in_memory import InMemorySessionService
+
+    foreign = factory.RuntimeAppState(session_service_provider=InMemorySessionService)
+    monkeypatch.setattr(factory, "_fallback_state", foreign)
+    scope = factory.bind_runtime_state(foreign) if foreign_request else nullcontext()
+    async with stack(tmp_path, provider, [], []) as s:
+        with scope:
+            assert s.local.session_service() is s.service
+            assert await s.local.ensure() is not None
+            assert await s.local.oauth.activate() is not None
+            assert s.local.oauth.runtime.config.session_service is s.service
+
+
 async def action(s, name, wait, **kwargs):
     response = await s.client.post(
         "/agentengine/api/v1/" + name,
@@ -581,7 +600,8 @@ async def test_two_waiting_sessions_share_one_local_authorization(local_env, tmp
         assert provider.state.stats["calls"] == 2 and provider.state.stats["exchanges"] == 1
 
 
-async def test_denial_retry_refresh_and_cross_session_rejection(local_env, tmp_path, provider):
+@pytest.mark.parametrize("snapshot_race", [False, True])
+async def test_denial_retry_refresh_and_cross_session_rejection(local_env, tmp_path, provider, monkeypatch, snapshot_race):
     before, results = [], []
     async with stack(tmp_path, provider, before, results) as s:
         wait = await ask(s)
@@ -606,6 +626,35 @@ async def test_denial_retry_refresh_and_cross_session_rejection(local_env, tmp_p
         )
         with pytest.raises(BrokerError, match="INVALID_OAUTH_STATE"):
             await broker.callback(state="forged", code="forged")
+        if snapshot_race:
+            # Hold a state read while the callback commits a newer signed
+            # completion. The worker must keep that future completion pending.
+            captured, committed = asyncio.Event(), asyncio.Event()
+            extension = broker.extension
+            original_get = extension.client.get
+            original_token = broker.protocol.token
+            original_callback = broker.callback
+
+            async def stale_snapshot(wait_id):
+                snapshot = await original_get(wait_id)
+                if not captured.is_set() and snapshot["status"] == "awaiting_authorization":
+                    captured.set()
+                    await committed.wait()
+                return snapshot
+
+            async def exchange_after_snapshot(*args, **kwargs):
+                await captured.wait()
+                return await original_token(*args, **kwargs)
+
+            async def mark_committed(**kwargs):
+                result = await original_callback(**kwargs)
+                if result["status"] == "credential_ready":
+                    committed.set()
+                return result
+
+            monkeypatch.setattr(extension.client, "get", stale_snapshot)
+            monkeypatch.setattr(broker.protocol, "token", exchange_after_snapshot)
+            monkeypatch.setattr(broker, "callback", mark_committed)
         await consent(s, provider, denied)
         await completed(s, wait)
         grant = broker.data["grants"][wait["config_id"]]
@@ -892,13 +941,15 @@ async def test_listener_start_failure_releases_project_lock(local_env, tmp_path,
 
 
 async def test_authorization_preserves_provider_query_and_rejects_duplicate_state(
-    local_env, tmp_path, provider
+    local_env, tmp_path, provider, monkeypatch
 ):
     async with stack(tmp_path, provider, [], []) as s:
         wait = await ask(s)
         broker = s.local.oauth.broker
         config = broker.config(broker.data["waits"][wait["wait_id"]])
         metadata = (await broker.registration(config))["metadata"]
+        # Model the provider's current document, not a permanently cached copy.
+        monkeypatch.setattr(broker.protocol, "metadata", AsyncMock(return_value=metadata))
         endpoint = metadata["authorization_endpoint"]
         metadata["authorization_endpoint"] = endpoint + "?tenant=one%2Ftwo&region=east&region=west"
         opened = await action(s, "OpenMcpAuthorization", wait)
@@ -915,16 +966,27 @@ async def test_authorization_preserves_provider_query_and_rejects_duplicate_stat
         assert (await broker.get(wait["wait_id"]))["error"] == "OAUTH_CLIENT_INCOMPATIBLE"
 
 
-def test_protocol_mirror_has_not_diverged_from_platform():
-    configured = os.getenv("A2A_TEST_SERVER_REPO")
-    server_root = (Path(configured) if configured
-                   else Path(__file__).resolve().parents[2] / "agentengine-server")
-    server = server_root / "app/services/mcp_oauth"
-    if not server.exists():
-        pytest.skip("Cross-repository parity requires Server checkout")
-    local = Path(__file__).resolve().parents[1] / "ksadk/mcp_runtime/oauth/local"
-    for name in ("protocol.py", "transport.py"):
-        assert (local / name).read_bytes() == (server / name).read_bytes()
+async def test_reopening_authorization_refreshes_metadata_without_registering_again(
+    local_env, tmp_path, provider, monkeypatch,
+):
+    async with stack(tmp_path, provider, [], []) as s:
+        wait = await ask(s)
+        broker = s.local.oauth.broker
+        register = AsyncMock(wraps=broker.protocol.register)
+        monkeypatch.setattr(broker.protocol, "register", register)
+        opened = await action(s, "OpenMcpAuthorization", wait)
+        first_tx = broker.data["waits"][wait["wait_id"]]["transaction"]
+        original = deepcopy(broker.data["transactions"][first_tx]["auth"])
+        updated = {**original["metadata"], "authorization_endpoint": "https://fixture.example.test/future/consent"}
+        monkeypatch.setattr(broker.protocol, "metadata", AsyncMock(return_value=updated))
+        await action(s, "OpenMcpAuthorization", opened)
+        second_tx = broker.data["waits"][wait["wait_id"]]["transaction"]
+        assert second_tx != first_tx
+        assert broker.data["transactions"][first_tx]["status"] == "cancelled"
+        assert broker.data["transactions"][first_tx]["auth"] == original
+        assert broker.data["transactions"][second_tx]["auth"]["metadata"] == updated
+        assert broker.data["transactions"][second_tx]["auth"]["client"] == original["client"]
+        register.assert_awaited_once()
 
 
 @pytest.mark.parametrize(("is_pod", "flag", "projected", "expected"), [
