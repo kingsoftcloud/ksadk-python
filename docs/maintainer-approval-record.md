@@ -23,14 +23,14 @@ Candidate only: source synchronization for 0.8.10; this does not authorize PyPI 
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: public candidate runtime source `4a0c65bab9820d4ff044d0ef61b6bc2f96bd6f15`, version 0.8.10; final approval binds the exact final head of PR #132. Later documentation/evidence commits do not replace final-head verification or sign-off.
+- `ksadk-python`: public candidate runtime source `821db059a311de21838afb85f259cd7bb2dd1819`, version 0.8.10; final approval binds the exact final head of PR #132. Later documentation/evidence commits do not replace final-head verification or sign-off.
 - `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.22`, source `ba6e90fd28bb1625a8c8036b4e6cc8e8e9e90d5f`; reused without a new npm publication.
 
 ## Verification and Review Scope
 
 Branch protection and publish environment must be verified against `.github/BRANCH_PROTECTION.md` before merge or publication.
 
-本轮公开候选仅在 [PR #132](https://github.com/kingsoftcloud/ksadk-python/pull/132) 准备。源码以当前内部候选为准，保留 GitHub main 的 RuntimeAdapter TUI 和 Sandbox 修复，纳入 mem0 后端、Harness provider 配置、普通 Runtime 召回/轮次保存及有界流收尾。旧 Session/checkpoint、Memory namespace、云端用户 ID 编码及既有聊天/Tunnel/AG-UI/A2UI/A2A/OAuth/API key MCP 能力均在回归范围内；不复制旧版本测试数字作为当前验收。
+本轮公开候选仅在 [PR #132](https://github.com/kingsoftcloud/ksadk-python/pull/132) 准备。源码以当前内部候选为准，保留 GitHub main 的 RuntimeAdapter TUI 和 Sandbox 修复，纳入 mem0 后端、Harness provider 配置、普通 Runtime 召回/轮次保存及有界流收尾。新增 `timeline-v1` 稀疏历史、思考独立读取和旧视图回退；Web 0.3.22 保持旧历史路径，启用新优化需配套 Web 客户端。旧 Session/checkpoint、Memory namespace、云端用户 ID 编码及既有聊天/Tunnel/AG-UI/A2UI/A2A/OAuth/API key MCP 能力均在回归范围内；不复制旧版本测试数字作为当前验收。
 
 当前签核状态全部为 Pending。最终 source-sync 预检、文档构建、两份发行包构建与冷安装、源码/制品一致性、真实数据库和预发结果记录在同一个 PR 及其 CI/artifact；源码中的本节是审核范围，不能代替真实执行记录。真实预发验收必须使用最终 wheel，OAuth 与 A2A 分阶段，复用实例并保留旧 Session/checkpoint，不操作生产。尚缺真实服务条件的场景必须单独列明，不能用本地 fixture 充当云端验收。
 
@@ -55,7 +55,7 @@ Maintainer、Security reviewer、Release owner 可以由同一位具备仓库 Wr
   "repository": "kingsoftcloud/ksadk-python",
   "version": "0.8.10",
   "pull_request": 132,
-  "runtime_source": "4a0c65bab9820d4ff044d0ef61b6bc2f96bd6f15",
+  "runtime_source": "821db059a311de21838afb85f259cd7bb2dd1819",
   "required_limitations": [
     "studio-npm-audit-20261210"
   ],
