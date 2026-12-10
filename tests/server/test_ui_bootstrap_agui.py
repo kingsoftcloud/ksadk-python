@@ -106,7 +106,7 @@ def test_bootstrap_falls_back_to_responses_without_agui():
     assert response.status_code == 200
     assert response.json()["Data"]["Capabilities"]["HistoryRead"] == {
         "Protocol": "ksadk.history/v2", "SessionContractVersion": 2,
-        "SupportsEpoch": True, "SupportsSnapshot": True,
+        "SupportsEpoch": True, "SupportsSnapshot": True, "Timeline": True,
     }
     data = response.json()["Data"]["HostedChat"]
     assert data["PreferredTransport"] == "responses"

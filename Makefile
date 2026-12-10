@@ -423,6 +423,7 @@ PUBLIC_TEST_TARGETS += tests/test_check_approval_record.py tests/test_resolve_re
 PUBLIC_TEST_TARGETS += tests/cli/test_run_interactive.py tests/runtime/test_semantic_control_events.py
 PUBLIC_TEST_TARGETS += tests/runtime/test_memory_runtime_sync.py
 PUBLIC_TEST_TARGETS += tests/server/test_history_timeline_contract.py
+PUBLIC_TEST_TARGETS += tests/server/test_ui_bootstrap_agui.py
 PUBLIC_TEST_TARGETS += tests/tui/test_runtime_runner.py tests/tui/test_runtime_runner_integration.py
 PUBLIC_TEST_TARGETS += tests/unit/memory/test_mem0_backend_hardening.py tests/unit/memory/test_mem_ksmem_custom_runtime.py
 

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-10T11:10:07.445282+00:00",
-  "sourceCommit": "d28cabd9dae0ef5cda38c65a3b3e06d1f0e2db8e",
+  "generatedAt": "2026-12-10T11:13:30.351394+00:00",
+  "sourceCommit": "75370b90a5f63c967030c422e1635f530a642d92",
   "sourceTree": "clean",
   "targetRepository": "https://github.com/kingsoftcloud/ksadk-python",
   "documentation": "https://kingsoftcloud.github.io/ksadk-python/",
