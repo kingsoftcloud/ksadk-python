@@ -421,6 +421,7 @@ PUBLIC_TEST_TARGETS += tests/agui/test_foreground_local_interactions.py
 PUBLIC_TEST_TARGETS += tests/memory/test_agent_user_scope_id.py tests/memory/test_memory_namespace_compat.py
 PUBLIC_TEST_TARGETS += tests/test_check_approval_record.py tests/test_resolve_release_approval.py
 PUBLIC_TEST_TARGETS += tests/cli/test_run_interactive.py tests/runtime/test_semantic_control_events.py
+PUBLIC_TEST_TARGETS += tests/runtime/test_memory_runtime_sync.py
 PUBLIC_TEST_TARGETS += tests/tui/test_runtime_runner.py tests/tui/test_runtime_runner_integration.py
 PUBLIC_TEST_TARGETS += tests/unit/memory/test_mem0_backend_hardening.py tests/unit/memory/test_mem_ksmem_custom_runtime.py
 

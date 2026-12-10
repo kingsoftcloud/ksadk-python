@@ -28,7 +28,7 @@ agentengine run . --interactive --show-thinking
 agentengine run . --interactive --no-stream
 ```
 
-RuntimeAdapter 项目的交互入口复用规范运行时事件、工具结果、原生审批/继续及取消。`--no-stream` 控制界面刷新；本地 Web 和非交互运行入口继续可用。需要 OAuth MCP 浏览器授权时，按[OAuth MCP 手册](/cn/docs/framework/guides/mcp-oauth)使用本地 Web 授权入口及持久化 Kernel/checkpoint。
+RuntimeAdapter 项目的交互入口复用规范运行时事件、工具结果及取消。当前 TUI 遇到待审批或恢复交互会提示并请求取消，不自动批准；此类交互使用本地 Web。`--no-stream` 控制界面刷新；本地 Web 和非交互运行入口继续可用。需要 OAuth MCP 浏览器授权时，按[OAuth MCP 手册](/cn/docs/framework/guides/mcp-oauth)使用本地 Web 授权入口及持久化 Kernel/checkpoint。
 
 ## Sandbox 配置
 

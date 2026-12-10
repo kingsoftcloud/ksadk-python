@@ -22,7 +22,7 @@
 
 ### 本地调试与 Sandbox
 
-- 恢复 RuntimeAdapter 项目的 `run --interactive`，复用规范运行时事件、审批/继续和取消；支持正文与思考替换事件以及 `--no-stream`，保留本地 Web 和非交互入口。
+- 恢复 RuntimeAdapter 项目的 `run --interactive`，复用规范运行时事件、工具结果和取消；待审批/恢复交互明确提示并请求取消，不自动批准；支持正文与思考替换事件以及 `--no-stream`，保留本地 Web 和非交互入口。
 - 保留社区修复：Sandbox 会话 timeout 默认 900 秒，Registry 硬 TTL 在未显式配置 timeout 时默认 600 秒；统一配置登记、环境变量文档和 workspace 同步上限说明。
 
 ### 文档与交付

@@ -123,6 +123,7 @@ PUBLIC_TEST_FILES = {
     # Preserve both sides of the 0.8.10 Memory / interactive Runtime sync.
     "tests/cli/test_run_interactive.py",
     "tests/runtime/test_semantic_control_events.py",
+    "tests/runtime/test_memory_runtime_sync.py",
     "tests/tui/test_runtime_runner.py",
     "tests/tui/test_runtime_runner_integration.py",
     "tests/unit/memory/test_mem0_backend_hardening.py",

@@ -4,12 +4,15 @@ import copy
 import importlib.util
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+CURRENT_VERSION = tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']['version']
+CURRENT_PR_NUMBER = 132
 HEAD, MERGE, RUNTIME, TREE = (letter * 40 for letter in 'abcd')
 ROLES = ['Maintainer', 'Security reviewer', 'Release owner']
 CHECKS = ['test', 'scan', 'artifacts']
@@ -26,13 +29,13 @@ def module(monkeypatch):
 
 
 def policy():
-    return dict(schema_version=1, repository='kingsoftcloud/ksadk-python', version='0.8.9',
+    return dict(schema_version=1, repository='kingsoftcloud/ksadk-python', version=CURRENT_VERSION,
                 pull_request=127, runtime_source=RUNTIME,
                 required_checks=CHECKS.copy(), required_limitations=LIMITATIONS.copy())
 
 
 def comment(actor='reviewer', roles=None, decision='Approved', **changes):
-    body = dict(version='0.8.9', head_sha=HEAD, roles=roles or ROLES.copy(),
+    body = dict(version=CURRENT_VERSION, head_sha=HEAD, roles=roles or ROLES.copy(),
                 decision=decision, accepted_limitations=LIMITATIONS.copy())
     body.update(changes)
     return dict(id=1, user=dict(login=actor, type='User'),
@@ -42,7 +45,8 @@ def comment(actor='reviewer', roles=None, decision='Approved', **changes):
 
 
 class API:
-    def __init__(self):
+    def __init__(self, number=127):
+        self.number = number
         repo = dict(full_name='kingsoftcloud/ksadk-python')
         self.pr = dict(merged=True, state='closed', merge_commit_sha=MERGE,
                        base=dict(ref='main', repo=repo), head=dict(sha=HEAD, repo=repo),
@@ -58,7 +62,7 @@ class API:
 
     def get(self, path):
         self.paths.append(path)
-        if path == '/pulls/127':
+        if path == f'/pulls/{self.number}':
             return copy.deepcopy(self.pr)
         if path.startswith('/git/commits/'):
             return dict(tree=dict(sha=self.tree if path.endswith(MERGE) else TREE))
@@ -81,7 +85,7 @@ def test_merged_release_resolves_real_roles_and_preserves_original_validator(mod
     text = (ROOT / 'docs/maintainer-approval-record.md').read_text()
     generated = tmp_path / 'approval.md'
     generated.write_text(module.effective_record(text, evidence))
-    checks = module.validate_approval_record(generated, version='0.8.9', expected_current_commit=MERGE)
+    checks = module.validate_approval_record(generated, version=CURRENT_VERSION, expected_current_commit=MERGE)
     assert checks and all(c.ok for c in checks)
     assert '## Historical 0.8.8 Record' in generated.read_text()
     assert 'Pending | Pending | Pending' in text  # Never edit the checked-in record.
@@ -260,13 +264,13 @@ def test_incomplete_pagination_never_returns_partial_approval(module):
 
 def test_checked_in_policy_has_all_final_ci_checks_and_known_limits(module):
     text = (ROOT / 'docs/maintainer-approval-record.md').read_text()
-    selected = module.read_policy(text, '0.8.9')
-    assert selected['pull_request'] == 127
+    selected = module.read_policy(text, CURRENT_VERSION)
+    assert selected['pull_request'] == CURRENT_PR_NUMBER
     assert len(selected['required_checks']) == 29
     # The generic fixtures above still exercise multiple required decisions.
     # The current candidate retires the verified 0.3.21 cancellation notice and
     # requires the freshly reviewed audit, rather than accepting an older one.
-    assert set(selected['required_limitations']) == {'studio-npm-audit-20261204'}
+    assert set(selected['required_limitations']) == {'studio-npm-audit-20261210'}
     assert 'PostgreSQL 9.6.21 persistence gates' in selected['required_checks']
     assert 'PostgreSQL persistence gates' in selected['required_checks']
     with pytest.raises(ValueError, match='version mismatch'):
@@ -277,7 +281,7 @@ def test_checked_in_policy_has_all_final_ci_checks_and_known_limits(module):
 
 
 def test_cli_never_falls_back_to_legacy_source_after_failed_comment_resolution(module, monkeypatch, tmp_path):
-    api = API()
+    api = API(number=CURRENT_PR_NUMBER)
     api.pr['merged'] = False
     monkeypatch.setattr(module, 'GitHub', lambda token: api)
     monkeypatch.setattr(module.subprocess, 'check_output', lambda *a, **kw: MERGE)
@@ -324,7 +328,7 @@ def test_cli_rejects_wrong_tag_branch_and_event(module, monkeypatch, tmp_path, e
 
 
 def test_candidate_api_check_does_not_generate_or_approve_anything(module, monkeypatch, tmp_path):
-    api = API()
+    api = API(number=CURRENT_PR_NUMBER)
     api.pr['merged'] = False
     api.comments.clear()
     monkeypatch.setattr(module, 'GitHub', lambda token: api)

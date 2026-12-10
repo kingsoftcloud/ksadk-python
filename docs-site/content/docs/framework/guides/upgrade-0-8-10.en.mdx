@@ -26,7 +26,7 @@ agentengine run . --interactive --show-thinking
 agentengine run . --interactive --no-stream
 ```
 
-The RuntimeAdapter TUI consumes canonical runtime events, tool results, native approval/resume, and cancellation. `--no-stream` controls UI refreshes. Local Web and noninteractive entry points remain available. For OAuth MCP browser authorization, use the local Web flow and persistent Kernel/checkpoint described in the [OAuth MCP guide](/en/docs/framework/guides/mcp-oauth).
+The RuntimeAdapter TUI consumes canonical runtime events, tool results, and cancellation. Pending approval/resume interactions produce a diagnostic and a real cancellation request; handle these interactions through local Web. `--no-stream` controls UI refreshes. Local Web and noninteractive entry points remain available. For OAuth MCP browser authorization, use the local Web flow and persistent Kernel/checkpoint described in the [OAuth MCP guide](/en/docs/framework/guides/mcp-oauth).
 
 ## Sandbox settings
 
