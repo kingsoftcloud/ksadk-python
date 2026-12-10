@@ -23,7 +23,7 @@ Candidate only: source synchronization for 0.8.10; this does not authorize PyPI 
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: candidate runtime source `5d3aaee93912563e98e3ba4f685ee9651023e2f3`, version 0.8.10; final approval binds the exact final head of PR #132. Later documentation/evidence commits do not replace final-head verification or sign-off.
+- `ksadk-python`: public candidate runtime source `4a0c65bab9820d4ff044d0ef61b6bc2f96bd6f15`, version 0.8.10; final approval binds the exact final head of PR #132. Later documentation/evidence commits do not replace final-head verification or sign-off.
 - `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.22`, source `ba6e90fd28bb1625a8c8036b4e6cc8e8e9e90d5f`; reused without a new npm publication.
 
 ## Verification and Review Scope
@@ -55,7 +55,7 @@ Maintainer、Security reviewer、Release owner 可以由同一位具备仓库 Wr
   "repository": "kingsoftcloud/ksadk-python",
   "version": "0.8.10",
   "pull_request": 132,
-  "runtime_source": "5d3aaee93912563e98e3ba4f685ee9651023e2f3",
+  "runtime_source": "4a0c65bab9820d4ff044d0ef61b6bc2f96bd6f15",
   "required_limitations": [
     "studio-npm-audit-20261210"
   ],
