@@ -82,6 +82,7 @@ class ManagedHarnessRuntimeAdapter(RuntimeAdapter):
         reasoner: HarnessReasoner | None = None,
         workspace_root: str | Path = ".",
         engine: ManagedLangGraphEngine | None = None,
+        memory_runtime: Any | None = None,
         durable: bool = False,
         shared_across_pods: bool = False,
         execution_policy_resolver: ExecutionPolicyResolver | None = None,
@@ -93,13 +94,22 @@ class ManagedHarnessRuntimeAdapter(RuntimeAdapter):
         self._durable = durable
         self._shared_across_pods = shared_across_pods
         self._execution_policy_resolver = execution_policy_resolver
-        self._engine = engine or compose_engine(
-            spec,
-            reasoner=reasoner,
-            checkpointer=memory_checkpointer(),
-            context_engine=HarnessContextEngine(),
-            **({"hooks": tuple(hooks)} if hooks else {}),
-        )
+        if engine is not None:
+            self._engine = engine
+        else:
+            resolved_memory_runtime = memory_runtime
+            if resolved_memory_runtime is None:
+                from ksadk.harness.memory_runtime import HarnessMemoryRuntime
+
+                resolved_memory_runtime = HarnessMemoryRuntime.from_policy(spec)
+            self._engine = compose_engine(
+                spec,
+                reasoner=reasoner,
+                checkpointer=memory_checkpointer(),
+                context_engine=HarnessContextEngine(),
+                memory_runtime=resolved_memory_runtime,
+                **({"hooks": tuple(hooks)} if hooks else {}),
+            )
         self._compiled: Any | None = None
         self._external_handles: dict[str, RunHandle] = {}
         #: 由装配层注入（持久 Checkpoint 分档时非空）；为空则不持久化 Handle。

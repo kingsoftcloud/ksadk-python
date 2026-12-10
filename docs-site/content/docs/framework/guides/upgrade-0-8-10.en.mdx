@@ -1,0 +1,37 @@
+---
+title: "Upgrade to 0.8.10"
+---
+
+0.8.10 requires Python 3.12+ and retains published Web companion 0.3.22. Use candidate wheels in an isolated test environment; GitHub Release/PyPI determine publication status.
+
+## Installation and data preservation
+
+```bash
+python -m pip install --upgrade /path/to/ksadk-0.8.10-py3-none-any.whl
+python -m pip check
+agentengine web . --no-open
+```
+
+`ksadk` is the primary distribution; `agentengine-sdk-python` provides the same `ksadk` import namespace. Install one distribution in each environment. Back up Session/checkpoint/memory storage and retain backend, paths, namespace, Agent/User identities, and resource bindings. Existing configuration does not require deleting or recreating data. Selecting mem0 does not automatically migrate another backend's data.
+
+## Memory additions
+
+See [Memory and Knowledge](/en/docs/framework/guides/memory-knowledge) for mem0 gateway configuration, the three required connection settings, backend precedence, `KSADK_LTM_AUTO_SAVE`, and Harness `provider_ref`. Existing SDK/KSmem integration remains available. Memory failures retain an error state; automatic persistence does not prove that remote extraction has finished.
+
+## Local interactive TUI
+
+```bash
+agentengine run . --interactive
+agentengine run . --interactive --show-thinking
+agentengine run . --interactive --no-stream
+```
+
+The RuntimeAdapter TUI consumes canonical runtime events, tool results, native approval/resume, and cancellation. `--no-stream` controls UI refreshes. Local Web and noninteractive entry points remain available. For OAuth MCP browser authorization, use the local Web flow and persistent Kernel/checkpoint described in the [OAuth MCP guide](/en/docs/framework/guides/mcp-oauth).
+
+## Sandbox settings
+
+`KSADK_SANDBOX_TIMEOUT` is the session timeout and defaults to 900 seconds. Registry `KSADK_SANDBOX_TTL_SECONDS` inherits an explicitly configured timeout; when neither is set it defaults to 600 seconds. Workspace synchronization defaults to 2,000 files, 2 MiB per file, and 25 MiB total. See [Tools and Skill Runtime](/en/docs/framework/guides/tools-and-skill-runtime) and [Environment Variables](/en/docs/references/environment-variables).
+
+## Upgrade acceptance
+
+Check chat, old sessions and long history first, then Tunnel, AG-UI/A2UI, A2A, OAuth/API key MCP, native approval/cancellation, and ordinary no-Kernel Agents. Exercise OAuth and A2A separately. For new memory backends verify matching write/read user partitions, visible failures, and continued access to the original backend. An SDK upgrade does not deploy the Gateway, Broker, or hosted UI shell.

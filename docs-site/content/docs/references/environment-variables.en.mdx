@@ -230,7 +230,7 @@ PG selection order: framework-specific checkpoint DSN → generic checkpoint DSN
 
 | Variable | Purpose |
 | --- | --- |
-| `KSADK_LTM_BACKEND` | memory backend: `local`, `http`, or `sdk` |
+| `KSADK_LTM_BACKEND` | memory backend: `local`, `http`, `sdk`, or `mem0` |
 | `KSADK_LTM_TOP_K` | default number of memories to retrieve |
 | `KSADK_LTM_INDEX` | local or generic memory index name |
 | `KSADK_LTM_APP_NAME` | application name used by memory service |
@@ -249,6 +249,19 @@ PG selection order: framework-specific checkpoint DSN → generic checkpoint DSN
 | `KSADK_MEMORY_URL` | generic memory backend URL |
 | `KSADK_MEMORY_PREFIX` | generic memory key prefix |
 | `KSADK_MEMORY_TTL` | generic memory TTL in seconds |
+
+### mem0 and KSmem scenes (0.8.10)
+
+| Variable | Purpose |
+| --- | --- |
+| `MEM0_BASE_URL` | Gateway root URL; use HTTPS in deployments. |
+| `MEM0_API_KEY` | Gateway credential injected as a Secret. |
+| `MEM0_MEMORY_ID` | Instance ID; all three connection settings are needed for automatic mem0 selection. |
+| `MEM0_USER_ID` | Fallback when the invocation supplies no user ID. |
+| `KSADK_KSMEM_SCENE_ID` | Scene fallback after `KSADK_LTM_SCENE_ID`. |
+| `KSMEM_SCENE_ID` | Final scene override before `_sys_general`. |
+
+For ordinary Runtime automatic mem0 turn persistence explicitly set `KSADK_LTM_BACKEND=mem0` and `KSADK_LTM_AUTO_SAVE=true`; Build/runtime write policies still govern persistence. See [Memory and Knowledge](/en/docs/framework/guides/memory-knowledge) for precedence and data preservation.
 
 ## Knowledge Base
 

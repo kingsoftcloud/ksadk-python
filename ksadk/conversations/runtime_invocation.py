@@ -191,7 +191,8 @@ async def invoke_conversation_once(
     invocation_identity = PlatformIdentityContext.from_payload(
         dict(request_metadata or {}).get(TRUSTED_IDENTITY_METADATA_KEY)
     )
-    ambient_contexts = _build_runner_ambient_contexts(
+    ambient_contexts = await asyncio.to_thread(
+        _build_runner_ambient_contexts,
         runner=runner,
         user_id=effective_user_id,
         user_input=prepared.user_input,

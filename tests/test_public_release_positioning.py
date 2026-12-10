@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS_ROOT_URL = "https://kingsoftcloud.github.io/ksadk-python/"
 DOCS_CONTENT_ROOT = ROOT / "docs-site" / "content" / "docs"
 ZH_DOC_URLS = {
+    f"{DOCS_ROOT_URL}cn/docs/framework/guides/memory-knowledge/",
+    f"{DOCS_ROOT_URL}cn/docs/framework/guides/upgrade-0-8-10/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/quickstart/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/why-ksadk/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/architecture/",
@@ -32,6 +34,8 @@ ZH_DOC_URLS = {
     f"{DOCS_ROOT_URL}cn/docs/references/agent-web-api/",
 }
 EN_DOC_URLS = {
+    f"{DOCS_ROOT_URL}en/docs/framework/guides/memory-knowledge/",
+    f"{DOCS_ROOT_URL}en/docs/framework/guides/upgrade-0-8-10/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/quickstart/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/why-ksadk/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/architecture/",

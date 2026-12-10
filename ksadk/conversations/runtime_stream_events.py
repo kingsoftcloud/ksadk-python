@@ -211,7 +211,8 @@ async def _iter_conversation_turn_events(
         return
     _inject_runner_deferred_tools_for_request(runner, prepared)
     effective_user_id = prepared.user_id or user_id
-    ambient_contexts = _build_runner_ambient_contexts(
+    ambient_contexts = await asyncio.to_thread(
+        _build_runner_ambient_contexts,
         runner=runner,
         user_id=effective_user_id,
         user_input=prepared.user_input,

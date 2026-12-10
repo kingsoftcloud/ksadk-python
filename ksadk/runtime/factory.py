@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from ksadk.harness.spec import MemoryPolicy
 
 from ksadk.plugins.providers.codex_native import (
     _apply_codex_overrides as _apply_codex_overrides,
@@ -58,7 +61,7 @@ def _create_harness(context: RuntimeLaunchContext) -> RuntimeAdapter:
 
     from ksadk.harness.managed_runtime import ManagedHarnessRuntimeAdapter
     from ksadk.harness.reasoner import ModelGatewayHarnessReasoner
-    from ksadk.harness.spec import HarnessSpec, ModelBinding, PromptSpec
+    from ksadk.harness.spec import HarnessSpec, MemoryPolicy, ModelBinding, PromptSpec
 
     if not prompt:
         raise ValueError("harness runtime requires prompt/base_instructions")
@@ -72,6 +75,7 @@ def _create_harness(context: RuntimeLaunchContext) -> RuntimeAdapter:
         agent_revision_ref=f"agent-revision://{agent_ref_name}@1",
         model=ModelBinding(profile_ref=f"model-profile://{model_ref_name}@1"),
         prompt=PromptSpec(instructions=prompt),
+        memory_policy=_harness_memory_policy() or MemoryPolicy(),
     )
     return ManagedHarnessRuntimeAdapter(
         spec,
@@ -80,6 +84,25 @@ def _create_harness(context: RuntimeLaunchContext) -> RuntimeAdapter:
         ),
         workspace_root=context.project_dir,
     )
+
+
+def _harness_memory_policy() -> "MemoryPolicy | None":
+    """Project the runtime's configured LTM backend onto ``HarnessSpec.memory_policy``.
+
+    Backend selection defers to :func:`ksadk.memory.service.resolve_ltm_backend` so the
+    adapter and the long-term memory service cannot disagree about which backend a
+    deployment actually uses: the server injects ``KSADK_LTM_BACKEND`` for component
+    bindings and only ``MEM0_*``/``KSMEM_*`` credentials for ``Advanced.MemoryConfig``.
+    """
+
+    from ksadk.harness.spec import MemoryPolicy
+    from ksadk.memory.service import LongTermMemoryService, resolve_ltm_backend
+
+    if not LongTermMemoryService.is_configured():
+        return None
+    backend = resolve_ltm_backend()
+    provider_ref = "local-sqlite" if backend == "local" else backend
+    return MemoryPolicy(enabled=True, scopes=("user",), provider_ref=provider_ref)
 
 
 def kernel_start_request_defaults(context: RuntimeLaunchContext) -> dict[str, Any]:

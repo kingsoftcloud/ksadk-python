@@ -1,0 +1,39 @@
+---
+title: "升级到 0.8.10"
+---
+
+0.8.10 要求 Python 3.12+，Web companion 继续使用已发布的 0.3.22。候选 wheel 供隔离环境验收；是否正式发布以 GitHub Release/PyPI 为准。
+
+## 安装与保留数据
+
+从维护者提供的候选 wheel 安装到测试虚拟环境：
+
+```bash
+python -m pip install --upgrade /path/to/ksadk-0.8.10-py3-none-any.whl
+python -m pip check
+agentengine web . --no-open
+```
+
+主发行包为 `ksadk`，兼容发行包 `agentengine-sdk-python` 提供同一 `ksadk` 导入命名空间；在同一环境中选择一个发行名安装。升级前备份 Session/checkpoint/记忆存储，保留 backend、路径、namespace、Agent/User 与资源绑定；保持原配置时不删除或重建旧数据。更换为 mem0 不会自动迁移旧后端数据。
+
+## 新增记忆能力
+
+mem0 网关接入、三个必需连接变量、自动选择优先级、`KSADK_LTM_AUTO_SAVE` 及 Harness `provider_ref` 见[记忆与知识库](/cn/docs/framework/guides/memory-knowledge)。SDK/KSmem 原接入继续保留；记忆错误保留失败状态，不把失败包装为没有结果。自动保存不等同于已完成远端抽取。
+
+## 本地交互式 TUI
+
+```bash
+agentengine run . --interactive
+agentengine run . --interactive --show-thinking
+agentengine run . --interactive --no-stream
+```
+
+RuntimeAdapter 项目的交互入口复用规范运行时事件、工具结果、原生审批/继续及取消。`--no-stream` 控制界面刷新；本地 Web 和非交互运行入口继续可用。需要 OAuth MCP 浏览器授权时，按[OAuth MCP 手册](/cn/docs/framework/guides/mcp-oauth)使用本地 Web 授权入口及持久化 Kernel/checkpoint。
+
+## Sandbox 配置
+
+`KSADK_SANDBOX_TIMEOUT` 为会话超时，默认 900 秒。Registry 的 `KSADK_SANDBOX_TTL_SECONDS` 未设置时继承显式的 timeout；两者均未配置时默认 600 秒。workspace 同步默认最多 2,000 个文件、单文件 2 MiB、总计 25 MiB。详见[工具与 Skill Runtime](/cn/docs/framework/guides/tools-and-skill-runtime)和[环境变量](/cn/docs/references/environment-variables)。
+
+## 升级验收
+
+先复测聊天、旧会话与长历史读取，再检查 Tunnel、AG-UI/A2UI、A2A、OAuth/API key MCP、原生审批/取消及无 Kernel 普通 Agent。OAuth 与 A2A 分开测试；新记忆后端还需确认读写用户分区一致、错误可见、旧后端数据可继续访问。SDK 更新不代替 Gateway、Broker 或托管外壳发布。

@@ -37,27 +37,27 @@ Start the local debugging Web UI:
 agentengine web . --no-open
 ```
 
-## 0.8.9: Capabilities and Integration
+## 0.8.10: Capabilities and Integration
 
-0.8.9 requires Python 3.12+ and bundles Web companion `0.3.22`.
-This table describes this version. Before installing, check that the GitHub Release and both PyPI
-distributions use the expected version.
+0.8.10 requires Python 3.12+ and keeps Web companion `0.3.22`. GitHub Release and PyPI are authoritative for publication status; candidate preparation does not publish packages.
 
-See the [0.8.8 upgrade guide](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/upgrade-0-8-8/) for Tunnel migration, Memory compatibility, dependency choices, and transport settings. Version 0.8.9 adds snapshot history paging, content chunks, model context compaction and multi-knowledge-base retrieval, and fixes an OAuth resume race. Existing chat, Tunnel, AG-UI/A2UI, A2A and API Key MCP integrations remain available. Before the release, evaluate 0.8.9 with the reviewed candidate wheel.
+This version adds a mem0 gateway memory backend and Harness memory provider selection, completes ordinary Runtime recall/turn persistence and stream cleanup, restores the RuntimeAdapter interactive TUI, and aligns Sandbox defaults with their documentation. Existing chat, paginated history, Tunnel, AG-UI/A2UI, A2A, OAuth MCP, and API Key MCP interfaces remain available.
 
 | Capability | Integration |
 | --- | --- |
-| AG-UI / A2UI | Install the `agui` extra and add structured input, business Schema, and durable checkpoints to your graph. |
-| OAuth MCP / API Key MCP | OAuth uses `McpOAuthTools` and local Web/hosted Broker; existing API Key clients stay supported. |
-| A2A | Bind a Space, register a callee, then discover and invoke it; registration and Gateway belong to the companion platform. |
-| Session and resume | Configure Session and framework checkpoints independently; request hosted Kernel admission explicitly. |
+| mem0 / KSmem | Configure the backend, resource, and user identity in [Memory and Knowledge](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/memory-knowledge/). Retain the original backend and storage path to read existing memories. |
+| Interactive TUI | Run `agentengine run . --interactive` for RuntimeAdapter projects; `--show-thinking`, `--no-stream`, and native cancellation are supported. |
+| AG-UI / A2UI | Install the `agui` extra and integrate structured input, business schemas, and a persistent checkpoint. |
+| OAuth MCP / API Key MCP | Use `McpOAuthTools` with local Web or the hosted Broker; existing API Key clients remain supported. |
+| A2A | Bind a Space, register the callee, and invoke it through discovery tools. Registration and Gateway are platform services. |
+| Sessions and recovery | Configure Session storage and the framework checkpoint separately; explicitly request Kernel admission in managed deployments. |
 
-See [Integration and Configuration](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/integration-0-8-7/),
+See the [0.8.10 upgrade guide](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/upgrade-0-8-10/),
+[integration guide](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/integration-0-8-7/),
 [AG-UI/A2UI examples](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/agui-a2ui/),
 [OAuth MCP](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/mcp-oauth/), and
 [A2A](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/a2a-runtime/).
-Model-generated A2UI must pass registered-catalog validation; complex styles can fail. Never present
-a generation failure as business success.
+Generated A2UI must pass registered-catalog validation; complex styles can fail, and generation failure is not business success.
 
 ## Private tools
 

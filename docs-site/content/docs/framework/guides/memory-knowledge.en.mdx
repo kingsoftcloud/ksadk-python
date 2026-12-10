@@ -188,6 +188,47 @@ def ksadk_prepare_input(payload: dict, session_context: dict) -> str:
 ADK projects should prefer ADK-native tools and services. KsADK can expose memory and knowledge tools in ADK-compatible form when those optional integrations are configured. Public samples should still run with local or fake data unless hosted credentials are intentionally part of the sample.
 </Callout>
 
+## Long-term memory in 0.8.10
+
+SDK long-term memory supports `local`, `http`, `sdk`, and `mem0`. The mem0 backend uses compatible gateway endpoints `POST /v3/memories/add/` and `POST /v2/memories/search/` with `Authorization: Token <API key>`. It supports writes and search; it does not advertise versioned updates, TTL, or hard deletion.
+
+```bash
+export KSADK_LTM_BACKEND=mem0
+export MEM0_BASE_URL=https://memory.example.com
+export MEM0_API_KEY=your-memory-api-key
+export MEM0_MEMORY_ID=example-memory
+# Explicitly enable ordinary Runtime turn persistence when required.
+export KSADK_LTM_AUTO_SAVE=true
+```
+
+| Setting | Purpose |
+| --- | --- |
+| `MEM0_BASE_URL` | Gateway root URL; the SDK appends the paths above. Use HTTPS in deployments. |
+| `MEM0_API_KEY` | Gateway credential, injected through a Secret or the local environment. |
+| `MEM0_MEMORY_ID` | Memory instance ID. |
+| `MEM0_USER_ID` | Fallback only when a call supplies no user ID; multi-user applications should provide trusted stable identities. |
+| `KSADK_LTM_AUTO_SAVE` | Ordinary Runtime turn persistence. Defaults on only for explicit `sdk` plus a namespace; other backends need explicit configuration. Resume inputs and Build write policies still govern persistence. |
+
+Selection order: explicit `backend` argument → `KSADK_LTM_BACKEND` → `sdk` for a bound `KSMEM_MEMORY_ID` → `mem0` when all three connection variables are nonempty → `local`. Partial mem0 settings do not automatically switch backends. KSmem scene selection is `KSADK_LTM_SCENE_ID` → `KSADK_KSMEM_SCENE_ID` → `KSMEM_SCENE_ID` → `_sys_general`.
+
+```python
+import json
+from ksadk.memory.service import LongTermMemoryService
+
+service = LongTermMemoryService.from_env()
+service.save_event_strings(
+    user_id="example-user",
+    event_strings=[json.dumps({"role": "user", "parts": [{"text": "Prefers concise explanations"}]})],
+)
+entries = service.search_entries(user_id="example-user", query="explanation preferences")
+```
+
+Custom HarnessSpec instances can use `memory_policy=MemoryPolicy(enabled=True, scopes=("user",), provider_ref="mem0")`, importing `MemoryPolicy` from `ksadk.harness.spec`. Credentials remain environment inputs. A disabled policy creates no provider; unknown providers or missing required mem0 connection settings fail explicitly.
+
+Supported ordinary Runtime recall/save operations offload synchronous backend I/O to a thread. Responses drains the event stream for up to 10 seconds after its terminal event so persistence and handle cleanup can finish. Automatic saves are best-effort; a completed chat is not proof that remote extraction finished or a memory is searchable. Inspect memory tool results for errors.
+
+Retain the original backend, database path, index, Agent/User identities, and resource binding to keep reading existing memories. The SDK neither deletes old records nor automatically migrates SQLite/KSmem data into mem0. Plan migration and rollback separately when changing backends; verify isolation and failure behavior in a test environment first.
+
 ## Environment Variables
 
 Use placeholders in public docs. The exact backend configuration may vary by deployment, but these names define the public-facing configuration family:
@@ -287,7 +328,7 @@ Examples should use fake data or public sample data. Treat logs, traces, memory 
 
 ## Multiple datasets in a resource binding
 
-The 0.8.9 candidate supports up to nine additional datasets in one knowledge-base resource configuration. The primary dataset is binding.resource.id. Additional IDs must be unique; additionalRetrievals keys must belong to that list. Use customInstruction for dataset-specific retrieval guidance. This object belongs in the resource plugin config, not in model tool arguments. The deployment still supplies the connection and authentication. Omitting the new fields preserves the existing single-dataset configuration digest.
+From 0.8.9, the SDK supports up to nine additional datasets in one knowledge-base resource configuration. The primary dataset is binding.resource.id. Additional IDs must be unique; additionalRetrievals keys must belong to that list. Use customInstruction for dataset-specific retrieval guidance. This object belongs in the resource plugin config, not in model tool arguments. The deployment still supplies the connection and authentication. Omitting the new fields preserves the existing single-dataset configuration digest.
 
 ```json
 {

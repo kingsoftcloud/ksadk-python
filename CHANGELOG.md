@@ -10,6 +10,26 @@
 
 ## [未发布]
 
+## [0.8.10]
+
+### 长期记忆
+
+- 新增 `mem0` 网关后端，支持记忆写入与检索；显式 backend 优先，保留既有 KSmem 绑定优先级，三个 mem0 连接变量齐备时才自动选择新后端。
+- Harness 的 `MemoryPolicy.provider_ref` 支持 `local-sqlite`、`sdk`、`http`、`mem0`；禁用策略保持关闭，未知 provider 或缺少必需 mem0 配置时明确失败。
+- 普通 Runtime 补齐记忆召回与受策略控制的轮次保存，同步 I/O 移到线程执行；Responses 终态后有界排空事件流，使保存和 handle 清理能够完成。
+- 对齐记忆写入与召回的用户分区，保留现有存储、namespace 与云端用户 ID 编码；不会把旧数据自动迁入另一后端。
+- mem0 错误日志保留状态分类，不记录可能包含记忆正文或凭证的响应体。
+
+### 本地调试与 Sandbox
+
+- 恢复 RuntimeAdapter 项目的 `run --interactive`，复用规范运行时事件、审批/继续和取消；支持正文与思考替换事件以及 `--no-stream`，保留本地 Web 和非交互入口。
+- 保留社区修复：Sandbox 会话 timeout 默认 900 秒，Registry 硬 TTL 在未显式配置 timeout 时默认 600 秒；统一配置登记、环境变量文档和 workspace 同步上限说明。
+
+### 文档与交付
+
+- 补充 mem0/KSmem 接入、环境变量、升级保留数据及 TUI 使用说明；新增回归纳入公开导出和 CI。
+- 主包与兼容发行包共同准备为 0.8.10，最低 Python 保持 3.12，复用 Web 0.3.22；保留既有聊天、Tunnel、AG-UI/A2UI、A2A、OAuth/API key MCP 和会话恢复入口，不创建新的 npm 版本。
+
 ## [0.8.9]
 
 ### 会话、历史与模型上下文

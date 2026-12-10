@@ -227,7 +227,7 @@ PG 选择顺序：框架专用 checkpoint DSN → 通用 checkpoint DSN → 有�
 
 | 变量 | 用途 |
 | --- | --- |
-| `KSADK_LTM_BACKEND` | 记忆 backend：`local`、`http` 或 `sdk` |
+| `KSADK_LTM_BACKEND` | 记忆 backend：`local`、`http`、`sdk` 或 `mem0`；显式值优先于自动检测。 |
 | `KSADK_LTM_TOP_K` | 默认检索记忆条数 |
 | `KSADK_LTM_INDEX` | 本地或通用记忆索引名 |
 | `KSADK_LTM_APP_NAME` | 记忆服务应用名 |
@@ -246,6 +246,19 @@ PG 选择顺序：框架专用 checkpoint DSN → 通用 checkpoint DSN → 有�
 | `KSADK_MEMORY_URL` | 旧版通用 memory backend URL |
 | `KSADK_MEMORY_PREFIX` | 旧版通用 memory key 前缀 |
 | `KSADK_MEMORY_TTL` | 旧版通用 memory TTL，单位秒 |
+
+### mem0 与 KSmem 场景（0.8.10）
+
+| 变量 | 用途 |
+| --- | --- |
+| `MEM0_BASE_URL` | mem0 网关根地址，实际部署使用 HTTPS。 |
+| `MEM0_API_KEY` | mem0 网关凭证，作为 Secret 注入。 |
+| `MEM0_MEMORY_ID` | mem0 实例 ID；三个连接变量齐备才自动选择 mem0。 |
+| `MEM0_USER_ID` | 调用未提供用户 ID 时的兜底值。 |
+| `KSADK_KSMEM_SCENE_ID` | `KSADK_LTM_SCENE_ID` 未设置时的场景 ID。 |
+| `KSMEM_SCENE_ID` | 再次兜底的场景 ID，最终默认 `_sys_general`。 |
+
+普通 Runtime 要启用 mem0 自动保存，应显式配置 `KSADK_LTM_BACKEND=mem0` 和 `KSADK_LTM_AUTO_SAVE=true`；Build/运行时写入策略仍优先。配置优先级、数据保留与完整示例见[记忆与知识库](/cn/docs/framework/guides/memory-knowledge)。
 
 ## 知识库
 

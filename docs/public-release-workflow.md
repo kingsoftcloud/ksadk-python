@@ -33,7 +33,18 @@
 5. GitHub Release 与 PyPI 包必须能追溯到同一个已审核 GitHub `main` 提交；Pages 文档独立部署。
 6. `.pypirc`、私有 registry 凭证、kubeconfig、真实 API key、临时 token 不得进入仓库。
 
-## 0.8.9 发布候选与合并前收尾
+## 0.8.10 发布候选
+
+本轮主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 均准备为 `0.8.10`；最低 Python 保持 `3.12`，Web 复用已发布的 `0.3.22`，不发布 npm 包。内部候选补回 GitHub main 的 RuntimeAdapter TUI 与 Sandbox 默认值修复，再通过 clean export 纳入内部 mem0/Harness/普通 Runtime 记忆增强；不以整文件覆盖丢掉任一侧功能。
+
+本轮验收与人工签核只以当前 `docs/maintainer-approval-record.md`、同一 GitHub PR 的最终 head、实际 CI/预发记录为准，不复用 0.8.9 的批准或测试数字。发布材料、文档、环境变量、制品、测试和门禁均在候选合并前完成。现有三个角色通过真实 PR 评论签核，随后独立审核、合入 main，最后通过既有可信 PyPI workflow 与环境审批发布；不为保存签核或发布日期补发源码 PR，不绕过审批门禁。
+
+正式发布须另获明确执行授权。当前代码同步、构建 wheel/sdist 与创建草稿 PR/MR 均不创建 tag、GitHub Release 或上传包。真实云端验证只使用预发，保留既有 Agent、Session/checkpoint 与记忆数据；缺少测试条件时写明缺口，不以本地协议 fixture 冒充云端验收。
+
+## 0.8.9 发布准备记录（历史）
+
+0.8.9 已发布，发布和数据库专项证据见 [v0.8.9 Release](https://github.com/kingsoftcloud/ksadk-python/releases/tag/v0.8.9)。以下过程属于该版本的历史准备记录，不批准 0.8.10。
+
 
 本次 SDK 版本为 `0.8.9`，最低 Python 为 `3.12`，复用已发布的 `@kingsoftcloud/ksadk-web@0.3.22`，不创建新的 npm 版本。主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 同版本发布；两者提供同一 SDK 导入命名空间，用户选择其中一个安装。
 
