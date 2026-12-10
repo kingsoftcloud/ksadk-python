@@ -418,6 +418,7 @@ class SessionEventQuery:
     from_start: bool = False
     order_by_seq: bool = False
     receipt_only: bool = False
+    history_timeline: bool = False
 
 
 @dataclass(frozen=True)

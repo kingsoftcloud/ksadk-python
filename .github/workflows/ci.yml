@@ -98,6 +98,7 @@ jobs:
             tests/test_framework_db_budget_postgres.py \
             tests/test_history_cache_postgres.py \
             tests/test_history_items_postgres.py \
+            tests/test_history_timeline_postgres.py \
             tests/test_history_items_local.py \
             tests/test_history_tool_refs.py \
             tests/test_mainline_history_merge_postgres.py \

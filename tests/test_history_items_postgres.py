@@ -402,7 +402,7 @@ async def test_legacy_tool_calls_and_model_facts_survive_page_boundaries():
             probe = await client.post(events_action, json={**ref, "Limit": 1, "BeforeSeqId": 1})
             assert probe.status_code == 200, probe.text
             assert probe.json()["Data"]["Events"] == []
-            assert probe.json()["Data"]["HistoryViews"] == ["items-v1"]
+            assert probe.json()["Data"]["HistoryViews"] == ["items-v1", "timeline-v1"]
             assert probe.json()["Data"]["SnapshotSeqId"] == len(facts)
             denied = await client.post(events_action, json={**ref, "UserId": "another"})
             assert denied.status_code == 404

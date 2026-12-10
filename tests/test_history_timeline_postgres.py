@@ -1,0 +1,265 @@
+"""Timeline pages preserve visible order without transferring reasoning deltas."""
+
+import os
+import uuid
+
+import httpx
+import pytest
+
+from ksadk.server.composition import configure_runtime_app
+from ksadk.server.factory import RuntimeAppConfig, create_runtime_app
+from ksadk.sessions.base import SessionEvent
+from ksadk.sessions.postgres_service import PostgresSessionService
+
+
+@pytest.mark.asyncio
+async def test_timeline_pages_and_deferred_reasoning():
+    service = PostgresSessionService(
+        dsn=os.environ["KSADK_TEST_POSTGRES_DSN"],
+        namespace=f"timeline_{uuid.uuid4().hex}",
+    )
+    app = create_runtime_app(
+        RuntimeAppConfig(
+            route_groups={"sessions"},
+            session_service_provider=lambda: service,
+        ),
+        configure_runtime_app,
+    )
+    sid = "history"
+    await service.create_session("agent", "user", sid)
+
+    def frame(kind, item, suffix, **payload):
+        return SessionEvent(
+            id=suffix,
+            session_id=sid,
+            event_type=kind,
+            invocation_id="run",
+            content={
+                "runtime_event": {
+                    "schema_version": 2,
+                    "event_type": kind,
+                    "event_id": suffix,
+                    "item_kind": item,
+                    "item_id": item,
+                    "run_id": "run",
+                    "scope_id": "root",
+                    "source": {"framework": "langgraph"},
+                    **payload,
+                }
+            },
+        )
+
+    async def add(kind, item, suffix, **payload):
+        return await service.append_event(sid, frame(kind, item, suffix, **payload))
+
+    def text(value):
+        return {"content_type": "text", "part_id": "text", "text": value}
+
+    try:
+        await service.append_event(
+            sid,
+            SessionEvent(
+                id="user",
+                session_id=sid,
+                author="user",
+                event_type="user_message",
+                content={"parts": [{"text": "question"}]},
+                invocation_id="run",
+            ),
+        )
+        reason = await add(
+            "item.started", "reasoning", "reason", initial={"parts": [text("start ")]}
+        )
+        async with service._connection(write=True) as conn:
+            await conn.execute(
+                """
+                INSERT INTO ksadk_events
+                    (namespace, session_id, id, author, event_type, content_json,
+                     timestamp, seq_id, invocation_id)
+                SELECT $1,$2,'reason-'||n,'langgraph','item.updated',
+                  jsonb_build_object('runtime_event',
+                    jsonb_build_object('schema_version',2,'event_type','item.updated','item_kind','reasoning',
+                        'run_id','run','scope_id','root','item_id','reasoning','op','append',
+                        'update',jsonb_build_object('part_id','text','content_type','text','text','思'))),
+                    0,n,'run'
+                FROM generate_series(3,9002) n
+            """,
+                service.namespace,
+                sid,
+            )
+        await add("item.started", "message", "text-start")
+        left = await add(
+            "item.updated", "message", "text-left", op="append", update=text("before ")
+        )
+        await add("item.updated", "message", "text-left-tail", op="append", update=text("tool"))
+        tool = await add("item.started", "tool_call", "tool-call", initial={"parts": []})
+        right = await add(
+            "item.updated", "message", "text-right", op="append", update=text("after tool")
+        )
+        await add(
+            "item.completed",
+            "reasoning",
+            "reason-final",
+            snapshot={"parts": [text("complete thought")]},
+        )
+        hidden_frame = frame("item.started", "reasoning", "private", initial=None)
+        hidden_payload = hidden_frame.content["runtime_event"]
+        hidden_payload["item_id"] = "private-reasoning"
+        hidden_payload["source"]["metadata"] = {"conversation_visibility": "internal"}
+        hidden = await service.append_event(sid, hidden_frame)
+        endpoint = "/agentengine/api/v1/ListSessionMessages"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+
+            async def read(**params):
+                res = await client.post(
+                    endpoint,
+                    json={
+                        "SessionId": sid,
+                        "AgentId": "agent",
+                        "HistoryView": "timeline-v1",
+                        **params,
+                    },
+                )
+                assert res.status_code == 200, res.text[:300]
+                return res.json()["Data"]
+
+            head = await read(Limit=3)
+            scope = {"HistoryEpoch": head["HistoryEpoch"], "SnapshotSeqId": head["SnapshotSeqId"]}
+            assert [item["SeqId"] for item in head["Items"]] == [
+                left.seq_id,
+                tool.seq_id,
+                right.seq_id,
+            ]
+            assert (
+                head["Items"][0]["Event"]["Content"]["runtime_event"]["update"]["text"]
+                == "before tool"
+            )
+            older = await read(Limit=3, ItemCursor=head["NextItemCursor"], **scope)
+            assert [item["SeqId"] for item in older["Items"]] == [1, reason.seq_id, 9003]
+            assert older["Items"][1]["ReasoningRef"] == {"SeqId": reason.seq_id}
+            assert "Content" not in older["Items"][1]["Event"]
+            assert older["HasMore"] is False
+
+            cursor, count, result = 0, 0, {}
+            while cursor is not None:
+                details = await read(
+                    ContentPart="reasoning",
+                    ContentSeqId=reason.seq_id,
+                    ContentOffset=cursor,
+                    **scope,
+                )
+                for patch in details["ReasoningPatches"]:
+                    if patch["Op"] == "snapshot":
+                        result.clear()
+                    for part, value in patch["Parts"]:
+                        result[part] = (
+                            result.get(part, "") + value if patch["Op"] == "append" else value
+                        )
+                        if patch["Op"] == "append":
+                            count += len(value)
+                cursor = details["NextReasoningAfterSeqId"]
+            assert count == 9000
+            assert result == {"text": "complete thought"}
+
+            hidden_details = await client.post(
+                endpoint,
+                json={
+                    "SessionId": sid,
+                    "HistoryView": "timeline-v1",
+                    "ContentPart": "reasoning",
+                    "ContentSeqId": hidden.seq_id,
+                    **scope,
+                },
+            )
+            assert hidden_details.status_code == 409
+            wrong_view = await client.post(
+                endpoint,
+                json={
+                    "SessionId": sid,
+                    "HistoryView": "items-v1",
+                    "ItemCursor": head["NextItemCursor"],
+                    **scope,
+                },
+            )
+            assert wrong_view.status_code == 422
+            foreign = await client.post(
+                endpoint,
+                json={
+                    "SessionId": sid,
+                    "HistoryView": "timeline-v1",
+                    "ContentPart": "reasoning",
+                    "ContentSeqId": reason.seq_id,
+                    "UserId": "other",
+                    **scope,
+                },
+            )
+            assert foreign.status_code in (403, 404)
+    finally:
+        await service.delete_session(sid)
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_reasoning_can_start_empty_and_replace_earlier_parts(wrapped):
+    """Old writers may omit the opening snapshot; replacement remains authoritative."""
+    service = PostgresSessionService(
+        dsn=os.environ["KSADK_TEST_POSTGRES_DSN"],
+        namespace=f"reason_empty_{uuid.uuid4().hex}",
+    )
+    sid = "session"
+    app = create_runtime_app(RuntimeAppConfig(
+        route_groups={"sessions"}, session_service_provider=lambda: service,
+    ), configure_runtime_app)
+    try:
+        await service.create_session("agent", "user", sid)
+        anchor = None
+        for index, (kind, data) in enumerate([
+            ("item.started", {}),
+            ("item.updated", {"op": "append", "update": {
+                "part_id": "old", "content_type": "text", "text": "old text",
+            }}),
+            ("item.snapshot_replaced", {"snapshot": {"parts": [{
+                "part_id": "new", "content_type": "text", "text": "replacement",
+            }]}}),
+            ("item.completed", {"snapshot": {"parts": [{
+                "part_id": "new", "content_type": "text", "text": "final text",
+            }]}}),
+        ]):
+            payload = {"item_kind": "reasoning", "run_id": "run", "scope_id": "root",
+                       "item_id": "reason", "event_type": kind, **data}
+            content = ({"session_event": {"payload": payload}} if wrapped
+                       else {"runtime_event": payload})
+            event = await service.append_event(sid, SessionEvent(
+                id=f"event-{index}", event_type=kind, invocation_id="run", content=content,
+            ))
+            if anchor is None:
+                anchor = event.seq_id
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            request = {"SessionId": sid, "AgentId": "agent", "HistoryView": "timeline-v1"}
+            page = (await client.post("/agentengine/api/v1/ListSessionMessages", json=request))
+            assert page.status_code == 200
+            history = page.json()["Data"]
+            response = await client.post("/agentengine/api/v1/ListSessionMessages", json={
+                **request, "ContentPart": "reasoning", "ContentSeqId": anchor,
+                "HistoryEpoch": history["HistoryEpoch"],
+                "SnapshotSeqId": history["SnapshotSeqId"],
+            })
+            assert response.status_code == 200
+            patches = response.json()["Data"]["ReasoningPatches"]
+            assert patches[0] == {"Op": "snapshot", "Parts": []}
+            assert patches[-1] == {"Op": "snapshot", "Parts": [["new", "final text"]]}
+            result = {}
+            for patch in patches:
+                if patch["Op"] == "snapshot":
+                    result.clear()
+                for key, value in patch["Parts"]:
+                    result[key] = result.get(key, "") + value if patch["Op"] == "append" else value
+            assert result == {"new": "final text"}
+    finally:
+        await service.delete_session(sid)
+        await service.aclose()

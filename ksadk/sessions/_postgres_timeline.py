@@ -1,0 +1,128 @@
+"""Sparse PostgreSQL history reads over the immutable session log."""
+
+DETAIL_TYPES = ("item.started", "item.updated", "item.snapshot_replaced", "item.completed")
+
+
+def frame(alias: str) -> str:
+    return (f"coalesce({alias}.content_json->'runtime_event', "
+            f"{alias}.content_json#>'{{session_event,payload}}')")
+
+
+def reasoning_public(payload: str) -> str:
+    visibility = (f"coalesce(({payload})#>>'{{source,metadata,conversation_visibility}}', "
+                  f"({payload})#>>'{{source,metadata,visibility}}', '')")
+    return (f"({visibility}='public' OR ({visibility} NOT IN ('internal','hidden') "
+            f"AND coalesce(({payload})->>'parent_scope_id', '')=''))")
+
+
+def timeline_visible(table: str) -> str:
+    current = frame("e")
+    prior = frame("prior")
+    # Older imports may contain a completed item with no opening event.
+    # Use the terminal snapshot only if there is no opening anchor.
+    return f"""(
+        coalesce(({current})->>'item_kind', '') <> 'reasoning'
+        OR ({reasoning_public(current)} AND (
+            e.event_type='item.started'
+            OR (e.event_type='item.completed' AND NOT EXISTS (
+                SELECT 1 FROM {table} prior
+                WHERE prior.namespace=e.namespace AND prior.session_id=e.session_id
+                  AND prior.invocation_id=e.invocation_id AND prior.seq_id<e.seq_id
+                  AND prior.event_type='item.started'
+                  AND ({prior})->>'item_kind'='reasoning'
+                  AND ({prior})->>'scope_id'=({current})->>'scope_id'
+                  AND ({prior})->>'item_id'=({current})->>'item_id'
+            ))
+        ))
+    )"""
+
+# Only adjacent, plain canonical text appends are associative. Keep tool,
+# snapshot and other item boundaries even when they belong to the same turn.
+def timeline_candidates(table: str) -> str:
+    reasoning = f"({frame('n')})->>'item_kind'='reasoning'"
+    return f"""
+    source AS (
+        SELECT id, session_id, author, event_type, timestamp, seq_id, invocation_id,
+               content_json, metadata_json, history_body_bytes, history_tool_facts
+        FROM {table} e
+        WHERE namespace=$1 AND session_id=$2 AND seq_id>$3::bigint AND seq_id<$4::bigint
+          AND {timeline_visible(table)}
+        ORDER BY seq_id DESC LIMIT $7
+    ), keyed AS (
+        SELECT *, CASE
+            WHEN event_type='item.updated'
+              AND content_json#>>'{{runtime_event,item_kind}}'='message'
+              AND content_json#>>'{{runtime_event,op}}'='append'
+              AND content_json#>>'{{runtime_event,update,content_type}}'='text'
+              AND content_json#>>'{{runtime_event,update,part_id}}' IS NOT NULL
+              AND coalesce(history_body_bytes, 0) < 32768
+            THEN jsonb_build_array(content_json#>'{{runtime_event,run_id}}',
+                content_json#>'{{runtime_event,scope_id}}',
+                content_json#>'{{runtime_event,item_id}}',
+                content_json#>'{{runtime_event,update,part_id}}',
+                content_json#>'{{runtime_event,source,metadata,conversation_visibility}}',
+                content_json#>'{{runtime_event,source,metadata,visibility}}',
+                content_json#>'{{runtime_event,source,metadata,native_item_kind}}')
+        END AS append_key
+        FROM source
+    ), cuts AS (
+        SELECT *, CASE WHEN append_key=lag(append_key) OVER (ORDER BY seq_id)
+            THEN 0 ELSE 1 END AS cut
+        FROM keyed
+    ), numbered AS (
+        SELECT *, sum(cut) OVER (ORDER BY seq_id) AS segment
+        FROM cuts
+    ), spans AS (
+        SELECT segment, min(seq_id) AS first_seq, count(*) AS size,
+               string_agg(content_json#>>'{{runtime_event,update,text}}', '' ORDER BY seq_id)
+                   FILTER (WHERE append_key IS NOT NULL) AS body
+        FROM numbered GROUP BY segment
+    ), candidates AS (
+        SELECT n.id, n.session_id, n.author, n.event_type, n.timestamp, n.seq_id, n.invocation_id,
+               CASE WHEN {reasoning}
+                   THEN '{{"runtime_event":{{"item_kind":"reasoning"}}}}'::jsonb
+                   WHEN s.size>1 AND octet_length(s.body)<131072
+                   THEN jsonb_set(n.content_json, '{{runtime_event,update,text}}', to_jsonb(s.body))
+                   ELSE n.content_json END AS content_json,
+               CASE WHEN {reasoning} THEN '{{}}'::jsonb ELSE n.metadata_json END AS metadata_json,
+               CASE WHEN {reasoning} THEN 128
+                    WHEN s.size>1 AND octet_length(s.body)<131072
+                    THEN coalesce(n.history_body_bytes, 4096)+octet_length(s.body)
+                    ELSE n.history_body_bytes END AS history_body_bytes,
+               n.history_tool_facts
+        FROM numbered n JOIN spans s USING (segment)
+        WHERE n.seq_id=s.first_seq OR octet_length(s.body)>=131072
+        ORDER BY n.seq_id DESC LIMIT $5
+    )
+    """
+
+
+def reasoning_events_sql(table: str) -> str:
+    payload = frame("e")
+    return f"""
+    WITH anchor AS (
+        SELECT {payload} AS event FROM {table} e
+        WHERE namespace=$1 AND session_id=$2 AND seq_id=$3
+          AND event_type IN ('item.started','item.completed')
+          AND ({payload})->>'item_kind'='reasoning'
+          AND {reasoning_public(payload)}
+    )
+    SELECT e.seq_id, e.event_type, frame.event->>'op' AS op,
+           coalesce(nullif(frame.event->'update', 'null'::jsonb),
+                    nullif(frame.event->'snapshot', 'null'::jsonb),
+                    nullif(frame.event->'initial', 'null'::jsonb)) AS body
+    FROM {table} e
+    CROSS JOIN anchor
+    CROSS JOIN LATERAL (
+        SELECT {payload} AS event
+    ) frame
+    WHERE e.namespace=$1 AND e.session_id=$2 AND e.seq_id >= $3
+      AND e.seq_id > $4 AND e.seq_id <= $5
+      AND e.event_type=ANY($6::text[])
+      AND frame.event->>'item_kind'='reasoning'
+      AND {reasoning_public("frame.event")}
+      AND frame.event->>'run_id'=anchor.event->>'run_id'
+      AND frame.event->>'scope_id'=anchor.event->>'scope_id'
+      AND frame.event->>'item_id'=anchor.event->>'item_id'
+    ORDER BY e.seq_id LIMIT $7
+    """

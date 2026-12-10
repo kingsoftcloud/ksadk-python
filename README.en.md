@@ -41,7 +41,7 @@ agentengine web . --no-open
 
 0.8.10 requires Python 3.12+ and keeps Web companion `0.3.22`. GitHub Release and PyPI are authoritative for publication status; candidate preparation does not publish packages.
 
-This version adds a mem0 gateway memory backend and Harness memory provider selection, completes ordinary Runtime recall/turn persistence and stream cleanup, restores the RuntimeAdapter interactive TUI, and aligns Sandbox defaults with their documentation. Existing chat, paginated history, Tunnel, AG-UI/A2UI, A2A, OAuth MCP, and API Key MCP interfaces remain available.
+This version adds a mem0 gateway memory backend and Harness memory provider selection, completes ordinary Runtime recall/turn persistence and stream cleanup, restores the RuntimeAdapter interactive TUI, and aligns Sandbox defaults with their documentation. Sparse `timeline-v1` history adds deferred reasoning for compatible Web clients; Web 0.3.22 retains its existing history path. Existing chat, paginated history, Tunnel, AG-UI/A2UI, A2A, OAuth MCP, and API Key MCP interfaces remain available.
 
 | Capability | Integration |
 | --- | --- |

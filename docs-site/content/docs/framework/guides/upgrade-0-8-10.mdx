@@ -34,6 +34,10 @@ RuntimeAdapter 项目的交互入口复用规范运行时事件、工具结果�
 
 `KSADK_SANDBOX_TIMEOUT` 为会话超时，默认 900 秒。Registry 的 `KSADK_SANDBOX_TTL_SECONDS` 未设置时继承显式的 timeout；两者均未配置时默认 600 秒。workspace 同步默认最多 2,000 个文件、单文件 2 MiB、总计 25 MiB。详见[工具与 Skill Runtime](/cn/docs/framework/guides/tools-and-skill-runtime)和[环境变量](/cn/docs/references/environment-variables)。
 
+## 历史与思考按需读取
+
+SDK 新增按能力协商的 `timeline-v1` 历史读取：思考正文独立分页，相邻正文追加片段合并，保留工具调用顺序。原始事件和 `items-v1` 保持可用，不迁移或改写旧数据。PostgreSQL 支持新模式，其他后端或持久化降级时回退原视图。Web 0.3.22 继续使用当前历史路径；启用该优化需要识别 `timeline-v1` 的配套 Web 客户端。参数及补丁格式见 [API 文档](/cn/docs/references/agent-web-api)。
+
 ## 升级验收
 
 先复测聊天、旧会话与长历史读取，再检查 Tunnel、AG-UI/A2UI、A2A、OAuth/API key MCP、原生审批/取消及无 Kernel 普通 Agent。OAuth 与 A2A 分开测试；新记忆后端还需确认读写用户分区一致、错误可见、旧后端数据可继续访问。SDK 更新不代替 Gateway、Broker 或托管外壳发布。

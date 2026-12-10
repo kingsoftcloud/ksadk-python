@@ -32,6 +32,10 @@ The RuntimeAdapter TUI consumes canonical runtime events, tool results, and canc
 
 `KSADK_SANDBOX_TIMEOUT` is the session timeout and defaults to 900 seconds. Registry `KSADK_SANDBOX_TTL_SECONDS` inherits an explicitly configured timeout; when neither is set it defaults to 600 seconds. Workspace synchronization defaults to 2,000 files, 2 MiB per file, and 25 MiB total. See [Tools and Skill Runtime](/en/docs/framework/guides/tools-and-skill-runtime) and [Environment Variables](/en/docs/references/environment-variables).
 
+## History and deferred reasoning
+
+The SDK adds negotiated `timeline-v1` history reads: reasoning content is paged separately, adjacent text appends are combined, and tool ordering is retained. Existing events and `items-v1` remain available; no data migration is required. PostgreSQL supports the new mode, while unsupported or degraded stores fall back to the existing view. Web 0.3.22 keeps its current history path; using this optimization requires a companion Web client that understands `timeline-v1`. See the [API reference](/en/docs/references/agent-web-api).
+
 ## Upgrade acceptance
 
 Check chat, old sessions and long history first, then Tunnel, AG-UI/A2UI, A2A, OAuth/API key MCP, native approval/cancellation, and ordinary no-Kernel Agents. Exercise OAuth and A2A separately. For new memory backends verify matching write/read user partitions, visible failures, and continued access to the original backend. An SDK upgrade does not deploy the Gateway, Broker, or hosted UI shell.

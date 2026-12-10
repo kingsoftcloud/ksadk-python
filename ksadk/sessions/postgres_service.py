@@ -26,6 +26,12 @@ from ksadk.sessions._postgres_tables import (
     KSADK_PG_STATES_TABLE,
     pg_tool_receipts_table,
 )
+from ksadk.sessions._postgres_timeline import (
+    DETAIL_TYPES,
+    reasoning_events_sql,
+    timeline_candidates,
+    timeline_visible,
+)
 from ksadk.sessions._postgres_tool_receipts import _PostgresToolReceiptMixin
 from ksadk.sessions.base import (
     CANONICAL_EVENT_STORAGE_CAPABILITIES,
@@ -1103,14 +1109,17 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         # Keep both bounds directly indexable even when one end is open.
         # Oversize rows cost only their manifest in the page budget. Small
         # rows that do not fit this page remain eligible on the following page.
-        sql = f"""
-            WITH candidates AS (
+        candidates = timeline_candidates(KSADK_PG_EVENTS_TABLE) if query.history_timeline else f"""
+            candidates AS (
                 SELECT id, session_id, author, event_type, timestamp, seq_id,
                        invocation_id, content_json, metadata_json, history_body_bytes, history_tool_facts
                 FROM {KSADK_PG_EVENTS_TABLE}
                 WHERE namespace=$1 AND session_id=$2 AND seq_id>$3::bigint AND seq_id<$4::bigint
                 ORDER BY seq_id {direction} LIMIT $5
-            ), sized AS (
+            )
+        """
+        sql = f"""
+            WITH {candidates}, sized AS (
                 SELECT *, coalesce(history_body_bytes, octet_length(content_json::text)::bigint
                         + octet_length(metadata_json::text)) AS body_bytes
                 FROM candidates
@@ -1135,13 +1144,35 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         end = 2**31
         lower = min(query.after_seq_id or 0, end)
         upper = end if query.before_seq_id is None else min(query.before_seq_id, end)
+        parameters = (self.namespace, query.session_ids[0], lower, upper, query.limit, byte_limit)
+        if query.history_timeline:
+            parameters += (min(16384, max(2048, query.limit * 128)),)
         async with self._connection() as connection:
-            rows = await connection.fetch(
-                sql, self.namespace, query.session_ids[0], lower, upper,
-                query.limit, byte_limit,
-            )
+            rows = await connection.fetch(sql, *parameters)
         return [(with_tool_ref(self._event_from_row(row), self._json_to_dict(row["tool_facts"])),
                  row["deferred"]) for row in rows]
+
+    async def get_history_reasoning_events(
+        self, session_id: str, anchor: int, after: int, snapshot: int, limit: int,
+    ) -> list[tuple[int, str, str | None, dict]]:
+        await self._ensure_schema()
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                reasoning_events_sql(KSADK_PG_EVENTS_TABLE),
+                self.namespace, session_id, anchor, after, snapshot, list(DETAIL_TYPES), limit,
+            )
+        return [(row["seq_id"], row["event_type"], row["op"], self._json_to_dict(row["body"]))
+                for row in rows]
+
+    async def has_history_timeline_events(self, session_id: str, before: int) -> bool:
+        await self._ensure_schema()
+        async with self._connection() as connection:
+            return bool(await connection.fetchval(
+                f"SELECT EXISTS(SELECT 1 FROM {KSADK_PG_EVENTS_TABLE} e "
+                f"WHERE namespace=$1 AND session_id=$2 AND seq_id<$3 "
+                f"AND {timeline_visible(KSADK_PG_EVENTS_TABLE)})",
+                self.namespace, session_id, before,
+            ))
 
     async def get_history_item_content(
         self, session_id: str, seq_id: int, offset: int, limit: int,

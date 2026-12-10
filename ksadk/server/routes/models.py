@@ -108,9 +108,9 @@ class ListSessionEventsActionRequest(BaseModel):
 
 
 class ListSessionMessagesActionRequest(BaseModel):
-    HistoryView: Optional[Literal["items-v1"]] = None
+    HistoryView: Optional[Literal["items-v1", "timeline-v1"]] = None
     ItemCursor: Optional[str] = Field(None, min_length=1, max_length=768)
-    ContentPart: Optional[Literal["inbox"]] = None
+    ContentPart: Optional[Literal["inbox", "reasoning"]] = None
     ContentSeqId: Optional[int] = Field(None, ge=1)
     ContentOffset: Optional[int] = Field(None, ge=0, lt=2**31 - 1)
     AgentId: Optional[str] = None
@@ -128,17 +128,22 @@ class ListSessionMessagesActionRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_item_cursor(self):
+        if self.HistoryView == "timeline-v1" and self.AfterSeqId is not None:
+            raise ValueError("Timeline paging is for reading older history")
+        if self.ContentPart == "reasoning" and self.HistoryView != "timeline-v1":
+            raise ValueError("Reasoning content requires timeline-v1")
         has_content_parameters = self.ContentOffset is not None or self.ContentPart is not None
         if has_content_parameters and self.ContentSeqId is None:
             raise ValueError("ContentOffset or ContentPart requires ContentSeqId")
         if self.ContentSeqId is not None and (
-            self.HistoryView != "items-v1" or not self.HistoryEpoch or self.SnapshotSeqId is None
+            self.HistoryView not in ("items-v1", "timeline-v1") or not self.HistoryEpoch
+            or self.SnapshotSeqId is None
             or self.ContentSeqId > self.SnapshotSeqId or self.ItemCursor is not None
             or self.AfterSeqId is not None or self.BeforeSeqId is not None
         ):
             raise ValueError("Item content requires its source epoch, snapshot and sequence")
         if self.ItemCursor is not None and (
-            self.HistoryView != "items-v1" or self.AfterSeqId is not None
+            self.HistoryView not in ("items-v1", "timeline-v1") or self.AfterSeqId is not None
             or self.BeforeSeqId is not None
         ):
             raise ValueError("ItemCursor requires items-v1 and is exclusive with sequence bounds")

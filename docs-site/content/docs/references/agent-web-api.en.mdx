@@ -218,15 +218,15 @@ Read projected chat messages, with backward pagination and incremental queries.
 
 | Parameter | Location | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- | --- |
-| `HistoryView` | body | `string / null` | No | `null` | Set items-v1 for snapshot event-item paging; omit for the existing message projection. |
-| `ItemCursor` | body | `string / null` | No | `null` | Opaque server cursor, length 1–768; requires items-v1 and excludes AfterSeqId/BeforeSeqId. |
-| `ContentPart` | body | `string / null` | No | `null` | Optional inbox content part; requires ContentSeqId. |
-| `ContentSeqId` | body | `integer / null` | No | `null` | Content event sequence, minimum 1; requires its source HistoryEpoch, SnapshotSeqId and items-v1, without a cursor or sequence bounds. |
-| `ContentOffset` | body | `integer / null` | No | `null` | Chunk offset, 0 ≤ value < 2147483647; requires ContentSeqId. |
+| `HistoryView` | body | `string / null` | No | `null` | Use items-v1 for snapshot event-item paging, or timeline-v1 for sparse history with deferred reasoning; omit for the existing message projection. |
+| `ItemCursor` | body | `string / null` | No | `null` | Opaque server cursor, length 1–768; requires items-v1 or timeline-v1 and excludes AfterSeqId/BeforeSeqId. |
+| `ContentPart` | body | `string / null` | No | `null` | Optional inbox content chunks or reasoning content (requires timeline-v1); requires ContentSeqId. |
+| `ContentSeqId` | body | `integer / null` | No | `null` | Content event sequence, minimum 1; requires its source HistoryEpoch, SnapshotSeqId and HistoryView, without a cursor or sequence bounds. |
+| `ContentOffset` | body | `integer / null` | No | `null` | Character offset for ordinary content; for reasoning, the preceding NextReasoningAfterSeqId (initially 0). Requires ContentSeqId; 0 ≤ value < 2147483647. |
 | `AgentId` | body | `string / null` | No | `null` | Target Agent identifier. |
 | `UserId` | body | `string / null` | No | `null` | Logical user identifier; authorization is still enforced by the authenticated identity. |
 | `SessionId` | body | `string` | Yes | `—` | Session identifier. |
-| `AfterSeqId` | body | `integer / null` | No | `null` | Read events or messages after this sequence number. minimum 0. |
+| `AfterSeqId` | body | `integer / null` | No | `null` | Read events or messages after this sequence, minimum 0; unavailable with timeline-v1. |
 | `BeforeSeqId` | body | `integer / null` | No | `null` | Read events or messages before this sequence number. minimum 1. |
 | `Limit` | body | `integer` | No | `50` | Maximum number of returned items. minimum 1; maximum 200. |
 | `IncludeReasoning` | body | `boolean` | No | `false` | Include reasoning content that the service permits returning. |
@@ -248,6 +248,36 @@ Reuse the returned CursorSource, HistoryEpoch, and SnapshotSeqId. When the servi
 
 items-v1 returns Items, NextItemCursor, HasMore, LatestSeqId, HistoryEpoch and SnapshotSeqId. Items contain ItemId, InvocationId, SeqId, EventType and Event. Large content may carry ContentRef; fetch ContentChunk and NextContentOffset with the original snapshot. Reuse server cursors and epochs. Reload on HTTP 409 when the history source or snapshot is no longer valid.
 
+
+#### Sparse timeline and reasoning content
+
+`timeline-v1` reads older history. Check `HistoryViews` in `ListSessionEvents` first: supported persistent backends include `timeline-v1`. Timeline pages combine adjacent text appends, preserve tool-call order, and return reasoning as `ReasoningRef.SeqId`. Reasoning content is loaded separately, without transferring every reasoning delta in the first history page. Original events and legacy paging remain available.
+
+```json
+{"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","Limit":50}
+```
+
+The response contains `Items`, `NextItemCursor`, `HasMore`, `HistoryEpoch`, `SnapshotSeqId`, and `LatestSeqId`. On the initial timeline read, `LatestSeqId` is the snapshot tail; do not replace it with the final visible item's sequence when subscribing to live events. Page backward with the returned cursor and original history context. Cursors from `items-v1` and `timeline-v1` are not interchangeable.
+
+To display reasoning, use its `ReasoningRef.SeqId`:
+
+```json
+{"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","HistoryEpoch":"<HistoryEpoch from the response>","SnapshotSeqId":100,"ContentPart":"reasoning","ContentSeqId":2,"ContentOffset":0}
+```
+
+Replace the sample snapshot and content sequence with values from the same response. Response fields:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `ContentSeqId` | integer | Original reasoning anchor sequence. |
+| `ContentPart` | string | Always reasoning. |
+| `ReasoningPatches` | array | Ordered patches, each containing Op and Parts. |
+| `ReasoningPatches[].Op` | string | snapshot replaces the entire part set; append adds text to a part; replace sets a part's value. |
+| `ReasoningPatches[].Parts` | array | Ordered [part_id, value] pairs; text is a string and non-text values are null. |
+| `NextReasoningAfterSeqId` | integer / null | Pass the next position as ContentOffset with the same anchor and snapshot; null means complete. |
+
+Only reasoning permitted for public display is returned; internal/hidden content and other users' sessions remain inaccessible. `IncludeReasoning` applies to legacy message projection; timeline reasoning is fetched explicitly with `ContentPart=reasoning`. Unsupported backends or degraded persistence can fall back to `items-v1` on the initial request: use the returned `HistoryView`. Existing timeline cursors or content references cannot cross a source change; discard them and reload on HTTP 409. Invalid modes or parameter combinations return HTTP 422.
+
 ### Read session events
 
 `POST /agentengine/api/v1/ListSessionEvents`
@@ -266,7 +296,7 @@ The hosted platform validates `Limit` with a default of 10 and a maximum of 1000
 | `EventTypes` | body | `array<string>` | No | `[]` | Filter by event type; an empty array disables this filter. |
 | `Offset` | body | `integer / null` | No | `null` | Result offset, starting at 0. minimum 0. |
 | `Limit` | body | `integer` | No | `200` | Maximum number of returned items. minimum 1; maximum 2000. |
-| `AfterSeqId` | body | `integer / null` | No | `null` | Read events or messages after this sequence number. minimum 0. |
+| `AfterSeqId` | body | `integer / null` | No | `null` | Read events or messages after this sequence, minimum 0; unavailable with timeline-v1. |
 | `BeforeSeqId` | body | `integer / null` | No | `null` | Read events or messages before this sequence number. minimum 1. |
 | `EventOrder` | body | `string / null` | No | `null` | Event ordering. |
 | `CursorSource` | body | `string / null` | No | `null` | Cursor source returned by the preceding response. allowed runtime, control. |
