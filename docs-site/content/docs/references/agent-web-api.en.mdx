@@ -251,7 +251,7 @@ items-v1 returns Items, NextItemCursor, HasMore, LatestSeqId, HistoryEpoch and S
 
 #### Sparse timeline and reasoning content
 
-`timeline-v1` reads older history. Check `HistoryViews` in `ListSessionEvents` first: supported persistent backends include `timeline-v1`. Timeline pages combine adjacent text appends, preserve tool-call order, and return reasoning as `ReasoningRef.SeqId`. Reasoning content is loaded separately, without transferring every reasoning delta in the first history page. Original events and legacy paging remain available.
+Web 0.3.23 selects `timeline-v1` when `GetAgentUiBootstrap` returns `Capabilities.HistoryRead.Timeline=true`. `timeline-v1` reads older history. Check `HistoryViews` in `ListSessionEvents` first: supported persistent backends include `timeline-v1`. Timeline pages combine adjacent text appends, preserve tool-call order, and return reasoning as `ReasoningRef.SeqId`. Reasoning content is loaded separately, without transferring every reasoning delta in the first history page. Original events and legacy paging remain available.
 
 ```json
 {"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","Limit":50}

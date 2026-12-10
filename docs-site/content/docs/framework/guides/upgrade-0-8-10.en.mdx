@@ -2,7 +2,7 @@
 title: "Upgrade to 0.8.10"
 ---
 
-0.8.10 requires Python 3.12+ and retains published Web companion 0.3.22. Use candidate wheels in an isolated test environment; GitHub Release/PyPI determine publication status.
+0.8.10 requires Python 3.12+ and upgrades to published Web companion 0.3.23. Use candidate wheels in an isolated test environment; GitHub Release/PyPI determine publication status.
 
 ## Installation and data preservation
 
@@ -34,7 +34,7 @@ The RuntimeAdapter TUI consumes canonical runtime events, tool results, and canc
 
 ## History and deferred reasoning
 
-The SDK adds negotiated `timeline-v1` history reads: reasoning content is paged separately, adjacent text appends are combined, and tool ordering is retained. Existing events and `items-v1` remain available; no data migration is required. PostgreSQL supports the new mode, while unsupported or degraded stores fall back to the existing view. Web 0.3.22 keeps its current history path; using this optimization requires a companion Web client that understands `timeline-v1`. See the [API reference](/en/docs/references/agent-web-api).
+The SDK adds negotiated `timeline-v1` history reads: reasoning content is paged separately, adjacent text appends are combined, and tool ordering is retained. Existing events and `items-v1` remain available; no data migration is required. PostgreSQL supports the new mode, while unsupported or degraded stores fall back to the existing view. Web 0.3.23 negotiates this protocol and loads reasoning when expanded; unsupported backends retain the existing history path. See the [API reference](/en/docs/references/agent-web-api).
 
 ## Upgrade acceptance
 

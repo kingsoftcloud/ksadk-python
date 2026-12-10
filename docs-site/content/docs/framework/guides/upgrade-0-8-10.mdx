@@ -2,7 +2,7 @@
 title: "升级到 0.8.10"
 ---
 
-0.8.10 要求 Python 3.12+，Web companion 继续使用已发布的 0.3.22。候选 wheel 供隔离环境验收；是否正式发布以 GitHub Release/PyPI 为准。
+0.8.10 要求 Python 3.12+，Web companion 升级至已发布的 0.3.23。候选 wheel 供隔离环境验收；是否正式发布以 GitHub Release/PyPI 为准。
 
 ## 安装与保留数据
 
@@ -36,7 +36,7 @@ RuntimeAdapter 项目的交互入口复用规范运行时事件、工具结果�
 
 ## 历史与思考按需读取
 
-SDK 新增按能力协商的 `timeline-v1` 历史读取：思考正文独立分页，相邻正文追加片段合并，保留工具调用顺序。原始事件和 `items-v1` 保持可用，不迁移或改写旧数据。PostgreSQL 支持新模式，其他后端或持久化降级时回退原视图。Web 0.3.22 继续使用当前历史路径；启用该优化需要识别 `timeline-v1` 的配套 Web 客户端。参数及补丁格式见 [API 文档](/cn/docs/references/agent-web-api)。
+SDK 新增按能力协商的 `timeline-v1` 历史读取：思考正文独立分页，相邻正文追加片段合并，保留工具调用顺序。原始事件和 `items-v1` 保持可用，不迁移或改写旧数据。PostgreSQL 支持新模式，其他后端或持久化降级时回退原视图。Web 0.3.23 已支持该协议，会按服务能力选择时间线、展开时读取思考正文；不支持时继续使用旧历史路径。参数及补丁格式见 [API 文档](/cn/docs/references/agent-web-api)。
 
 ## 升级验收
 

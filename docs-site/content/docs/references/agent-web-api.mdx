@@ -251,7 +251,7 @@ items-v1 返回 Items、NextItemCursor、HasMore、LatestSeqId、HistoryEpoch �
 
 #### 稀疏时间线与思考内容
 
-`timeline-v1` 用于向前读取更早历史。先检查 `ListSessionEvents` 返回的 `HistoryViews`；支持该模式的持久化后端会包含 `timeline-v1`。时间线合并相邻的正文追加片段，保留工具调用顺序；思考项只返回 `ReasoningRef.SeqId`，正文由独立内容请求加载，不随首屏传输全部思考增量。原始事件和旧分页接口保留。
+Web 0.3.23 在 `GetAgentUiBootstrap` 返回 `Capabilities.HistoryRead.Timeline=true` 时选择 `timeline-v1`。该模式用于向前读取更早历史。先检查 `ListSessionEvents` 返回的 `HistoryViews`；支持该模式的持久化后端会包含 `timeline-v1`。时间线合并相邻的正文追加片段，保留工具调用顺序；思考项只返回 `ReasoningRef.SeqId`，正文由独立内容请求加载，不随首屏传输全部思考增量。原始事件和旧分页接口保留。
 
 ```json
 {"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","Limit":50}
