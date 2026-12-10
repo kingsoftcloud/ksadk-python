@@ -38,7 +38,8 @@ on:
 
 jobs:
   artifacts:
-    runs-on: ubuntu-latest
+    # Match the Chromium CI jobs; keep the full browser gates enabled.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read

@@ -235,9 +235,11 @@ jobs:
       - name: Audit wheel and sdist file lists
         run: make open-source-audit-dist
 
+  # Keep Chromium jobs on the tested image: the locked browser installer still
+  # requests fonts-freefont-ttf, unavailable on ubuntu-latest's 26.04 image.
   test-studio-react:
     name: React Studio responsive browser gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       AGENTENGINE_PLUGIN_TOOLCHAIN_HOME: ${{ github.workspace }}/.cache/studio-browser-toolchain
       KSADK_STUDIO_CHANNEL_DEFAULT: "0"
@@ -429,7 +431,7 @@ jobs:
   # 版本矩阵及默认依赖解析与主套件保持一致。
   test-local-process-heavy:
     name: local-process heavy tests (google-adk ${{ matrix.google-adk }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       KSADK_TEST_EXPECTED_ADK_VERSION: ${{ matrix.google-adk }}
       # Older ADK imports MCP 1.x private modules; its 2.5 metadata omits this upper bound.
@@ -564,7 +566,7 @@ jobs:
   # Test env vars enable real native hosts after this job installs the toolchains.
   test-plugin-e2e:
     name: DSH/Codex plugin E2E (real toolchain + upstream plugin)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       KSADK_DSH_TOOLCHAIN_E2E: "1"
       KSADK_DSH_UPSTREAM_E2E: "1"
