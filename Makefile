@@ -534,9 +534,9 @@ docs-site-dev:
 
 public-test: sync-ksadk-web-static build-studio-static
 	@echo "==> test"
-	@# The SDK compatibility tests explicitly exercise the optional Managed engine.
+	@# The compatibility gates exercise Managed engines and Codex A2A transport.
 	@# Native cold-install tests separately reject all agent-framework imports.
-	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a
+	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a --extra codex
 	@uv run --no-sync pytest $(PUBLIC_TEST_TARGETS)
 
 public-sync-ksadk-web-static: sync-ksadk-web-static
