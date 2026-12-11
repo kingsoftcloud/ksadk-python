@@ -35,11 +35,11 @@
 
 ## 0.8.10 发布候选
 
-本轮主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 均准备为 `0.8.10`；最低 Python 保持 `3.12`，Web 复用已发布的 `0.3.23`，不发布 npm 包。内部候选补回 GitHub main 的 RuntimeAdapter TUI 与 Sandbox 默认值修复，再通过 clean export 纳入内部 mem0/Harness/普通 Runtime 记忆增强；不以整文件覆盖丢掉任一侧功能。
+本轮主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 均准备为 `0.8.10`；最低 Python 保持 `3.12`，Web 固定使用已发布的 `0.3.24`（配套修复经 Web 仓库独立 PR、main 和可信 workflow 发布），Python workflow 不重复发布 npm 包。内部候选补回 GitHub main 的 RuntimeAdapter TUI 与 Sandbox 默认值修复，再通过 clean export 纳入内部 mem0/Harness/普通 Runtime 记忆增强；不以整文件覆盖丢掉任一侧功能。
 
 本轮验收与人工签核只以当前 `docs/maintainer-approval-record.md`、同一 GitHub PR 的最终 head、实际 CI/预发记录为准，不复用 0.8.9 的批准或测试数字。发布材料、文档、环境变量、制品、测试和门禁均在候选合并前完成。现有三个角色通过真实 PR 评论签核，随后独立审核、合入 main，最后通过既有可信 PyPI workflow 与环境审批发布；不为保存签核或发布日期补发源码 PR，不绕过审批门禁。
 
-正式发布须另获明确执行授权。当前代码同步、构建 wheel/sdist 与创建草稿 PR/MR 均不创建 tag、GitHub Release 或上传包。真实云端验证只使用预发，保留既有 Agent、Session/checkpoint 与记忆数据；缺少测试条件时写明缺口，不以本地协议 fixture 冒充云端验收。
+正式发布须另获明确执行授权。当前 SDK 代码同步、构建 wheel/sdist 与创建草稿 PR/MR 均不创建 Python tag、GitHub Release 或上传 Python 包；配套 Web 独立发布，SDK 只固定其已验证 npm 制品。真实云端验证只使用预发，保留既有 Agent、Session/checkpoint 与记忆数据；缺少测试条件时写明缺口，不以本地协议 fixture 冒充云端验收。
 
 ## 0.8.9 发布准备记录（历史）
 
@@ -235,7 +235,7 @@ make public-preflight
 make public-preflight PUBLIC_PREFLIGHT_MODE=source-sync
 ```
 
-默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.23`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `ksadk/studio/react-ui/vendor/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。Studio 通过 `npm ci` 安装同一正式版本；SDK 页面从经摘要校验的官方 npm 归档生成。下载缓存不能替代来源校验，校验失败不会回退到旧包。
+默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.24`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `ksadk/studio/react-ui/vendor/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。Studio 通过 `npm ci` 安装同一正式版本；SDK 页面从经摘要校验的官方 npm 归档生成。下载缓存不能替代来源校验，校验失败不会回退到旧包。
 
 默认发布包在冷缓存时需要访问 npm registry。受限网络环境可在联网机器提前下载并验证，
 将项目 `.cache/ksadk-web/` 中对应 SHA256 的归档缓存带入构建机；该路径命中后仍执行摘要校验。

@@ -251,7 +251,7 @@ items-v1 returns Items, NextItemCursor, HasMore, LatestSeqId, HistoryEpoch and S
 
 #### Sparse timeline and reasoning content
 
-Web 0.3.23 selects `timeline-v1` when `GetAgentUiBootstrap` returns `Capabilities.HistoryRead.Timeline=true`. `timeline-v1` reads older history. Check `HistoryViews` in `ListSessionEvents` first: supported persistent backends include `timeline-v1`. Timeline pages combine adjacent text appends, preserve tool-call order, and return reasoning as `ReasoningRef.SeqId`. Reasoning content is loaded separately, without transferring every reasoning delta in the first history page. Original events and legacy paging remain available.
+Web 0.3.24 selects `timeline-v1` when `GetAgentUiBootstrap` returns `Capabilities.HistoryRead.Timeline=true`. `timeline-v1` reads older history. Check `HistoryViews` in `ListSessionEvents` first: supported persistent backends include `timeline-v1`. Timeline pages combine adjacent text appends, preserve tool-call order, and return reasoning as `ReasoningRef.SeqId`. Reasoning content is loaded separately, without transferring every reasoning delta in the first history page. Original events and legacy paging remain available.
 
 ```json
 {"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","Limit":50}
@@ -827,6 +827,23 @@ Send standard AG-UI input to receive text, tools, state, and structured interact
 **Response:** text/event-stream. Process the AG-UI start, text, tool, state, interaction, completion, and error events.
 
 messages contains AG-UI messages; tools contains tool declarations; context contains context entries; forwardedProps carries additional properties. threadId associates the session and runId identifies the AG-UI run. Do not substitute IDs from another transport. If AG-UI is unavailable, choose an allowed transport from the capability response.
+
+### Authoritative reasoning snapshots
+
+Ordinary continuation uses `REASONING_MESSAGE_CONTENT.delta`. When the model corrects existing reasoning, the service emits the `CUSTOM` event `ksadk.reasoning_message_snapshot`. Replace the owning reasoning message; do not append the snapshot as another delta.
+
+```json
+{"type":"CUSTOM","name":"ksadk.reasoning_message_snapshot","value":{"version":1,"threadId":"session-example","runId":"run-example","messageId":"reasoning-example","content":"Complete corrected reasoning"}}
+```
+
+| value field | Type | Purpose |
+| --- | --- | --- |
+| `version` | `integer` | Currently `1`. |
+| `threadId` / `runId` | `string` | Session/run scope; ignore a mismatch. |
+| `messageId` | `string` | Identifies an already-started reasoning message. |
+| `content` | `string` | Complete replacement, including an empty string. |
+
+An unknown or unowned snapshot must not replace other messages, tools, or user input. Bundled Web 0.3.24 handles this event; custom clients must implement the same scoped replacement.
 
 ## Shared response objects
 

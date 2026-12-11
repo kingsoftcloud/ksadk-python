@@ -23,33 +23,35 @@ Candidate only: source synchronization for 0.8.10; this does not authorize PyPI 
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: public candidate runtime source `d907a0d3d7be0b8490668079146c499aaa345994`, version 0.8.10; final approval binds the exact final head of PR #132. Later documentation/evidence commits do not replace final-head verification or sign-off.
-- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.23`, source `b38208f0554a332b04518888a43fb6ffffc55708`; reused without a new npm publication.
+- `ksadk-python`: public candidate runtime source `b078c990ba98e2bee20b7be1aeb33e9c8808873f`, version 0.8.10; final approval binds the exact final head of PR #132. Later documentation/evidence commits do not replace final-head verification or sign-off.
+- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.24`, frozen source `4dbbd9796d1d97e946945b1f58d3c89ad0550070`; independently released from reviewed Web main through Trusted Publishing. SDK candidates pin its npm integrity and both distribution digests.
 
 ## Verification and Review Scope
 
 Branch protection and publish environment must be verified against `.github/BRANCH_PROTECTION.md` before merge or publication.
 
-本轮公开候选仅在 [PR #132](https://github.com/kingsoftcloud/ksadk-python/pull/132) 准备。源码以当前内部候选为准，保留 GitHub main 的 RuntimeAdapter TUI 和 Sandbox 修复，纳入 mem0 后端、Harness provider 配置、普通 Runtime 召回/轮次保存及有界流收尾。新增 `timeline-v1` 稀疏历史、思考独立读取和旧视图回退；Web 0.3.23 按能力协商启用时间线和思考按需读取，保留旧模式回退。旧 Session/checkpoint、Memory namespace、云端用户 ID 编码及既有聊天/Tunnel/AG-UI/A2UI/A2A/OAuth/API key MCP 能力均在回归范围内；不复制旧版本测试数字作为当前验收。
+本轮公开候选仅在 [PR #132](https://github.com/kingsoftcloud/ksadk-python/pull/132) 准备。源码以当前内部候选为准，保留 GitHub main 的 RuntimeAdapter TUI 和 Sandbox 修复，纳入 mem0 后端、Harness provider 配置、普通 Runtime 召回/轮次保存及有界流收尾。新增 `timeline-v1` 稀疏历史、思考独立读取和旧视图回退；Web 0.3.24 按能力协商启用时间线和思考按需读取，保留旧模式回退。旧 Session/checkpoint、Memory namespace、云端用户 ID 编码及既有聊天/Tunnel/AG-UI/A2UI/A2A/OAuth/API key MCP 能力均在回归范围内；不复制旧版本测试数字作为当前验收。
 
 当前签核状态全部为 Pending。最终 source-sync 预检、文档构建、两份发行包构建与冷安装、源码/制品一致性、真实数据库和预发结果记录在同一个 PR 及其 CI/artifact；源码中的本节是审核范围，不能代替真实执行记录。真实预发验收必须使用最终 wheel，OAuth 与 A2A 分阶段，复用实例并保留旧 Session/checkpoint，不操作生产。尚缺真实服务条件的场景必须单独列明，不能用本地 fixture 充当云端验收。
 
 ## Known Limitations and Required Decisions
 
-- 2026-12-11 真实预发验收发现 Web 0.3.23 在 `agent-block-v1` 分组历史中未匹配复合条目 ID，正文/工具的排序位置错误地回退到运行开头。前端修补与回归已单独准备；默认 npm 制品仍为已发布的 0.3.23，不能把本地联合候选的通过结果当成该正式制品已修复。正式发布前必须纳入经审核的配套 Web 制品并重新核验最终 wheel；此项是阻塞问题，不能通过人工接受限制放行。
-- 同轮发现 AG-UI 思考收尾快照重复追加，SDK 候选已增加按内容片段的去重、续写与限定消息的替换扩展。真实聊天、协议切换、卡片和 MCP 的最终验收必须绑定新构建 wheel；旧候选结果不能替代新包验收。
+- Web 0.3.23 的分组历史排序、AG-UI 思考快照消费及同轮重复助手图标已由 [ksadk-web #63](https://github.com/kingsoftcloud/ksadk-web/pull/63) 修复；审批恢复后较早本地输入移动到末尾的边界由 [ksadk-web #64](https://github.com/kingsoftcloud/ksadk-web/pull/64)、[#65](https://github.com/kingsoftcloud/ksadk-web/pull/65) 修复。0.3.24 已独立发布，最终 SDK wheel 必须核验 npm 来源、Hosted UI/Studio 资源和预发页面；验收以本 PR 最终 head、CI 和制品记录为准。
+- SDK 已修复 AG-UI 思考收尾快照重复追加，按内容片段去重、续写或仅替换所属消息；协议切换及旧历史读取仍在回归范围内。
+- 预发实测保留 94 页、1,381 项旧历史；聊天、AG-UI/RunAgent 切换、A2UI 校验/刷新/续答、隔离的 A2A 和 OAuth/API key MCP、Tunnel 双通道及无 Kernel 场景分别验证。批量旧历史校验并发期间一次 A2A 本地工具记录读取达到 15 秒上限，未发出远端调用；停止批量读取后隔离复测完成原生审批及远端计算。不能把该次超时记为通过，也不将所有环境的性能保证写入功能结论。
 - RuntimeAdapter TUI 当前支持聊天、工具事件、思考/正文替换和取消。遇到待审批或恢复交互会明确提示并请求取消，不自动批准；这类交互继续使用本地 Web。原有 Web 的 OAuth、审批及恢复接口保留。
 - mem0 网关后端提供写入与检索，不声明版本化更新、TTL 或硬删除能力。自动保存属于 best-effort，聊天完成不是记忆抽取/可检索的证明；切换 backend 不自动迁移旧数据。
-- 2026-12-10 对固定 Studio npm 锁重新执行 audit：12 high、4 moderate、5 low、0 critical。依赖锁没有为本次同步升级或执行自动修复，具体 advisory 作为 PR 审阅材料。测试通过不等于风险接受，0.8.9 的单次处置不自动批准 0.8.10。
+- 2026-12-11 对固定 Studio npm 锁重新执行 audit：12 high、4 moderate、5 low、0 critical。本轮仅更新 Web 固定版本和 integrity，其他依赖锁不变；具体 advisory 作为 PR 审阅材料。测试通过不等于风险接受，0.8.9 的单次处置不自动批准 0.8.10。
+- 本轮未配置可用的云端长期记忆实例，延续用户明确限定的 ID 上限、旧分区、本地持久化与协议验证范围；不声明真实云端记忆 CRUD 或 mem0 召回已通过。
 - 不将 SDK 与 Server/Harness OAuth 实现文件镜像作为互通前置；SDK 侧协议、安全和恢复检查仍必须通过，真实托管授权以预发结果为准。
 
 Maintainer、Security reviewer、Release owner 可以由同一位具备仓库 Write/Maintain/Admin 权限的非 PR 作者明确承担。对最终 head 留一条真实签核评论，再按现有保护完成独立 Approve 和合并。不能代填 Approved，不能用签核放行失败的机器检查；签核后新增提交须重新绑定最终 SHA。
 
-发布继续使用仓库既有可信 GitHub workflow 和 `pypi` environment 审批。工作流从真实评论生成外置审批记录、在上传前重新核验并归档，不要求合并后补源码 PR；本次草稿准备不创建 tag/Release、不发布 Python/npm 包。
+发布继续使用仓库既有可信 GitHub workflow 和 `pypi` environment 审批。工作流从真实评论生成外置审批记录、在上传前重新核验并归档，不要求合并后补源码 PR；本次 SDK 候选准备不创建 Python tag/Release、不上传 Python 包；Web 0.3.24 已由独立可信 workflow 发布。
 
 ## GitHub Sign-Off Policy
 
-`studio-npm-audit-20261210`：本轮固定 npm 锁的告警处置决定（12 high、4 moderate、5 low、0 critical）。签核人必须实际审核并作出接受/修复决定；历史批准不沿用。
+`studio-npm-audit-20261211`：本轮固定 npm 锁的告警处置决定（12 high、4 moderate、5 low、0 critical）。签核人必须实际审核并作出接受/修复决定；历史批准不沿用。
 
 ```json
 {
@@ -57,9 +59,9 @@ Maintainer、Security reviewer、Release owner 可以由同一位具备仓库 Wr
   "repository": "kingsoftcloud/ksadk-python",
   "version": "0.8.10",
   "pull_request": 132,
-  "runtime_source": "d907a0d3d7be0b8490668079146c499aaa345994",
+  "runtime_source": "b078c990ba98e2bee20b7be1aeb33e9c8808873f",
   "required_limitations": [
-    "studio-npm-audit-20261210"
+    "studio-npm-audit-20261211"
   ],
   "required_checks": [
     "CodeQL",

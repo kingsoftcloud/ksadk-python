@@ -41,9 +41,9 @@ agentengine web . --no-open
 
 ## 0.8.10：能力与接入
 
-0.8.10 要求 Python 3.12+，内置 Web companion 升级至 `0.3.23`。实际发布状态以 GitHub Release 和 PyPI 为准，候选准备不触发发布。
+0.8.10 要求 Python 3.12+，内置 Web companion 升级至 `0.3.24`。实际发布状态以 GitHub Release 和 PyPI 为准，候选准备不触发发布。
 
-本版本新增 mem0 网关长期记忆后端和 Harness 记忆 provider 配置，补齐普通 Runtime 的记忆召回、轮次保存与流式收尾；恢复 RuntimeAdapter 项目的本地交互式 TUI，并统一 Sandbox 默认值说明。Web 0.3.23 配合 `timeline-v1` 按需读取思考内容，并保留不支持时间线时的旧历史回退。既有聊天、长会话分页、Tunnel、AG-UI/A2UI、A2A、OAuth MCP 和 API Key MCP 接口继续保留。
+本版本新增 mem0 网关长期记忆后端和 Harness 记忆 provider 配置，补齐普通 Runtime 的记忆召回、轮次保存与流式收尾；恢复 RuntimeAdapter 项目的本地交互式 TUI，并统一 Sandbox 默认值说明。Web 0.3.24 配合 `timeline-v1` 按需读取思考内容，并保留不支持时间线时的旧历史回退。既有聊天、长会话分页、Tunnel、AG-UI/A2UI、A2A、OAuth MCP 和 API Key MCP 接口继续保留。
 
 | 能力 | 如何接入 |
 | --- | --- |

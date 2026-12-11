@@ -251,7 +251,7 @@ items-v1 返回 Items、NextItemCursor、HasMore、LatestSeqId、HistoryEpoch �
 
 #### 稀疏时间线与思考内容
 
-Web 0.3.23 在 `GetAgentUiBootstrap` 返回 `Capabilities.HistoryRead.Timeline=true` 时选择 `timeline-v1`。该模式用于向前读取更早历史。先检查 `ListSessionEvents` 返回的 `HistoryViews`；支持该模式的持久化后端会包含 `timeline-v1`。时间线合并相邻的正文追加片段，保留工具调用顺序；思考项只返回 `ReasoningRef.SeqId`，正文由独立内容请求加载，不随首屏传输全部思考增量。原始事件和旧分页接口保留。
+Web 0.3.24 在 `GetAgentUiBootstrap` 返回 `Capabilities.HistoryRead.Timeline=true` 时选择 `timeline-v1`。该模式用于向前读取更早历史。先检查 `ListSessionEvents` 返回的 `HistoryViews`；支持该模式的持久化后端会包含 `timeline-v1`。时间线合并相邻的正文追加片段，保留工具调用顺序；思考项只返回 `ReasoningRef.SeqId`，正文由独立内容请求加载，不随首屏传输全部思考增量。原始事件和旧分页接口保留。
 
 ```json
 {"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","Limit":50}
@@ -831,6 +831,23 @@ Rating 只接受 up 或 down。ResponseId 应对应当前会话的实际助手�
 RunAgentInput 中的 messages 为消息数组；tools 为工具描述；context 为上下文数组；forwardedProps 为扩展属性。threadId 用于关联会话，runId 用于标识运行。不要把 AG-UI runId 与其他协议的 InvocationId 随意互换。
 
 AG-UI 不可用时，应按初始化声明选择允许的聊天传输；不能只改 URL 就认为服务已经具备交互、恢复或 OAuth 能力。
+
+### 思考内容的权威快照
+
+普通续写使用 `REASONING_MESSAGE_CONTENT.delta`。当模型更正已有思考内容时，服务发送 `CUSTOM` 事件 `ksadk.reasoning_message_snapshot`，用于替换所属思考消息，而非追加一份正文。
+
+```json
+{"type":"CUSTOM","name":"ksadk.reasoning_message_snapshot","value":{"version":1,"threadId":"session-example","runId":"run-example","messageId":"reasoning-example","content":"更正后的完整思考内容"}}
+```
+
+| value 字段 | 类型 | 用途 |
+| --- | --- | --- |
+| `version` | `integer` | 当前为 `1`。 |
+| `threadId` / `runId` | `string` | 限定当前会话及运行；不匹配时忽略。 |
+| `messageId` | `string` | 标识已开始的思考消息，只替换其思考内容。 |
+| `content` | `string` | 完整快照，可为空字符串；替换旧内容，不追加。 |
+
+未知或尚无所属消息的快照不能覆盖其他消息、工具或用户输入。内置 Web 0.3.24 已处理该事件；自建客户端需要按上述作用域实现替换。
 
 ## 公共返回对象
 

@@ -109,7 +109,7 @@ generate_ui = build_ksadk_a2ui_tool({
 | AG-UI | `ag-ui-protocol==1.0.0`；协商协议 `1.0` | 安装 `agui` extra，读取 bootstrap，再选择 `/agentengine/agui` 等声明入口。 |
 | LangGraph bridge | `ag-ui-langgraph==0.0.47`、`copilotkit==0.1.96` | 由 SDK 装配，不直接依赖 bridge 的私有 graph 属性。 |
 | A2UI toolkit | `ag-ui-a2ui-toolkit==0.0.4` | 使用 SDK compatibility helper，保持模型调用在活动事件循环。 |
-| Web companion | `@kingsoftcloud/ksadk-web@0.3.18` | 核对实际前端资源；托管共享 UI 需另行部署兼容版本。 |
+| Web companion | `@kingsoftcloud/ksadk-web@0.3.24` | 核对实际前端资源；托管共享 UI 需另行部署兼容版本。 |
 
 原有 Responses 客户端仍可保留；自建客户端应按 bootstrap 协商，不能假定所有 Agent 都启用
 AG-UI。提交交互使用服务端返回的 `RunId`、`InteractionId`、`ExpectedRevision` 和幂等键；
@@ -147,3 +147,5 @@ OAuth 等待不通过普通 `resume` 表单提交。连接中断后，用相同 
 此设置只改变能力接口的 `HostedChat.PreferredTransport`，不会关闭 AG-UI、Kernel、表单或 OAuth 接口。Web 必须包含“表单恢复入口独立于聊天首选协议”的配套改动，才能在切换后继续提交原 AG-UI 表单。正在运行的任务继续按原任务 ID 订阅，OAuth 仍由原等待点恢复；不会把失败请求自动重发到另一协议。
 
 重启 Pod 本身可能中断连接。运行中任务跨 Pod 恢复仍要求已经配置持久化 session、Kernel 和框架 checkpoint；这个变量不增加或替代持久化能力。恢复默认时删除变量并重新启动 Agent、刷新页面。
+
+自建客户端还需处理思考内容的权威替换快照；字段与作用域见 [AG-UI API](/cn/docs/references/agent-web-api#思考内容的权威快照)。内置 Web 0.3.24 已支持，不应把完整快照重复追加为思考增量。

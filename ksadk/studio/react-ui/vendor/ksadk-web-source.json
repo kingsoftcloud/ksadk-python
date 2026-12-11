@@ -1,14 +1,14 @@
 {
-  "source_commit": "b38208f0554a332b04518888a43fb6ffffc55708",
+  "source_commit": "4dbbd9796d1d97e946945b1f58d3c89ad0550070",
   "package_name": "@kingsoftcloud/ksadk-web",
-  "package_version": "0.3.23",
-  "artifact_sha256": "e9e7ee44957f0ad74f12f56cb99b3e42eb9c9c54d2e2bf6cfa96a4c6085e1968",
-  "library_tree_sha256": "3590ce6fe85172126b090fcc987f7defceeab49bef6c2a03c47d649d88863188",
-  "hosted_tree_sha256": "d4fb425869229f480b1ce8f9e0b448d1e795503c63c5912a62b3fbaab789c2da",
+  "package_version": "0.3.24",
+  "artifact_sha256": "62229a9f0f4072410c6fee4e581d60a90b58e2951b94742b2888370150224398",
+  "library_tree_sha256": "917a20b48d32bd8287ad5f8818d856f3579fa60caef6848477c1aeb290a177e2",
+  "hosted_tree_sha256": "299702d9b6b120d1fa4344642e61e23872de2a5e46fd008f204f7af527b1c30a",
   "registry_release": true,
   "kind": "published-npm-release",
-  "artifact": "kingsoftcloud-ksadk-web-0.3.23.tgz",
-  "artifact_url": "https://registry.npmjs.org/@kingsoftcloud/ksadk-web/-/ksadk-web-0.3.23.tgz",
-  "artifact_integrity": "sha512-8CkoYlmtj6Hxyj3mATp+FH4rIHunAylYLypZfBWGSA+9WTlZt1WV/V0ArKlVIFcuOHRc4hrH65zcTTjRY90R/g==",
+  "artifact": "kingsoftcloud-ksadk-web-0.3.24.tgz",
+  "artifact_url": "https://registry.npmjs.org/@kingsoftcloud/ksadk-web/-/ksadk-web-0.3.24.tgz",
+  "artifact_integrity": "sha512-VRNfZoOkPulItJZiJzNAP7pOqPkzA6OtfRoib6N0z81K32jEWtrMk6XWvHM9CHKxSAUG+Vk9SyICReFooaJ/Aw==",
   "scope": "Published npm release shared by Studio and the built-in Hosted UI"
 }
