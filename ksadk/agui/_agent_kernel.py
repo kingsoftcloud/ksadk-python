@@ -215,6 +215,18 @@ class AGUIKernelMixin:
                 if envelope.family != "runtime" or envelope.family_version != 2:
                     continue
                 event = parse_runtime_event(envelope.payload)
+                # A trusted AgentBlock renderer requests the durable item lane
+                # on this same response. Ordinary AG-UI clients keep the flat
+                # projection. Never export private items or continuation state.
+                presentation = (input.forwarded_props or {}).get("ksadk.presentation")
+                if (isinstance(presentation, dict)
+                        and presentation.get("profile") == "agent-block-v1"
+                        and event.run_id == target_run
+                        and event.event_type.startswith(("item.", "run."))
+                        and event.source.metadata.get("conversation_visibility",
+                            event.source.metadata.get("visibility")) not in {"internal", "hidden"}
+                        and not event.source.metadata.get("native_reconciliation_required")):
+                    yield CustomEvent(name=SESSION_EVENT_NAME, value=envelope.model_dump(mode="json"))
                 if event.source.metadata.get("native_reconciliation_required"):
                     yield RunErrorEvent(
                         message="Submission outcome requires reconciliation before retry",

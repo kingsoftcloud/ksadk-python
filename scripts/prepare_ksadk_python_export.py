@@ -28,6 +28,7 @@ DOCUMENTATION_URL = "https://kingsoftcloud.github.io/ksadk-python/"
 DEFAULT_OUTPUT_DIR = Path("/tmp/ksadk-python-export-candidate")
 
 CURATED_DOCS: set[str] = {
+    "docs/AGUI远程智能体卡片协议.md",
     "docs/adk-multi-version-compat.md",
     "docs/maintainer-approval-record.md",
     "docs/public-release-workflow.md",
@@ -120,6 +121,7 @@ SCRIPT_EXPORT_FILES = {
 }
 
 PUBLIC_TEST_FILES = {
+    "tests/agui/test_agent_block_projection.py",
     # Preserve both sides of the 0.8.10 Memory / interactive Runtime sync.
     "tests/cli/test_run_interactive.py",
     "tests/runtime/test_semantic_control_events.py",
