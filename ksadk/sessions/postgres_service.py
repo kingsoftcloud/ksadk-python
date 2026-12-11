@@ -278,7 +278,7 @@ def _model_history_content() -> str:
                 AND coalesce({metadata}->>'conversation_visibility', {metadata}->>'visibility') IN ('hidden','internal')
                 AND coalesce({source}->>'protocol','')='' AND coalesce({metadata}->>'protocol','')='')
           )
-        THEN content_json - ARRAY['runtime_event', 'session_event']
+        THEN (content_json - 'runtime_event'::text) - 'session_event'::text
         ELSE content_json END
     """
 
