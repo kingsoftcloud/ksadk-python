@@ -14,20 +14,25 @@ from tests.a2a.test_langgraph_invocation_context import setup_runtime
 
 
 @pytest.mark.asyncio
-async def test_missing_native_handle_without_interruption_ack_is_not_success(monkeypatch):
+async def test_missing_native_handle_without_interruption_ack_is_not_success():
     from ksadk.runtime.adapter import CancelResult
-    from tests.runners.test_codex_runtime_adapter import _ControllableCodex
 
-    client = _ControllableCodex()
+    async def start_thread(config=None):
+        return 'unit-thread'
+
+    async def no_active_handle(thread_id):
+        return False
+
+    async def close():
+        pass
+
+    client = SimpleNamespace(start_thread=start_thread, interrupt_active_turn=no_active_handle,
+                             close=close)
     adapter = CodexRuntimeAdapter(client)
     handle = await adapter.start(StartRequest(input="hello", user_id="u", session_id="s"))
     # Exercise the control boundary independently of the native stream loop.
     adapter._threads[handle.run_id].streaming = True
 
-    async def no_active_handle(thread_id):
-        return False
-
-    monkeypatch.setattr(client, 'interrupt_active_turn', no_active_handle)
     try:
         assert await adapter.cancel(handle) is CancelResult.NOT_RUNNING
         assert handle.run_id not in adapter._do_not_persist
