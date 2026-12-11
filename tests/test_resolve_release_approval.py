@@ -270,7 +270,7 @@ def test_checked_in_policy_has_all_final_ci_checks_and_known_limits(module):
     # The generic fixtures above still exercise multiple required decisions.
     # The current candidate retires the verified 0.3.21 cancellation notice and
     # requires the freshly reviewed audit, rather than accepting an older one.
-    assert set(selected['required_limitations']) == {'studio-npm-audit-20261210'}
+    assert set(selected['required_limitations']) == {'studio-npm-audit-20261211'}
     assert 'PostgreSQL 9.6.21 persistence gates' in selected['required_checks']
     assert 'PostgreSQL persistence gates' in selected['required_checks']
     with pytest.raises(ValueError, match='version mismatch'):
