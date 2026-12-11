@@ -31,7 +31,10 @@ from ag_ui.core import (
 )
 
 from ksadk.agui._agent_types import _PendingInterrupt, _ThreadRun, _WireState
-from ksadk.agui.config import AGUI_TEXT_MESSAGE_SNAPSHOT_NAME
+from ksadk.agui.config import (
+    AGUI_REASONING_MESSAGE_SNAPSHOT_NAME,
+    AGUI_TEXT_MESSAGE_SNAPSHOT_NAME,
+)
 from ksadk.events.canonical import (
     ContinuationCreated,
     InteractionRequested,
@@ -80,36 +83,11 @@ class AGUIProjectionMixin:
 
         # ---- reasoning ----
         if (
-            isinstance(event, (ItemUpdated, ItemSnapshotReplaced))
+            isinstance(event, (ItemUpdated, ItemSnapshotReplaced, ItemCompleted))
             and event.item_kind == "reasoning"
         ):
-            if not wire.reasoning_open:
-                wire.reasoning_open = True
-                yield ReasoningStartEvent(message_id=wire.reasoning_id)
-                yield ReasoningMessageStartEvent(message_id=wire.reasoning_id, role="reasoning")
-            if isinstance(event, ItemSnapshotReplaced):
-                wire.reasoning_content = ""
-                text = self._extract_text(event.snapshot)
-            else:
-                text = event.update.text if isinstance(event.update, TextContent) else ""
-            if text:
-                yield ReasoningMessageContentEvent(message_id=wire.reasoning_id, delta=text)
-                wire.reasoning_content += text
-            return
-
-        if isinstance(event, ItemCompleted) and event.item_kind == "reasoning":
-            if not wire.reasoning_open:
-                wire.reasoning_open = True
-                yield ReasoningStartEvent(message_id=wire.reasoning_id)
-                yield ReasoningMessageStartEvent(message_id=wire.reasoning_id, role="reasoning")
-            if not wire.reasoning_content:
-                text = self._extract_text(event.snapshot)
-                if text:
-                    yield ReasoningMessageContentEvent(message_id=wire.reasoning_id, delta=text)
-                    wire.reasoning_content += text
-            wire.reasoning_open = False
-            yield ReasoningMessageEndEvent(message_id=wire.reasoning_id)
-            yield ReasoningEndEvent(message_id=wire.reasoning_id)
+            async for projected in self._project_reasoning_text(event, wire):
+                yield projected
             return
 
         if isinstance(event, ItemStarted) and event.item_kind == "reasoning":
@@ -356,6 +334,47 @@ class AGUIProjectionMixin:
             elif wire.text_open:
                 wire.text_open = False
                 yield TextMessageEndEvent(message_id=wire.message_id)
+
+    @staticmethod
+    async def _project_reasoning_text(
+        event: ItemUpdated | ItemSnapshotReplaced | ItemCompleted,
+        wire: _WireState,
+    ) -> AsyncIterator[BaseEvent]:
+        item_key = (event.scope_id, event.item_id)
+        if isinstance(event, ItemUpdated):
+            part = event.update
+            if not isinstance(part, TextContent):
+                return
+            parts = wire.reasoning_items.setdefault(item_key, {})
+            parts[part.part_id] = (
+                parts.get(part.part_id, "") + part.text if event.op == "append" else part.text
+            )
+        else:
+            wire.reasoning_items[item_key] = {
+                part.part_id: part.text for part in event.snapshot.parts
+                if isinstance(part, TextContent)
+            }
+        text = "".join(text for parts in wire.reasoning_items.values() for text in parts.values())
+        previous = wire.reasoning_content
+        if text != previous:
+            if not wire.reasoning_open:
+                wire.reasoning_open = True
+                yield ReasoningStartEvent(message_id=wire.reasoning_id)
+                yield ReasoningMessageStartEvent(message_id=wire.reasoning_id, role="reasoning")
+            if text.startswith(previous):
+                yield ReasoningMessageContentEvent(message_id=wire.reasoning_id, delta=text[len(previous):])
+            else:
+                # A correction replaces this reasoning lane; it is never a new
+                # delta or a replacement of the user's complete transcript.
+                yield CustomEvent(name=AGUI_REASONING_MESSAGE_SNAPSHOT_NAME, value={
+                    "version": 1, "threadId": wire.thread_id, "runId": wire.run_id,
+                    "messageId": wire.reasoning_id, "content": text,
+                })
+            wire.reasoning_content = text
+        if isinstance(event, ItemCompleted) and wire.reasoning_open:
+            wire.reasoning_open = False
+            yield ReasoningMessageEndEvent(message_id=wire.reasoning_id)
+            yield ReasoningEndEvent(message_id=wire.reasoning_id)
 
     async def _finish_success(self, wire: _WireState) -> AsyncIterator[BaseEvent]:
         async for event in self._close_open_messages(wire):

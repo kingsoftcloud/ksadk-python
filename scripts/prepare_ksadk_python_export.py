@@ -533,6 +533,7 @@ PUBLIC_PROTOCOL_TEST_FILES = {
     'tests/agui/test_streamed_tool_projection.py',
     'tests/agui/test_terminal_outcomes.py',
     'tests/agui/test_text_snapshot_projection.py',
+    'tests/agui/test_reasoning_snapshot_projection.py',
     'tests/builders/test_managed_a2a_entrypoint.py',
     'tests/cli/test_a2a_register_hosted.py',
     'tests/cli/test_cmd_a2a_runtime_adapter.py',

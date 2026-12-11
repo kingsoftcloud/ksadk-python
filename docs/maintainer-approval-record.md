@@ -36,6 +36,8 @@ Branch protection and publish environment must be verified against `.github/BRAN
 
 ## Known Limitations and Required Decisions
 
+- 2026-12-11 真实预发验收发现 Web 0.3.23 在 `agent-block-v1` 分组历史中未匹配复合条目 ID，正文/工具的排序位置错误地回退到运行开头。前端修补与回归已单独准备；默认 npm 制品仍为已发布的 0.3.23，不能把本地联合候选的通过结果当成该正式制品已修复。正式发布前必须纳入经审核的配套 Web 制品并重新核验最终 wheel；此项是阻塞问题，不能通过人工接受限制放行。
+- 同轮发现 AG-UI 思考收尾快照重复追加，SDK 候选已增加按内容片段的去重、续写与限定消息的替换扩展。真实聊天、协议切换、卡片和 MCP 的最终验收必须绑定新构建 wheel；旧候选结果不能替代新包验收。
 - RuntimeAdapter TUI 当前支持聊天、工具事件、思考/正文替换和取消。遇到待审批或恢复交互会明确提示并请求取消，不自动批准；这类交互继续使用本地 Web。原有 Web 的 OAuth、审批及恢复接口保留。
 - mem0 网关后端提供写入与检索，不声明版本化更新、TTL 或硬删除能力。自动保存属于 best-effort，聊天完成不是记忆抽取/可检索的证明；切换 backend 不自动迁移旧数据。
 - 2026-12-10 对固定 Studio npm 锁重新执行 audit：12 high、4 moderate、5 low、0 critical。依赖锁没有为本次同步升级或执行自动修复，具体 advisory 作为 PR 审阅材料。测试通过不等于风险接受，0.8.9 的单次处置不自动批准 0.8.10。
