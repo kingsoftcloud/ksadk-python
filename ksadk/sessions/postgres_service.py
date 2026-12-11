@@ -1146,7 +1146,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         upper = end if query.before_seq_id is None else min(query.before_seq_id, end)
         parameters = (self.namespace, query.session_ids[0], lower, upper, query.limit, byte_limit)
         if query.history_timeline:
-            parameters += (min(16384, max(2048, query.limit * 128)),)
+            snapshot = query.history_snapshot_seq_id
+            parameters += (min(16384, max(2048, query.limit * 128)), upper - 1 if snapshot is None else snapshot)
         async with self._connection() as connection:
             rows = await connection.fetch(sql, *parameters)
         return [(with_tool_ref(self._event_from_row(row), self._json_to_dict(row["tool_facts"])),

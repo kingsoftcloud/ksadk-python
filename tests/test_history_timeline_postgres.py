@@ -260,6 +260,24 @@ async def test_reasoning_can_start_empty_and_replace_earlier_parts(wrapped):
                 for key, value in patch["Parts"]:
                     result[key] = result.get(key, "") + value if patch["Op"] == "append" else value
             assert result == {"new": "final text"}
+
+            # A terminal snapshot replaces all parts. Keep the opening cursor
+            # addressable, but do not offer an empty disclosure on a new read.
+            empty = {**payload, "snapshot": {"parts": [
+                {"part_id": "new", "content_type": "text", "text": "   "},
+            ]}}
+            await service.append_event(sid, SessionEvent(
+                id="empty-final", event_type="item.completed", invocation_id="run",
+                content={"session_event": {"payload": empty}} if wrapped else {"runtime_event": empty},
+            ))
+            url = "/agentengine/api/v1/ListSessionMessages"
+            updated = (await client.post(url, json=request)).json()["Data"]
+            row = next(item for item in updated["Items"] if item["SeqId"] == anchor)
+            assert "ReasoningRef" not in row and "ContentRef" not in row
+            pinned = (await client.post(url, json={
+                **request, "HistoryEpoch": history["HistoryEpoch"], "SnapshotSeqId": history["SnapshotSeqId"],
+            })).json()["Data"]
+            assert any(i.get("ReasoningRef") == {"SeqId": anchor} for i in pinned["Items"])
     finally:
         await service.delete_session(sid)
         await service.aclose()

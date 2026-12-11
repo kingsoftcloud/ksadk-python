@@ -161,7 +161,7 @@ async def read_item_page(request, service, epoch, newest_seq, tenant_id):
     query = SessionEventQuery(
         session_ids=[request.SessionId], after_seq_id=boundary if forward else None,
         before_seq_id=before, limit=request.Limit, order_by_seq=True, from_start=forward,
-        history_timeline=timeline,
+        history_timeline=timeline, history_snapshot_seq_id=snapshot,
     )
     manifest = await service.get_history_item_manifest_window(query, byte_limit=_PAGE_BYTES)
     candidates = []

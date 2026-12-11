@@ -419,6 +419,7 @@ class SessionEventQuery:
     order_by_seq: bool = False
     receipt_only: bool = False
     history_timeline: bool = False
+    history_snapshot_seq_id: int | None = None
 
 
 @dataclass(frozen=True)

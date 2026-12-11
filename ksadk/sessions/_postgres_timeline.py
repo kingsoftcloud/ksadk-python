@@ -40,6 +40,33 @@ def timeline_visible(table: str) -> str:
 # snapshot and other item boundaries even when they belong to the same turn.
 def timeline_candidates(table: str) -> str:
     reasoning = f"({frame('n')})->>'item_kind'='reasoning'"
+    anchor, detail = frame("n"), frame("d")
+    # Preserve the anchor's sequence even when the authoritative terminal
+    # snapshot cleared its text. The older-page cursor is independent of the
+    # snapshot high-water mark ($8). Never read a later run's replacement.
+    empty_reasoning = f"""(
+        SELECT last.event_type='item.completed'
+           AND jsonb_typeof(last.parts)='array'
+           AND NOT EXISTS (
+               SELECT 1 FROM jsonb_array_elements(
+                   CASE WHEN jsonb_typeof(last.parts)='array' THEN last.parts ELSE '[]'::jsonb END
+               ) part
+               WHERE part->>'content_type'='text' AND part->>'text' ~ '[^[:space:]]'
+           )
+        FROM (
+            SELECT d.event_type, ({detail})#>'{{snapshot,parts}}' AS parts
+            FROM {table} d
+            WHERE d.namespace=$1 AND d.session_id=$2 AND d.invocation_id=n.invocation_id
+              AND d.seq_id>=n.seq_id AND d.seq_id<=$8::bigint
+              AND d.event_type IN ('item.started','item.updated','item.snapshot_replaced','item.completed')
+              AND ({detail})->>'item_kind'='reasoning'
+              AND ({detail})->>'run_id'=({anchor})->>'run_id'
+              AND ({detail})->>'scope_id'=({anchor})->>'scope_id'
+              AND ({detail})->>'item_id'=({anchor})->>'item_id'
+              AND {reasoning_public(detail)}
+            ORDER BY d.seq_id DESC LIMIT 1
+        ) last
+    )"""
     return f"""
     source AS (
         SELECT id, session_id, author, event_type, timestamp, seq_id, invocation_id,
@@ -79,8 +106,9 @@ def timeline_candidates(table: str) -> str:
         FROM numbered GROUP BY segment
     ), candidates AS (
         SELECT n.id, n.session_id, n.author, n.event_type, n.timestamp, n.seq_id, n.invocation_id,
-               CASE WHEN {reasoning}
-                   THEN '{{"runtime_event":{{"item_kind":"reasoning"}}}}'::jsonb
+               CASE WHEN {reasoning} THEN
+                   CASE WHEN {empty_reasoning} THEN '{{}}'::jsonb
+                        ELSE '{{"runtime_event":{{"item_kind":"reasoning"}}}}'::jsonb END
                    WHEN s.size>1 AND octet_length(s.body)<131072
                    THEN jsonb_set(n.content_json, '{{runtime_event,update,text}}', to_jsonb(s.body))
                    ELSE n.content_json END AS content_json,
