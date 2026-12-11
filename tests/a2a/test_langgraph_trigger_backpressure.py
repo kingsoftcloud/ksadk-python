@@ -71,7 +71,8 @@ async def test_read_does_not_hold_notification_lock_or_lose_a_concurrent_wakeup(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replacement", [False, True])
-async def test_reasoning_backlog_does_not_repeat_trigger_reads(monkeypatch, replacement):
+@pytest.mark.parametrize("publication_delay", [0, 0.02])
+async def test_reasoning_backlog_does_not_repeat_trigger_reads(monkeypatch, replacement, publication_delay):
     from ksadk.a2a.langgraph_runtime import managed_langgraph_events
 
     authority, _, _, _ = await setup_runtime()
@@ -123,6 +124,9 @@ async def test_reasoning_backlog_does_not_repeat_trigger_reads(monkeypatch, repl
     try:
         with bind_run_event_authority(authority):
             async for event in managed_langgraph_events(runner, native()):
+                # The graph may already be executing the tool while the
+                # canonical consumer drains more than one timeout's backlog.
+                await asyncio.sleep(publication_delay)
                 await authority.persist_one("s", event)
         assert reads <= 3, "Unrelated reasoning/progress amplified database reads"
     finally:
@@ -183,3 +187,57 @@ async def test_trigger_cancellation_remains_cancellation(monkeypatch):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.asyncio
+async def test_progress_without_native_proof_still_times_out_when_publication_stalls(monkeypatch):
+    reads = 0
+
+    async def read(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return []
+
+    monkeypatch.setenv("KSADK_A2A_NATIVE_TRIGGER_SECONDS", "0.03")
+    monkeypatch.setattr("ksadk.a2a.langgraph_tool_runtime.native_tool_call_id", lambda: "native-call")
+    runtime = ManagedLangGraphTools(
+        bootstrap=None, authority=SimpleNamespace(session_id="s", list=read), plan=None,
+    )
+    task = asyncio.create_task(runtime.tool_trigger(call_spec(), trigger_config()))
+    try:
+        for _ in range(8):
+            await asyncio.sleep(0.01)
+            await runtime.notify_event(proof_changed=False)
+        assert not task.done(), "Active publication must not consume the stall budget"
+        with pytest.raises(ValueError, match="A2A_NATIVE_TRIGGER_NOT_PERSISTED"):
+            await asyncio.wait_for(task, 0.2)
+        assert reads == 1, "Progress must not cause proof database polling"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stalled_database_read_is_bounded_even_with_publication_progress(monkeypatch):
+    entered = asyncio.Event()
+
+    async def read(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setenv("KSADK_A2A_NATIVE_TRIGGER_SECONDS", "0.03")
+    monkeypatch.setattr("ksadk.a2a.langgraph_tool_runtime.native_tool_call_id", lambda: "native-call")
+    runtime = ManagedLangGraphTools(
+        bootstrap=None, authority=SimpleNamespace(session_id="s", list=read), plan=None,
+    )
+    task = asyncio.create_task(runtime.tool_trigger(call_spec(), trigger_config()))
+    try:
+        await entered.wait()
+        for _ in range(8):
+            await runtime.notify_event(proof_changed=False)
+            await asyncio.sleep(0.01)
+        with pytest.raises(ValueError, match="A2A_NATIVE_TRIGGER_NOT_PERSISTED"):
+            await asyncio.wait_for(task, 0.1)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

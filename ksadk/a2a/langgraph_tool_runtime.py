@@ -46,10 +46,13 @@ class ManagedLangGraphTools:
         self.bootstrap, self.authority, self.plan = bootstrap, authority, plan
         self.changed = asyncio.Condition()
         self._proof_revision = 0
+        self._publication_revision = 0
 
-    async def notify_event(self):
+    async def notify_event(self, *, proof_changed=True):
         async with self.changed:
-            self._proof_revision += 1
+            self._publication_revision += 1
+            if proof_changed:
+                self._proof_revision += 1
             self.changed.notify_all()
 
     async def discover(self, agent_ref=None):
@@ -100,16 +103,21 @@ class ManagedLangGraphTools:
         call_id = native_tool_call_id()
         namespace = config["metadata"]["langgraph_checkpoint_ns"]
         components = namespace.split("|") if namespace else []
+        from ksadk.a2a.timeouts import seconds
+
+        stall_seconds = seconds("KSADK_A2A_NATIVE_TRIGGER_SECONDS", 15.0)
+
         async def resolve():
             while True:
                 async with self.changed:
                     revision = self._proof_revision
+                    publication = self._publication_revision
                 # Never hold the publication notification lock across I/O:
                 # that stream is also what persists the proof we are awaiting.
-                facts = await self.authority.list(
+                facts = await asyncio.wait_for(self.authority.list(
                     self.authority.session_id, item_kinds=["tool_call"],
                     event_types=["item.started", "item.completed", "item.snapshot_replaced"],
-                )
+                ), timeout=stall_seconds)
                 # v3 message facts carry the graph namespace, while the
                 # running ToolNode config adds its own node:task segment.
                 # Some supported ToolNodes emit no tools-channel events;
@@ -134,11 +142,17 @@ class ManagedLangGraphTools:
                     raise ValueError("A2A_NATIVE_TRIGGER_AMBIGUOUS")
                 async with self.changed:
                     # A proof committed during the read must not lose its wakeup.
-                    await self.changed.wait_for(lambda: self._proof_revision != revision)
+                    while self._proof_revision == revision:
+                        # LangGraph can execute a tool ahead of the canonical
+                        # consumer. Draining an actively published backlog is
+                        # not a missing proof. Bound each stall/read instead;
+                        # progress alone never authorizes an invocation or
+                        # triggers another database lookup.
+                        await asyncio.wait_for(self.changed.wait_for(
+                            lambda: self._publication_revision != publication,
+                        ), timeout=stall_seconds)
+                        publication = self._publication_revision
         try:
-            from ksadk.a2a.timeouts import seconds
-
-            return await asyncio.wait_for(
-                resolve(), timeout=seconds("KSADK_A2A_NATIVE_TRIGGER_SECONDS", 15.0))
+            return await resolve()
         except TimeoutError as exc:
             raise ValueError("A2A_NATIVE_TRIGGER_NOT_PERSISTED") from exc
