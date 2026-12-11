@@ -162,6 +162,7 @@ PUBLIC_TEST_FILES = {
     "tests/server/test_runtime_executor_routes.py",
     "tests/test_builder_requirements_merge.py",
     "tests/test_deepagents_integration.py",
+    "tests/test_hidden_history_state.py",
     "tests/test_langgraph_values_history_postgres.py",
     "tests/test_mcp_oauth_local.py",
     "tests/test_mcp_oauth_metadata.py",

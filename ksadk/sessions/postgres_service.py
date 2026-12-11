@@ -55,6 +55,7 @@ from ksadk.sessions.db_budget import (
 )
 from ksadk.sessions.errors import HistoryProjectionBudgetExceeded, SessionBackendUnavailable
 from ksadk.sessions.history_budget import CURRENT_HISTORY_READ_BUDGET
+from ksadk.sessions.history_state import history_state_sql
 from ksadk.sessions.history_tool_refs import with_tool_ref
 from ksadk.sessions.model_history import READING_MODEL_HISTORY
 
@@ -1144,10 +1145,13 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             )
         """
         sql = f"""
-            WITH {candidates}, sized AS (
-                SELECT *, coalesce(history_body_bytes, octet_length(content_json::text)::bigint
-                        + octet_length(metadata_json::text)) AS body_bytes
-                FROM candidates
+            WITH {candidates}, classified AS (
+                SELECT *, {history_state_sql(postgres=True)} AS state_content FROM candidates OFFSET 0
+            ), sized AS (
+                SELECT *, CASE WHEN state_content IS NOT NULL THEN octet_length(state_content::text)::bigint + 2
+                               ELSE coalesce(history_body_bytes, octet_length(content_json::text)::bigint
+                                     + octet_length(metadata_json::text)) END AS body_bytes
+                FROM classified
             ), windowed AS (
                 SELECT *, sum(CASE WHEN body_bytes > $6 THEN 0 ELSE body_bytes END)
                            OVER (ORDER BY seq_id {direction}) AS inline_bytes
@@ -1158,8 +1162,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                    CASE WHEN body_bytes > $6 THEN coalesce(history_tool_facts,
                        ksadk_history_tool_facts(event_type, content_json, metadata_json))
                    END AS tool_facts,
-                   CASE WHEN body_bytes <= $6 THEN content_json END AS content_json,
-                   CASE WHEN body_bytes <= $6 THEN metadata_json END AS metadata_json,
+                   CASE WHEN body_bytes <= $6 THEN coalesce(state_content, content_json) END AS content_json,
+                   CASE WHEN body_bytes <= $6 AND state_content IS NULL THEN metadata_json END AS metadata_json,
                    NULL AS state_delta_json
             FROM windowed WHERE inline_bytes <= $6
             ORDER BY seq_id ASC

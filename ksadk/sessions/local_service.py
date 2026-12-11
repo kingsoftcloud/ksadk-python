@@ -40,6 +40,7 @@ from ksadk.sessions.errors import (
     HistoryProjectionBudgetExceeded,
     SessionBackendUnavailable,
 )
+from ksadk.sessions.history_state import history_state_sql
 from ksadk.sessions.history_tool_refs import sqlite_tool_facts_sql, with_tool_ref
 
 
@@ -512,21 +513,26 @@ class LocalSessionService(_LocalServiceSyncMixin, BaseSessionService):
             direction = "ASC" if query.from_start else "DESC"
             with self._connection() as connection:
                 cursor = connection.execute(f"""
-                    WITH candidates AS (
-                        SELECT *, length(CAST(content_json AS BLOB)) +
-                                  length(CAST(metadata_json AS BLOB)) + 1024 > ? AS deferred
-                        FROM {KSADK_EVENTS_TABLE}
+                    WITH selected AS (
+                        SELECT * FROM {KSADK_EVENTS_TABLE}
                         WHERE session_id=? AND seq_id>? AND seq_id<?
                         ORDER BY seq_id {direction} LIMIT ?
+                    ), classified AS (
+                        SELECT *, {history_state_sql(postgres=False)} AS state_content
+                        FROM selected LIMIT -1 OFFSET 0
+                    ), candidates AS (
+                        SELECT *, length(CAST(coalesce(state_content,content_json) AS BLOB)) +
+                               CASE WHEN state_content IS NULL THEN length(CAST(metadata_json AS BLOB))
+                                    ELSE 2 END + 1024 > ? AS deferred FROM classified
                     )
                     SELECT id,session_id,author,event_type,timestamp,seq_id,invocation_id,deferred,
                            CASE WHEN deferred THEN {sqlite_tool_facts_sql()} END AS tool_facts,
-                           CASE WHEN NOT deferred THEN content_json END AS content_json,
-                           CASE WHEN NOT deferred THEN metadata_json END AS metadata_json,
+                           CASE WHEN NOT deferred THEN coalesce(state_content,content_json) END AS content_json,
+                           CASE WHEN NOT deferred AND state_content IS NULL THEN metadata_json END AS metadata_json,
                            NULL AS state_delta_json
                     FROM candidates ORDER BY seq_id {direction}
-                """, (byte_limit, session_id, query.after_seq_id or 0,
-                      query.before_seq_id or 2**63 - 1, query.limit))
+                """, (session_id, query.after_seq_id or 0,
+                      query.before_seq_id or 2**63 - 1, query.limit, byte_limit))
                 result = []
                 used = 0
                 for row in cursor:

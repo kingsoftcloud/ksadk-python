@@ -587,7 +587,9 @@ class BaseSessionService(abc.ABC):
         self, query: SessionEventQuery, *, byte_limit: int,
     ) -> list[tuple[SessionEvent, bool]]:
         """Compatibility reader for backends without a native manifest query."""
-        events = await self.query_events(query)
+        from ksadk.sessions.history_state import compact_history_state
+
+        events = [compact_history_state(e) for e in await self.query_events(query)]
         return [(event, len(json.dumps([event.content, event.metadata],
                                        ensure_ascii=False).encode()) > byte_limit)
                 for event in events]
