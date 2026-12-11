@@ -465,6 +465,7 @@ PUBLIC_PROTOCOL_TEST_FILES = {
     'tests/a2a/test_langgraph_managed.py',
     'tests/a2a/test_langgraph_process_recovery.py',
     'tests/a2a/test_langgraph_tool_runtime.py',
+    'tests/a2a/test_langgraph_trigger_backpressure.py',
     'tests/a2a/test_local_managed_network.py',
     'tests/a2a/test_managed_a2a_card.py',
     'tests/a2a/test_managed_bootstrap.py',

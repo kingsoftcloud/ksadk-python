@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-11T04:11:09.072736+00:00",
-  "sourceCommit": "a04ddc08f650269724772d74723ac0542a50c748",
+  "generatedAt": "2026-12-11T04:59:30.834453+00:00",
+  "sourceCommit": "75e37f0f8e5f95d36a8fba0f3b71d5e19d7a1d3e",
   "sourceTree": "clean",
   "targetRepository": "https://github.com/kingsoftcloud/ksadk-python",
   "documentation": "https://kingsoftcloud.github.io/ksadk-python/",
-  "exportPathCount": 2682,
+  "exportPathCount": 2683,
   "exportPolicy": {
     "mode": "allowlist",
     "schemaVersion": 1,
-    "sha256": "f6744b7caa999d83717eb6e9049ef1ff23879d0a0f56f65b2ddab55aedc8f21c"
+    "sha256": "b0cddbfed9d37d95b037a986850edede5d1355d1baf68a0c369f45cb9e939945"
   }
 }

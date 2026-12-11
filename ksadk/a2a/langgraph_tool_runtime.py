@@ -45,9 +45,11 @@ class ManagedLangGraphTools:
     def __init__(self, *, bootstrap, authority, plan):
         self.bootstrap, self.authority, self.plan = bootstrap, authority, plan
         self.changed = asyncio.Condition()
+        self._proof_revision = 0
 
     async def notify_event(self):
         async with self.changed:
+            self._proof_revision += 1
             self.changed.notify_all()
 
     async def discover(self, agent_ref=None):
@@ -99,32 +101,40 @@ class ManagedLangGraphTools:
         namespace = config["metadata"]["langgraph_checkpoint_ns"]
         components = namespace.split("|") if namespace else []
         async def resolve():
-            async with self.changed:
-                while True:
-                    facts = await self.authority.list(self.authority.session_id, item_kinds=["tool_call"])
-                    # v3 message facts carry the graph namespace, while the
-                    # running ToolNode config adds its own node:task segment.
-                    # Some supported ToolNodes emit no tools-channel events;
-                    # the real ainvoke ToolCall envelope plus the persisted
-                    # model call is the proof, not a fabricated tool-start.
-                    calls = {}
-                    for event in facts:
-                        if event.source.framework != "langgraph":
-                            continue
-                        if event.source.metadata.get("namespace") != components[:-1]:
-                            continue
-                        snapshot = getattr(event, "snapshot", None) or getattr(event, "initial", None)
-                        if snapshot and any(isinstance(p, ToolCallContent)
-                                            and p.call_id == call_id and p.name == spec.local_name
-                                            for p in snapshot.parts):
-                            calls[(event.scope_id, event.item_id)] = event
-                    if len(calls) == 1:
-                        event = next(iter(calls.values()))
-                        return ScopeTriggerRef(scope_id=event.scope_id,
-                                               item_id=event.item_id, call_id=call_id)
-                    if len(calls) > 1:
-                        raise ValueError("A2A_NATIVE_TRIGGER_AMBIGUOUS")
-                    await self.changed.wait()
+            while True:
+                async with self.changed:
+                    revision = self._proof_revision
+                # Never hold the publication notification lock across I/O:
+                # that stream is also what persists the proof we are awaiting.
+                facts = await self.authority.list(
+                    self.authority.session_id, item_kinds=["tool_call"],
+                    event_types=["item.started", "item.completed"],
+                )
+                # v3 message facts carry the graph namespace, while the
+                # running ToolNode config adds its own node:task segment.
+                # Some supported ToolNodes emit no tools-channel events;
+                # the real ainvoke ToolCall envelope plus the persisted
+                # model call is the proof, not a fabricated tool-start.
+                calls = {}
+                for event in facts:
+                    if event.source.framework != "langgraph":
+                        continue
+                    if event.source.metadata.get("namespace") != components[:-1]:
+                        continue
+                    snapshot = getattr(event, "snapshot", None) or getattr(event, "initial", None)
+                    if snapshot and any(isinstance(p, ToolCallContent)
+                                        and p.call_id == call_id and p.name == spec.local_name
+                                        for p in snapshot.parts):
+                        calls[(event.scope_id, event.item_id)] = event
+                if len(calls) == 1:
+                    event = next(iter(calls.values()))
+                    return ScopeTriggerRef(scope_id=event.scope_id,
+                                           item_id=event.item_id, call_id=call_id)
+                if len(calls) > 1:
+                    raise ValueError("A2A_NATIVE_TRIGGER_AMBIGUOUS")
+                async with self.changed:
+                    # A proof committed during the read must not lose its wakeup.
+                    await self.changed.wait_for(lambda: self._proof_revision != revision)
         try:
             from ksadk.a2a.timeouts import seconds
 

@@ -82,7 +82,13 @@ async def managed_langgraph_events(runner, native_events):
                     yield event
                 finally:
                     acknowledged.set()
-                    await runtime.notify_event()
+                    # Token/progress notifications cannot establish a native
+                    # tool identity. Waking on each one serializes publication
+                    # behind needless database lookups under backpressure.
+                    if (getattr(event, "item_kind", None) == "tool_call"
+                            and event.event_type in {"item.started", "item.completed"}
+                            and event.source.framework == "langgraph"):
+                        await runtime.notify_event()
         finally:
             task.cancel()
             with suppress(asyncio.CancelledError):

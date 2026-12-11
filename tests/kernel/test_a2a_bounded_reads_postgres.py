@@ -156,8 +156,13 @@ async def test_native_trigger_queries_tool_facts_without_graph_values(pg_store, 
 
         async def bounded(*args, **kwargs):
             assert kwargs.get("item_kinds") == ["tool_call"], "trigger fetched opaque state"
+            assert kwargs.get("event_types") == ["item.started", "item.completed"]
             return await original(*args, **kwargs)
 
+        async def no_replay(*args, **kwargs):
+            raise AssertionError("small A2A proof query opened a full replay cursor")
+
+        monkeypatch.setattr("ksadk.sessions.postgres_service._TimedConnection.fetch_replay", no_replay)
         monkeypatch.setattr(events, "read_runtime", bounded)
         monkeypatch.setattr(
             "ksadk.a2a.langgraph_tool_runtime.native_tool_call_id", lambda: "native-call"

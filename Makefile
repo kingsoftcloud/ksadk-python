@@ -416,6 +416,7 @@ PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_model_context.py::test_text_
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_catalog.py tests/test_mcp_oauth_extension.py tests/test_mcp_oauth_transport.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_documented_graph.py
 PUBLIC_TEST_TARGETS += tests/a2a/test_workload_token_public_compat.py
+PUBLIC_TEST_TARGETS += tests/a2a/test_langgraph_trigger_backpressure.py tests/a2a/test_langgraph_tool_runtime.py
 PUBLIC_TEST_TARGETS += tests/runners/test_adk_a2a_stream_review.py
 PUBLIC_TEST_TARGETS += tests/events/adapters/test_adk.py
 PUBLIC_TEST_TARGETS += tests/agui/test_foreground_local_interactions.py
