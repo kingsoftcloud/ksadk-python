@@ -261,6 +261,28 @@ def _message_projection_filter(clauses: list[str], prefix: str = "") -> None:
         f"COALESCE(({event})->'source'->'metadata'->>'protocol','')='')")
 
 
+def _model_history_content() -> str:
+    """Keep event positions for compaction without transferring display-only frames."""
+    frame = "(content_json->'runtime_event')"
+    source = f"({frame}->'source')"
+    metadata = f"({source}->'metadata')"
+    return f"""
+        CASE WHEN event_type IN ('item.started', 'item.updated', 'item.snapshot_replaced', 'item.completed')
+          AND {frame}->>'event_type'=event_type AND {frame}->>'schema_version'='2'
+          AND NOT content_json ?| ARRAY['parts', 'text', 'role']
+          AND NOT coalesce(metadata_json, '{{}}'::jsonb) ? 'agent_input'
+          AND (
+            (event_type<>'item.completed' AND {frame}->>'item_kind' IN ('message', 'reasoning'))
+            OR ({frame}->>'item_kind'='data' AND {source}->>'framework'='langgraph'
+                AND {metadata}->>'channel'='values'
+                AND coalesce({metadata}->>'conversation_visibility', {metadata}->>'visibility') IN ('hidden','internal')
+                AND coalesce({source}->>'protocol','')='' AND coalesce({metadata}->>'protocol','')='')
+          )
+        THEN content_json - ARRAY['runtime_event', 'session_event']
+        ELSE content_json END
+    """
+
+
 def _message_projection_content() -> str:
     """Transfer the fields used by the transcript for canonical text updates."""
     from ksadk.sessions.history_budget import CURRENT_MESSAGE_PROJECTION
@@ -1011,7 +1033,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         await self._ensure_schema()
         # seq 过滤先应用,再对结果集应用"最新 N 条" offset/limit 语义。
         conditions = ["namespace = $1", "session_id = $2"]
-        if READING_MODEL_HISTORY.get():
+        model_history = READING_MODEL_HISTORY.get()
+        if model_history:
             # Legacy progress bodies are display-only. Filter before the replay
             # cursor fetches JSON, preserving unknown message and control types.
             conditions.append("LOWER(BTRIM(event_type)) IS DISTINCT FROM 'progress'")
@@ -1024,7 +1047,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             params.append(before_seq_id)
             conditions.append(f"seq_id < ${len(params)}")
         where_clause = " AND ".join(conditions)
-        content = _message_projection_content()
+        content = _model_history_content() if model_history else _message_projection_content()
         compact = content != "content_json"
         selected_content = f"({content}) AS content_json" if compact else content
         async with self._connection() as connection:
@@ -1091,6 +1114,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                         body_bytes = await self._precheck_history_body(connection, candidate, params)
                 if bounded:
                     rows = await connection.fetch_history_page(query, *params, estimated_bytes=body_bytes)
+                elif model_history and limit is None:
+                    rows = await connection.fetch_replay(query, *params, batch_size=128)
                 else:
                     fetch = connection.fetch_replay if limit is None else connection.fetch
                     rows = await fetch(query, *params)

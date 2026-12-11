@@ -469,3 +469,45 @@ async def test_model_history_skips_legacy_progress_before_fetch_but_item_cursor_
     finally:
         await service.delete_session(session)
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_replay_keeps_positions_without_loading_stream_deltas_or_internal_graph_state():
+    from ksadk.conversations.context import build_history_from_events, project_responses_history
+    from ksadk.sessions.base import SessionEvent
+    from ksadk.sessions.model_history import read_model_history
+
+    service = PostgresSessionService(
+        dsn=os.environ["KSADK_TEST_POSTGRES_DSN"], namespace=f"model_sparse_{uuid.uuid4().hex}",
+    )
+    session = "ongoing-chat"
+    source = {"framework": "langgraph", "metadata": {"channel": "values", "visibility": "internal"}}
+    try:
+        await service.create_session("agent", "user", session)
+        for kind, item_kind, extra, provider in [
+            ("user_message", "", {"parts": [{"text": "question"}]}, {}),
+            ("item.updated", "reasoning", {}, {}),
+            ("item.updated", "message", {}, {}),
+            ("item.completed", "data", {}, source),
+            ("item.completed", "data", {}, {**source, "protocol": "a2ui"}),
+            ("item.completed", "message", {}, {}),
+            ("item.updated", "message", {"parts": [{"text": "legacy text"}]}, {}),
+            ("assistant_message", "", {"parts": [{"text": "answer"}]}, {}),
+        ]:
+            frame = {"schema_version": 2, "item_kind": item_kind, "source": provider,
+                     "event_type": kind, "snapshot": {"parts": [{"content_type": "data", "data": "z" * 18000}]}}
+            body = {"runtime_event": frame, "session_event": {"family": "runtime", "payload": frame}, **extra} if item_kind else extra
+            await service.append_event(session, SessionEvent(
+                id=uuid.uuid4().hex, event_type=kind, content=body, invocation_id="turn",
+            ))
+        full = await service.get_events(session)
+        sparse = await read_model_history(service, session)
+        assert [e.seq_id for e in sparse] == [e.seq_id for e in full]
+        assert [e.content for e in sparse[1:4]] == [{}, {}, {}]
+        assert [e.content for e in sparse[4:]] == [e.content for e in full[4:]]
+        for project in (build_history_from_events, project_responses_history):
+            assert project(sparse) == project(full)
+        assert (await service.get_events(session))[3].content == full[3].content
+    finally:
+        await service.delete_session(session)
+        await service.aclose()
