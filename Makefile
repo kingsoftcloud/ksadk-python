@@ -406,6 +406,7 @@ PUBLIC_TEST_TARGETS += tests/packaging/test_alias_distribution.py
 PUBLIC_TEST_TARGETS += tests/a2ui/test_official_wire.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_public_run_cancellation.py
 PUBLIC_TEST_TARGETS += tests/agui/test_protocol_contract.py
+PUBLIC_TEST_TARGETS += tests/agui/test_reasoning_snapshot_projection.py
 PUBLIC_TEST_TARGETS += tests/agui/test_native_cold_resume.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_declarations.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_local.py
