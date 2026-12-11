@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from ksadk.a2a.langgraph_tool_runtime import ManagedLangGraphTools
-from ksadk.events.canonical import ItemCompleted, RunProgress, SourceRef
+from ksadk.events.canonical import ItemCompleted, ItemSnapshotReplaced, ItemStarted, RunProgress, SourceRef
 from ksadk.events.content import ContentSnapshot, ToolCallContent
 from ksadk.events.run_authority import bind_run_event_authority
 from tests.a2a.test_invocation_service_r85 import request
@@ -70,7 +70,8 @@ async def test_read_does_not_hold_notification_lock_or_lose_a_concurrent_wakeup(
 
 
 @pytest.mark.asyncio
-async def test_reasoning_backlog_does_not_repeat_trigger_reads(monkeypatch):
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_reasoning_backlog_does_not_repeat_trigger_reads(monkeypatch, replacement):
     from ksadk.a2a.langgraph_runtime import managed_langgraph_events
 
     authority, _, _, _ = await setup_runtime()
@@ -113,7 +114,10 @@ async def test_reasoning_backlog_does_not_repeat_trigger_reads(monkeypatch):
                 run_id="public-run", scope_id="native-scope",
                 source=SourceRef(framework="langgraph"), status="running",
             )
-        yield tool_fact()
+        fact = tool_fact()
+        if replacement:
+            fact = ItemSnapshotReplaced(**{k: v for k, v in dict(fact).items() if k != "event_type"})
+        yield fact
         assert (await task).call_id == "native-call"
 
     try:
@@ -125,6 +129,23 @@ async def test_reasoning_backlog_does_not_repeat_trigger_reads(monkeypatch):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_recovered_authoritative_tool_snapshot_remains_valid_proof(monkeypatch):
+    authority, _, _, _ = await setup_runtime()
+    fact = tool_fact()
+    fields = {k: v for k, v in dict(fact).items() if k not in {"event_type", "snapshot"}}
+    started = ItemStarted(**fields, initial=ContentSnapshot(parts=()))
+    replacement = ItemSnapshotReplaced(**(fields | {"event_id": "corrected", "snapshot": fact.snapshot}))
+    monkeypatch.setattr("ksadk.a2a.langgraph_tool_runtime.native_tool_call_id", lambda: "native-call")
+    monkeypatch.setenv("KSADK_A2A_NATIVE_TRIGGER_SECONDS", "1")
+    with bind_run_event_authority(authority):
+        await authority.persist_one("s", started)
+        await authority.persist_one("s", replacement)
+        runtime = ManagedLangGraphTools(bootstrap=None, authority=authority, plan=None)
+        trigger = await runtime.tool_trigger(call_spec(), trigger_config())
+        assert trigger.item_id == fact.item_id and trigger.call_id == "native-call"
 
 
 @pytest.mark.asyncio

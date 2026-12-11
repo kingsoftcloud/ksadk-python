@@ -108,7 +108,7 @@ class ManagedLangGraphTools:
                 # that stream is also what persists the proof we are awaiting.
                 facts = await self.authority.list(
                     self.authority.session_id, item_kinds=["tool_call"],
-                    event_types=["item.started", "item.completed"],
+                    event_types=["item.started", "item.completed", "item.snapshot_replaced"],
                 )
                 # v3 message facts carry the graph namespace, while the
                 # running ToolNode config adds its own node:task segment.

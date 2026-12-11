@@ -187,7 +187,7 @@ Validate remote terminal task state, results, and audit events rather than trust
 
 Managed LangGraph tools verify the persisted native call ID, tool name and graph namespace within the current run before execution approval and remote dispatch. `KSADK_A2A_NATIVE_TRIGGER_SECONDS` defaults to 15 seconds for this confirmation phase. It is neither the remote response timeout nor the time allowed for a user to approve.
 
-0.8.10 removes a dependency between confirmation reads and event publication. Database I/O no longer holds the publication notification lock; only tool-call facts wake confirmation, and notifications arriving during a read are retained. Reasoning, text and progress events no longer cause a confirmation query per event. Reads select the current run's tool start/completion facts instead of opening a full replay cursor.
+0.8.10 removes a dependency between confirmation reads and event publication. Database I/O no longer holds the publication notification lock; only tool-call facts wake confirmation, and notifications arriving during a read are retained. Reasoning, text and progress events no longer cause a confirmation query per event. Reads select the current run's tool start, completion or authoritative snapshot facts instead of opening a full replay cursor.
 
 If `A2A_NATIVE_TRIGGER_NOT_PERSISTED` persists, check Session database connectivity, read/write latency, committed tool facts and matching call ID/namespace. The error alone does not establish a failed remote execution: inspect the associated Task, audit and terminal state before considering a retry. Missing or ambiguous identities still fail closed. Do not disable approval, skip durable identity checks or automatically resend requests with possible side effects.
 
