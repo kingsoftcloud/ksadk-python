@@ -191,6 +191,8 @@ Managed LangGraph tools verify the persisted native call ID, tool name and graph
 
 If `A2A_NATIVE_TRIGGER_NOT_PERSISTED` persists, check Session database connectivity, read/write latency, committed tool facts and matching call ID/namespace. The error alone does not establish a failed remote execution: inspect the associated Task, audit and terminal state before considering a retry. Missing or ambiguous identities still fail closed. Do not disable approval, skip durable identity checks or automatically resend requests with possible side effects.
 
+Canceling a managed Codex expert during approval or input wait closes its pending interactions and records the Kernel canceled state. If the native stream already acknowledged interruption and released its handle before the interrupt RPC, cancellation still completes. A missing handle without a native interruption acknowledgment is not treated as success. Cancellation never resends the remote Task.
+
 ## Outbound access
 
 The first managed release supports `external_public` Agents over the Runtime's NAT

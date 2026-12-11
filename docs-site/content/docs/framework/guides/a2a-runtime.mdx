@@ -168,6 +168,8 @@ LangGraph 托管工具调用会先核对当前运行中已持久化的原生调�
 
 若仍出现 `A2A_NATIVE_TRIGGER_NOT_PERSISTED`，先检查 Session 数据库连接、读写延迟和当前运行的工具事实是否提交，以及调用 ID、命名空间是否匹配。这个错误本身不代表远端执行失败；仍须核对对应 Task、审计及终态，不能自动重复发送可能有副作用的请求。缺失或歧义的身份继续拒绝，不应通过关闭审批或跳过持久化核对来处理。
 
+Codex 托管专家在等待审批或补充输入时取消，Kernel 会关闭待处理交互并记录取消终态。若原生流已确认中断、句柄先于中断 RPC 清理，仍按已确认取消完成收尾；没有流中断确认的“无活跃句柄”不会被当成取消成功。取消不会重发远端任务。
+
 ## 出站访问
 
 首期托管版本通过 Runtime NAT 路径支持 `external_public` Agent。`Network.EnablePublicAccess` 是唯一的 public egress 策略输入，平台将其最终值投影为 `KSADK_A2A_ENABLE_PUBLIC_EGRESS`。关闭时，在解析凭据前拒绝 external-public 调用。

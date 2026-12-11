@@ -39,6 +39,7 @@ Branch protection and publish environment must be verified against `.github/BRAN
 - Web 0.3.23 的分组历史排序、AG-UI 思考快照消费及同轮重复助手图标已由 [ksadk-web #63](https://github.com/kingsoftcloud/ksadk-web/pull/63) 修复；审批恢复后较早本地输入移动到末尾的边界由 [ksadk-web #64](https://github.com/kingsoftcloud/ksadk-web/pull/64)、[#65](https://github.com/kingsoftcloud/ksadk-web/pull/65) 修复。0.3.24 已独立发布，最终 SDK wheel 必须核验 npm 来源、Hosted UI/Studio 资源和预发页面；验收以本 PR 最终 head、CI 和制品记录为准。
 - SDK 已修复 AG-UI 思考收尾快照重复追加，按内容片段去重、续写或仅替换所属消息；协议切换及旧历史读取仍在回归范围内。
 - 预发实测保留 94 页、1,381 项旧历史；聊天、AG-UI/RunAgent 切换、A2UI 校验/刷新/续答、隔离的 A2A 和 OAuth/API key MCP、Tunnel 双通道及无 Kernel 场景分别验证。历史并发验收曾触发一次 A2A 原生工具确认超时，原失败记录保留。回归已定位并修复通知锁跨数据库读取、无关事件放大确认查询和小查询走完整回放的问题；原生确认保留 15 秒无发布进展及单次读取上限，持续发布的积压不按记录丢失处理；原生审批及身份校验不变。新的并发预发结果与最终 wheel/CI 绑定记录在本 PR，不能用隔离通过替代并发验收或承诺所有环境的性能。
+- Codex A2A 取消回归定位到原生流已确认中断并清理句柄、中断 RPC 随后返回未运行的竞态。修复仅接受已有流中断确认，保留未知/未确认语义，并由 Kernel 清理待审批/待输入和持久化取消终态；确定顺序的回归纳入公开门禁。
 - RuntimeAdapter TUI 当前支持聊天、工具事件、思考/正文替换和取消。遇到待审批或恢复交互会明确提示并请求取消，不自动批准；这类交互继续使用本地 Web。原有 Web 的 OAuth、审批及恢复接口保留。
 - mem0 网关后端提供写入与检索，不声明版本化更新、TTL 或硬删除能力。自动保存属于 best-effort，聊天完成不是记忆抽取/可检索的证明；切换 backend 不自动迁移旧数据。
 - 2026-12-11 对固定 Studio npm 锁重新执行 audit：12 high、4 moderate、5 low、0 critical。本轮仅更新 Web 固定版本和 integrity，其他依赖锁不变；具体 advisory 作为 PR 审阅材料。测试通过不等于风险接受，0.8.9 的单次处置不自动批准 0.8.10。

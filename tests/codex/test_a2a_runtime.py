@@ -14,6 +14,28 @@ from tests.a2a.test_langgraph_invocation_context import setup_runtime
 
 
 @pytest.mark.asyncio
+async def test_missing_native_handle_without_interruption_ack_is_not_success(monkeypatch):
+    from ksadk.runtime.adapter import CancelResult
+    from tests.runners.test_codex_runtime_adapter import _ControllableCodex
+
+    client = _ControllableCodex()
+    adapter = CodexRuntimeAdapter(client)
+    handle = await adapter.start(StartRequest(input="hello", user_id="u", session_id="s"))
+    # Exercise the control boundary independently of the native stream loop.
+    adapter._threads[handle.run_id].streaming = True
+
+    async def no_active_handle(thread_id):
+        return False
+
+    monkeypatch.setattr(client, 'interrupt_active_turn', no_active_handle)
+    try:
+        assert await adapter.cancel(handle) is CancelResult.NOT_RUNNING
+        assert handle.run_id not in adapter._do_not_persist
+    finally:
+        await adapter.close_all()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("persist_trigger, checkpoint_failure", [
     (True, False), (False, False), (True, True), (True, "terminal"),
 ])
@@ -92,8 +114,12 @@ async def test_real_sdk_runtime_expert_waits_for_persisted_native_trigger(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action', ['approve', 'reject', 'cancel', 'input', 'cancel_input', 'timeout'])
+@pytest.mark.parametrize('action', ['approve', 'reject', 'cancel', 'input', 'cancel_input', 'timeout',
+                                   'cancel_race', 'cancel_input_race'])
 async def test_expert_kernel_owns_live_approval_and_cancel(action, monkeypatch, tmp_path):
+    after_native_drain = action.endswith('_race')
+    if after_native_drain:
+        action = action.removesuffix('_race')
     from openai_codex import CodexConfig
     from ksadk.a2a.invocation_service import A2AInvocationService
     from ksadk.kernel.state import RunState
@@ -132,6 +158,24 @@ async def test_expert_kernel_owns_live_approval_and_cancel(action, monkeypatch, 
         str(Path(__file__).with_name('a2a_app_server.py')))))
     spec = request().spec.model_copy(update={'timeout_seconds': 1.0}) if action == 'timeout' else request().spec
     adapter = CodexRuntimeAdapter(client, a2a_experts=[spec], managed_a2a_bootstrap=bootstrap)
+    if after_native_drain:
+        original_interrupt = client.interrupt_active_turn
+
+        async def interrupt_after_drain(thread_id):
+            # A synchronous SDK reader can process the expert's cancellation
+            # result before the control task resumes its native interrupt RPC.
+            # Force that ordering without sleeping for an arbitrary delay.
+            thread = adapter._threads[thread_id]
+
+            async def drained():
+                while not thread.interrupted:
+                    await asyncio.sleep(0)
+
+            await asyncio.wait_for(drained(), 1)
+            assert await original_interrupt(thread_id) is False
+            return False
+
+        monkeypatch.setattr(client, 'interrupt_active_turn', interrupt_after_drain)
     stack = await kernel_stack(adapter=adapter)
     lease = await stack.lease()
     worker = AgentKernelWorker(stack.store, adapter_factory=lambda: adapter, session_events=stack.events)
