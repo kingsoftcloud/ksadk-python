@@ -119,6 +119,52 @@ def test_only_failed_messages_with_visible_chunks_are_marked_interrupted():
     assert reply.append(item(item_id="new", snapshot={"parts": [part("answer")]})) == "\n\nanswer"
 
 
+def terminal(refs, **fields):
+    envelope = item()
+    payload = {
+        key: value
+        for key, value in envelope.payload.items()
+        if key not in {"item_id", "item_kind", "snapshot"}
+    }
+    payload.update(event_type="run.completed", status="completed", output_refs=refs, **fields)
+    return envelope.model_copy(update={"event_type": "run.completed", "payload": payload})
+
+
+def test_only_an_explicit_child_reference_can_release_a_completed_public_snapshot():
+    reply = ReplyText()
+    child = {"scope_id": "nested", "parent_scope_id": "root", "metadata": {"namespace": ["step"]}}
+    ref = {"scope_id": "nested", "item_id": "item"}
+    assert reply.append(item("started", phase="final_answer", **child)) == ""
+    assert reply.append(item("updated", op="append", update=part("draft"), **child)) == ""
+    assert reply.append(item(snapshot={"parts": [part("ok"), part("tail", "b")]}, **child)) == ""
+    assert reply.append(terminal([])) == ""
+    assert reply.append(terminal([{**ref, "item_id": "other"}])) == ""
+    assert reply.append(terminal([ref], run_id="foreign")) == ""
+    assert reply.append(terminal([ref]).model_copy(update={"session_id": "other"})) == ""
+    assert reply.append(terminal([ref], parent_scope_id="nested")) == ""
+    assert reply.append(terminal([ref, {**ref, "scope_id": "unknown"}])) == ""
+    assert reply.append(terminal([ref])) == "oktail"
+    assert reply.append(terminal([ref])) == ""
+
+
+@pytest.mark.parametrize("variant", ["internal", "commentary", "partial", "orphan", "lost-scope"])
+def test_child_reference_alone_cannot_override_visibility_or_lifecycle(variant):
+    reply = ReplyText()
+    child = {"scope_id": "nested", "parent_scope_id": "root", "metadata": {"namespace": ["step"]}}
+    if variant != "orphan":
+        phase = "commentary" if variant == "commentary" else "final_answer"
+        start_fields = {**child, "metadata": {**child["metadata"]}}
+        if variant == "internal":
+            start_fields["metadata"]["visibility"] = "internal"
+        start = item("started", phase=phase, **start_fields)
+        assert reply.append(start) == ""
+    if variant != "partial":
+        if variant == "lost-scope":
+            child = {"scope_id": "nested"}
+        assert reply.append(item(**child)) == ""
+    assert reply.append(terminal([{"scope_id": "nested", "item_id": "item"}])) == ""
+
+
 def execution(event="started", *, call="private-id", metadata=None, **fields):
     return item(
         event,

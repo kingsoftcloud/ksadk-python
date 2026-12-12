@@ -30,6 +30,8 @@ class GatedReply(FakeListChatModel):
 
 
 async def progress(state):
+    if state["messages"][-1].content.startswith("nested-"):
+        return {}
     get_stream_writer()("开始 🌏")
     await asyncio.sleep(0.05)
     return {}
@@ -54,6 +56,24 @@ async def review(state):
     if last == "stream":
         reply = await GatedReply(responses=["unused"]).ainvoke(state["messages"])
         return {"messages": [reply]}
+    if last.startswith("nested-"):
+
+        async def child(inner):
+            model = FakeListChatModel(
+                responses=["delegated" if last == "nested-public" else "private-child"]
+            )
+            if last == "nested-hidden":
+                model = model.with_config(metadata={"conversation_visibility": "hidden"})
+            return {"messages": [await model.ainvoke(inner["messages"])]}
+
+        nested = StateGraph(MessagesState)
+        nested.add_node("child", child)
+        nested.add_edge(START, "child")
+        nested.add_edge("child", END)
+        result = await nested.compile().ainvoke(state)
+        if last == "nested-ignore":
+            return {}
+        return {"messages": [result["messages"][-1]]}
     if last == "wait":
         Path("waiting").touch()
         try:
@@ -93,7 +113,7 @@ graph.add_node("tools", ToolNode([save_preview], handle_tool_errors=True))
 graph.add_edge(START, "progress")
 graph.add_edge("progress", "review")
 graph.add_conditional_edges(
-    "review", lambda state: "tools" if state["messages"][-1].tool_calls else END
+    "review", lambda state: "tools" if getattr(state["messages"][-1], "tool_calls", None) else END
 )
 graph.add_edge("tools", END)
 root_agent = graph.compile()

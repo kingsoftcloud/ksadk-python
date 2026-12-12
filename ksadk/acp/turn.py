@@ -247,8 +247,15 @@ class Turn:
                 continue
             if kind.startswith("run.") and data.get("parent_scope_id"):
                 continue
-            if kind in ("run.completed", "run.canceled", "run.failed"):
-                self.done = True
+            self.done = kind in ("run.completed", "run.canceled", "run.failed")
+            if not failed and not self.stopping and (text := reply.append(event)):
+                await self.conn.session_update(
+                    session_id=self.sid,
+                    update=AgentMessageChunk(
+                        message_id=reply.message_id, content=TextContentBlock(text=text)
+                    ),
+                )
+            if self.done:
                 for update in tools.finish():
                     await self.conn.session_update(session_id=self.sid, update=update)
                 for iid in list(self.decisions):
@@ -276,11 +283,4 @@ class Turn:
                     # release the native wait without granting any capability.
                     failed = True
                     await self.cancel()
-            elif text := reply.append(event):
-                await self.conn.session_update(
-                    session_id=self.sid,
-                    update=AgentMessageChunk(
-                        message_id=reply.message_id, content=TextContentBlock(text=text)
-                    ),
-                )
         raise RuntimeError("The session closed before reaching a terminal state")

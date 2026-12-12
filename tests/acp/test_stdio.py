@@ -181,6 +181,15 @@ async def test_first_model_token_reaches_the_client_before_the_model_can_finish(
     assert peer.text(sid).endswith("again")
 
 
+async def test_child_answer_requires_public_visibility_and_a_root_output_ref(peer):
+    sid = await peer.new()
+    for mode in ("ignore", "hidden", "public"):
+        peer.updates.clear()
+        await peer.prompt(sid, "nested-" + mode)
+        assert (await peer.reply(3))["result"]["stopReason"] == "end_turn"
+        assert peer.text(sid) == ("delegated" if mode == "public" else "")
+
+
 async def test_reject_then_approve_and_verify_one_native_write(peer):
     sid = await peer.new()
     receipts = peer.project / "receipts"

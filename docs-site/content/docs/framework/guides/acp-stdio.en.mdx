@@ -76,6 +76,8 @@ Allow once to see `12 sample rows.` or reject once to see `Skipped the summary.`
 | `session/request_permission` | Only complete, reviewable LangChain HITL requests offering approval and rejection are supported. One decision covers all actions in a request. Each request requires a fresh choice. A permission result indicates that the framework consumed the decision. |
 | `session/cancel` | Interrupts the current session and waits for the native terminal event. An unconfirmed stop returns an error to avoid continuing with uncertain state. |
 
+The agent holds back subgraph deltas. If the root graph selects a public child answer, the client receives that text once when the root completes. Internal model messages and answers inherited from a checkpoint without a new write stay out of the final reply.
+
 Approvals and tool executions have separate records. Only public executions on the root LangGraph `tools` channel report a tool name and status. Execution arguments, output and exception details stay local. The example above returns text directly, so it produces only a permission record. If the run ends without a tool result, the client sees `failed` with `outcome unconfirmed`. Check for side effects before retrying.
 
 Client-supplied MCP servers, file operations, terminals, multimedia, structured forms, hosted execution and `session/load` are unsupported. Unknown approvals cannot pass automatically. Check that your client can show action names and arguments. Redact project logs before writing them to standard error. Standard output carries protocol messages only.
