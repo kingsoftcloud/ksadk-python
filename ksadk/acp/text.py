@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 from ksadk.conversations.projector import project_conversation_item
-from ksadk.events.canonical import ItemCompleted, ItemStarted, parse_runtime_event
+from ksadk.events.canonical import (
+    ItemCompleted,
+    ItemFailed,
+    ItemStarted,
+    ItemUpdated,
+    parse_runtime_event,
+)
 from ksadk.events.content import TextContent
 from ksadk.kernel.contracts import SessionEventEnvelope
 
@@ -17,6 +25,15 @@ class ReplyText:
         self.closed: set[tuple[str, str]] = set()
         self.seen: set[str] = set()
         self.last: tuple[str, str] | None = None
+        self._ids: dict[tuple[str, str], str] = {}
+
+    @property
+    def message_id(self) -> str:
+        """Use one opaque ACP ID for all chunks of a visible message."""
+        assert self.last is not None
+        if self.last not in self._ids:
+            self._ids[self.last] = uuid4().hex
+        return self._ids[self.last]
 
     def append(self, event: SessionEventEnvelope) -> str:
         payload = event.payload
@@ -35,8 +52,7 @@ class ReplyText:
         item = project_conversation_item(native, session_id=event.session_id)
         metadata = native.source.metadata
         if (
-            item.kind != "assistant_text"
-            or item.visibility != "public"
+            item.visibility != "public"
             or metadata.get("namespace")
             or metadata.get("parent_run_id")
             or metadata.get("native_item_kind") == "userMessage"
@@ -45,7 +61,30 @@ class ReplyText:
         ):
             self.closed.add(key)
             return ""
+        if isinstance(native, ItemFailed):
+            self.closed.add(key)
+            self.replacing.discard(key)
+            # A local model can fail after a visible prefix and the graph can
+            # recover. ACP cannot retract that prefix. Never send error details.
+            if self.sent.pop(key, None):
+                self.last = key
+                return "\n\n[Response interrupted.]"
+            return ""
+        if item.kind != "assistant_text":
+            self.closed.add(key)
+            return ""
         if item.operation == "replace":
+            # LangGraph allocates an empty text part before the first token.
+            # It replaces no visible content. Later clears are real revisions.
+            if (
+                key not in self.sent
+                and isinstance(native, ItemUpdated)
+                and native.source.framework == "langgraph"
+                and metadata.get("channel") == "messages"
+                and isinstance(native.update, TextContent)
+                and not native.update.text
+            ):
+                return ""
             # Replacements are mutable until the completed snapshot. ACP v1
             # has no message-replace primitive, so don't replay every rewrite.
             self.replacing.add(key)

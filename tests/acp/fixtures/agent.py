@@ -1,10 +1,12 @@
-"""Deterministic local LangGraph project for subprocess tests. Never calls a model."""
+"""Deterministic LangGraph project with no network or external model calls."""
 
 import asyncio
 import os
 from pathlib import Path
 
-from langchain_core.messages import AIMessage
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -13,6 +15,18 @@ from langgraph.types import interrupt
 
 print("project diagnostic", flush=True)
 os.write(1, b"native diagnostic\n")
+
+
+class GatedReply(FakeListChatModel):
+    async def _astream(self, *args, **kwargs):
+        yield ChatGenerationChunk(message=AIMessageChunk(content="半句🌙"))
+        try:
+            async with asyncio.timeout(8):
+                while not Path("continue").exists():
+                    await asyncio.sleep(0.01)
+        finally:
+            Path("resumed").touch()
+        yield ChatGenerationChunk(message=AIMessageChunk(content="，完成。"))
 
 
 async def progress(state):
@@ -37,6 +51,9 @@ async def save_preview(mode: str, token: str) -> str:
 async def review(state):
     prompts = [m.content for m in state["messages"] if m.type == "human"]
     last = prompts[-1]
+    if last == "stream":
+        reply = await GatedReply(responses=["unused"]).ainvoke(state["messages"])
+        return {"messages": [reply]}
     if last == "wait":
         Path("waiting").touch()
         try:

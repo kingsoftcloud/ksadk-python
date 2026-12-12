@@ -92,6 +92,33 @@ def test_invisible_item_remains_private_and_replace_streams_commit_only_once():
     assert reply.append(item(item_id="progress", snapshot={"parts": [part("ready")]})) == "ready"
 
 
+def test_only_initial_empty_model_part_is_a_streaming_placeholder():
+    reply = ReplyText()
+    meta = {"channel": "messages", "namespace": []}
+    assert reply.append(item("started", phase="final_answer", metadata=meta)) == ""
+    assert reply.append(item("updated", op="replace", metadata=meta, update=part(""))) == ""
+    assert reply.append(item("updated", op="append", metadata=meta, update=part("A"))) == "A"
+    assert reply.append(item("updated", op="replace", metadata=meta, update=part(""))) == ""
+    assert reply.append(item("updated", op="append", metadata=meta, update=part("draft"))) == ""
+    assert reply.append(item(snapshot={"parts": [part("AB")]})) == "B"
+    for channel in ("custom", "updates"):
+        reply = ReplyText()
+        meta = {"channel": channel}
+        assert reply.append(item("updated", op="replace", metadata=meta, update=part(""))) == ""
+        assert reply.append(item("updated", op="append", metadata=meta, update=part("draft"))) == ""
+        assert reply.append(item(snapshot={"parts": [part("answer")]})) == "answer"
+
+
+def test_only_failed_messages_with_visible_chunks_are_marked_interrupted():
+    reply = ReplyText()
+    error = {"code": "test", "source": "langgraph", "scope_id": "scope", "message": "private-error"}
+    assert reply.append(item("failed", item_id="empty", error=error)) == ""
+    assert reply.append(item("updated", op="append", update=part("partial"))) == "partial"
+    assert reply.append(item("failed", error=error)) == "\n\n[Response interrupted.]"
+    assert reply.append(item("failed", error=error)) == ""
+    assert reply.append(item(item_id="new", snapshot={"parts": [part("answer")]})) == "\n\nanswer"
+
+
 def execution(event="started", *, call="private-id", metadata=None, **fields):
     return item(
         event,

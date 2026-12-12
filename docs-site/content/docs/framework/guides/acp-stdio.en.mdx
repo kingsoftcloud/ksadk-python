@@ -72,7 +72,7 @@ Allow once to see `12 sample rows.` or reject once to see `Skipped the summary.`
 | Method | Behavior |
 | --- | --- |
 | `initialize`, `session/new` | One handshake per process. Multiple isolated sessions are available for a local LangGraph project with native checkpoints. |
-| `session/prompt`, `session/update` | Text prompts only. One active prompt per session. Public replies stream in chunks. Replaceable progress uses the completed snapshot. |
+| `session/prompt`, `session/update` | Text prompts only. One active prompt per session. Public model tokens stream with a stable `messageId`. Replaceable progress uses the completed snapshot. If a model fails after sending text, the agent marks the partial reply with `[Response interrupted.]`. A recovery answer gets a new ID. |
 | `session/request_permission` | Only complete, reviewable LangChain HITL requests offering approval and rejection are supported. One decision covers all actions in a request. Each request requires a fresh choice. A permission result indicates that the framework consumed the decision. |
 | `session/cancel` | Interrupts the current session and waits for the native terminal event. An unconfirmed stop returns an error to avoid continuing with uncertain state. |
 

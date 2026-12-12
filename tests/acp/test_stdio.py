@@ -153,6 +153,34 @@ async def test_text_is_streamed_once_and_history_is_scoped(peer):
         assert peer.text(sid) == "开始 🌏\n\nSeen " + expected
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_first_model_token_reaches_the_client_before_the_model_can_finish(peer, cancel):
+    sid = await peer.new()
+    await peer.prompt(sid, "stream")
+    while not peer.text(sid).endswith("半句🌙"):
+        assert (await peer.read()).get("method") == "session/update"
+    assert not (peer.project / "resumed").exists()
+    if cancel:
+        await peer.send("session/cancel", {"sessionId": sid})
+    else:
+        (peer.project / "continue").touch()
+    result = await peer.reply(3)
+    assert result["result"]["stopReason"] == ("cancelled" if cancel else "end_turn")
+    assert (peer.project / "resumed").exists()
+    assert peer.text(sid) == "开始 🌏\n\n半句🌙" + ("" if cancel else "，完成。")
+    chunks = [
+        row["update"]
+        for row in peer.updates
+        if row["update"]["sessionUpdate"] == "agent_message_chunk"
+    ]
+    progress_id, model_id = chunks[0]["messageId"], chunks[1]["messageId"]
+    assert progress_id and model_id and progress_id != model_id
+    assert all(row["messageId"] == model_id for row in chunks[1:])
+    await peer.prompt(sid, "again")
+    assert (await peer.reply(3))["result"]["stopReason"] == "end_turn"
+    assert peer.text(sid).endswith("again")
+
+
 async def test_reject_then_approve_and_verify_one_native_write(peer):
     sid = await peer.new()
     receipts = peer.project / "receipts"

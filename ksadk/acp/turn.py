@@ -279,6 +279,8 @@ class Turn:
             elif text := reply.append(event):
                 await self.conn.session_update(
                     session_id=self.sid,
-                    update=AgentMessageChunk(content=TextContentBlock(text=text)),
+                    update=AgentMessageChunk(
+                        message_id=reply.message_id, content=TextContentBlock(text=text)
+                    ),
                 )
         raise RuntimeError("The session closed before reaching a terminal state")
