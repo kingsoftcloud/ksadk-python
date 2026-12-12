@@ -38,7 +38,8 @@ on:
 
 jobs:
   artifacts:
-    runs-on: ubuntu-latest
+    # Match the Chromium CI jobs; keep the full browser gates enabled.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
@@ -86,7 +87,7 @@ jobs:
 
       - name: Build pinned frontend static assets
         env:
-          KSADK_WEB_VERSION: "0.3.22"
+          KSADK_WEB_VERSION: "0.3.25"
         run: make build-frontend
 
       - name: Verify clean release source

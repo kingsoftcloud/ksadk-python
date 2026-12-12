@@ -7,6 +7,10 @@ AG-UI is an interaction streaming transport; A2UI represents components and user
 replaces business authorization or framework checkpoints. This guide targets 0.8.7;
 see [Integration and Configuration](/en/docs/framework/guides/integration-0-8-7/) for installation and both persistence layers.
 
+## A2A execution cards
+
+Kernel runtimes that advertise AgentBlock presentation support show A2A execution cards during an AG-UI conversation and restore them from history after a reload. The built-in SDK UI negotiates this presentation automatically and uses one event projection for text, reasoning, tools, and remote cards. No additional environment variables are required. Standard AG-UI clients and agents without Kernel retain their existing rendering path.
+
 ## Minimal runnable form
 
 Install `ksadk[langgraph,agui]`. This `agent.py` uses native LangGraph and an explicit business Schema,
@@ -112,7 +116,7 @@ a matching frontend renderer, not merely an unregistered `catalogId`.
 | AG-UI | `ag-ui-protocol==1.0.0`; negotiated protocol `1.0` | Install the `agui` extra, read bootstrap, and select its declared entry such as `/agentengine/agui`. |
 | LangGraph bridge | `ag-ui-langgraph==0.0.47`, `copilotkit==0.1.96` | SDK-owned composition; do not depend on private bridge graph attributes. |
 | A2UI toolkit | `ag-ui-a2ui-toolkit==0.0.4` | Use the SDK compatibility helper to keep model calls on the active event loop. |
-| Web companion | `@kingsoftcloud/ksadk-web@0.3.18` | Inspect loaded assets; the shared Hosted UI requires a separate compatible deployment. |
+| Web companion | `@kingsoftcloud/ksadk-web@0.3.25` | Inspect loaded assets; the shared Hosted UI requires a separate compatible deployment. |
 
 Existing Responses clients can stay unchanged. Custom clients negotiate through bootstrap rather
 than assuming AG-UI is enabled for every Agent. Submit interactions with server-issued `RunId`,
@@ -144,3 +148,5 @@ Inspect generation results and retry records. Show failures to users, or use a b
 Schema form without A2UI presentation as fallback. `KSADK_A2UI_GENERATION_TIMEOUT_SECONDS` defaults
 to 20 seconds and accepts 1–120 seconds. It is not a database timeout, and increasing it does not fix
 invalid components. Never remove validation or wrap a failed result as a successful interface.
+
+Custom clients must also handle authoritative reasoning replacements; see the [AG-UI API](/en/docs/references/agent-web-api#authoritative-reasoning-snapshots) for fields and scope. Bundled Web 0.3.25 handles them without appending the complete snapshot again.

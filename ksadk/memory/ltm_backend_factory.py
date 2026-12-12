@@ -22,6 +22,11 @@ def get_long_term_memory_backend_cls(backend: str) -> type:
 
         return SqliteLTMBackend
 
+    if backend == "mem0":
+        from ksadk.memory.adk.backends.mem0_ltm_backend import Mem0LTMBackend
+
+        return Mem0LTMBackend
+
     if backend == "http":
         from ksadk.memory.adk.backends.http_ltm_backend import HttpLTMBackend
 
@@ -33,5 +38,5 @@ def get_long_term_memory_backend_cls(backend: str) -> type:
         return SdkLTMBackend
 
     raise ValueError(
-        f"Unsupported long term memory backend: {backend}. Available: local, http, sdk"
+        f"Unsupported long term memory backend: {backend}. Available: local, http, sdk, mem0"
     )

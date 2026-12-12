@@ -19,6 +19,7 @@ from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
+from sqlalchemy import event as sa_event
 from sqlalchemy import text
 
 from ksadk.harness.engine.postgres_checkpointer import (
@@ -441,13 +442,32 @@ async def test_adk_first_setup_and_write_share_one_operation_budget(
             # Preparation and the write must receive one shared deadline. The
             # separate cancellation cleanup budget is not write time.
             assert operation_budgets == [service.db_budget.write_operation_seconds]
+            assert not service._active_connections
+            # SQLAlchemy shields AsyncConnection.close() during cancellation.
+            # The driver must already be closed, even if pool checkin is pending.
+            if service._checked_out_drivers:
+                for drivers in service._checked_out_drivers.values():
+                    assert all(driver.is_closed() for driver in drivers)
+                returned = asyncio.Event()
+
+                def checked_in(_connection, _record):
+                    if not service._checked_out_drivers:
+                        returned.set()
+
+                engine = service.db_engine.sync_engine
+                sa_event.listen(engine, "checkin", checked_in)
+                try:
+                    await asyncio.wait_for(returned.wait(), service.db_budget.cleanup_seconds)
+                finally:
+                    sa_event.remove(engine, "checkin", checked_in)
             assert asyncio.get_running_loop().time() - started < (
                 service.db_budget.write_operation_seconds
                 + service.db_budget.cleanup_seconds
                 + 0.5
             )
-            assert not service._active_connections
             assert not service._checked_out_drivers
+            assert not service._driver_owners
+            assert service.db_engine.pool.checkedout() == 0
     finally:
         await service.close()
 
@@ -728,5 +748,74 @@ async def test_langgraph_sleep_pool_exhaustion_and_cancel_reuse(postgres_dsn: st
         with pytest.raises(asyncio.CancelledError):
             await task
         assert await saver.aget_tuple({"configurable": {"thread_id": uuid4().hex}}) is None
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_read_recovers_after_consecutive_statement_timeouts(
+    postgres_dsn: str, monkeypatch
+) -> None:
+    budget = DatabaseBudget(read_sql_seconds=0.15, checkpoint_read_operation_seconds=4)
+    saver, pool = await create_bounded_postgres_saver(postgres_dsn, budget=budget)
+    config = {"configurable": {"thread_id": uuid4().hex, "checkpoint_ns": ""}}
+    checkpoint = empty_checkpoint()
+    checkpoint["channel_values"] = {"messages": [os.urandom(1_200_000)]}
+    checkpoint["channel_versions"] = {"messages": "1"}
+    original = AsyncPostgresSaver.aget_tuple
+    pids = []
+
+    async def interrupted(db, *args, **kwargs):
+        async with db._cursor() as cur:
+            pids.append(cur.connection.info.backend_pid)
+            if len(pids) <= 2:
+                await cur.execute("SELECT pg_sleep(.5)")
+        return await original(db, *args, **kwargs)
+
+    try:
+        await saver.aput(config, checkpoint, {"source": "input", "step": 0}, {"messages": "1"})
+        monkeypatch.setattr(AsyncPostgresSaver, "aget_tuple", interrupted)
+        saved = await saver.aget_tuple(config)
+        assert len(set(pids)) == len(pids) == 3
+        assert saved.checkpoint["id"] == checkpoint["id"]
+        assert saved.checkpoint["channel_values"] == checkpoint["channel_values"]
+        assert not saver.lock.locked()
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_timeout_retry_limits_and_cancellation(postgres_dsn: str, monkeypatch) -> None:
+    saver, pool = await create_bounded_postgres_saver(postgres_dsn)
+    config = {"configurable": {"thread_id": uuid4().hex}}
+    timeout = psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+    cancelled = psycopg.errors.QueryCanceled("canceling statement due to user request")
+    calls = 0
+
+    async def fail(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise error
+
+    monkeypatch.setattr(AsyncPostgresSaver, "aget_tuple", fail)
+    try:
+        for error, attempts in (
+            (timeout, 4),
+            (cancelled, 1),
+            (asyncio.CancelledError(), 1),
+            (psycopg.errors.SyntaxError(), 1),
+            (psycopg.OperationalError(), 2),
+        ):
+            calls = 0
+            with pytest.raises(type(error)):
+                await saver.aget_tuple(config)
+            assert calls == attempts
+
+        error = timeout
+        calls = 0
+        saver.db_budget = DatabaseBudget(checkpoint_read_operation_seconds=0.05)
+        with pytest.raises(TimeoutError):
+            await saver.aget_tuple(config)
+        assert calls == 1
     finally:
         await pool.close()

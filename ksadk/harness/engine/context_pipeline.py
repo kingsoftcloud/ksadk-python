@@ -97,7 +97,7 @@ class EngineContextPipeline:
             messages = messages[:-1]
         # 长任务方案 §9：recall_memory_and_knowledge——规划前检索长期 Memory，
         # 命中以 system 段注入（planner 按 history_system 高优先级保留）。
-        messages = self._recall_memory(run, messages) + messages
+        messages = (await asyncio.to_thread(self._recall_memory, run, messages)) + messages
         window, source = self._resolve_window(run)
         plan = self._plan_context(run, messages, current_input=current_input)
         self._emit_planned(run, plan, window, source)
@@ -940,7 +940,7 @@ class EngineContextPipeline:
         )
         # 长任务方案 §6.4 主动压缩步骤 2：压缩前受控 Memory Flush——
         # 被压缩历史先经提取管线落长期 Memory（审计事件并入事件流）。
-        memory_candidate_refs = self._flush_memory_before_compaction(run, head)
+        memory_candidate_refs = await asyncio.to_thread(self._flush_memory_before_compaction, run, head)
         before_tokens = sum(count_tokens(m.content) for m in messages)
         # G3 二期 §3.2.3 摘要链：run 内多次压缩逐代链接——上一次记录的摘要
         # 作为本次合并输入，previous_compaction_id 形成链。

@@ -39,6 +39,34 @@ from ksadk.memory.policy import MemoryEvaluation
 from ksadk.memory.providers.local_sqlite import SqliteMemoryProvider
 from ksadk.memory.retrieval import MemoryReranker, MemorySemanticScorer
 
+
+def _credentialed_provider(provider_ref: str) -> Any:
+    """装配需要凭证的 LTM provider（sdk/http/mem0），凭证取自环境变量。
+
+    未知 provider 名直接报错：静默回退到本地 SQLite 会让部署方以为远程记忆
+    已生效，实际数据写进了无法跨 Pod 共享的本地库。
+    """
+    from ksadk.memory.provider_adapter import LegacyMemoryAdapter
+    from ksadk.memory.service import LongTermMemoryService
+
+    allowed = {"sdk", "http", "mem0"}
+    if provider_ref not in allowed:
+        raise HarnessMemoryError(
+            f"未知 memory provider_ref={provider_ref!r}；允许 {sorted(allowed | {'local-sqlite'})}"
+        )
+    service = LongTermMemoryService.from_env(backend=provider_ref)
+    if provider_ref == "mem0":
+        cfg = service.backend_config or {}
+        if not (
+            str(cfg.get("api_key") or "").strip()
+            and str(cfg.get("memory_id") or "").strip()
+            and str(cfg.get("base_url") or "").strip()
+        ):
+            raise HarnessMemoryError(
+                "mem0 provider 缺少必需环境变量（MEM0_BASE_URL / MEM0_API_KEY / MEM0_MEMORY_ID）"
+            )
+    return LegacyMemoryAdapter(service)
+
 #: MemoryScope（PCM）→ Harness memory_policy scope allowlist 值。
 _SCOPE_MAP: dict[str, str] = {
     "user": "user",
@@ -119,6 +147,32 @@ class HarnessMemoryRuntime:
             db_path=db_path, tenant_id=tenant_id, workspace_id=workspace_id
         )
         coordinator = MemoryCoordinator(provider, tenant_id=tenant_id, workspace_id=workspace_id)
+        return cls(coordinator, **kwargs)
+
+    @classmethod
+    def from_policy(
+        cls, spec: Any, *, tenant_id: str = "local", workspace_id: str = "local", **kwargs: Any
+    ) -> "HarnessMemoryRuntime | None":
+        """按 ``HarnessSpec.memory_policy`` 装配运行时；未启用返回 ``None``。
+
+        ``provider_ref`` 只选择 provider，凭证仍来自运行时环境变量：``local-sqlite``
+        走本地 SQLite，其余（sdk/http/mem0）复用 ``LongTermMemoryService`` 的
+        环境装配并经 ``LegacyMemoryAdapter`` 适配到 MemoryProvider 协议。
+        """
+        policy = getattr(spec, "memory_policy", None)
+        if policy is None or not getattr(policy, "enabled", False):
+            return None
+        provider_ref = str(getattr(policy, "provider_ref", "") or "local-sqlite").strip().lower()
+        if provider_ref in {"local-sqlite", "local", "sqlite"}:
+            import os
+            db_path = str(os.environ.get("KSADK_MEMORY_DB_PATH") or "").strip() or ":memory:"
+            return cls.local_sqlite(
+                db_path=db_path, tenant_id=tenant_id, workspace_id=workspace_id, **kwargs
+            )
+        provider = _credentialed_provider(provider_ref)
+        coordinator = MemoryCoordinator(
+            provider, tenant_id=tenant_id, workspace_id=workspace_id
+        )
         return cls(coordinator, **kwargs)
 
     @property

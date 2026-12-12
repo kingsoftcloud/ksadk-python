@@ -63,5 +63,6 @@ class _WireState:
     text_content: str = ""
     text_items: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     reasoning_content: str = ""
+    reasoning_items: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     tool_calls_started: set[str] = field(default_factory=set)
     tool_calls_completed: set[str] = field(default_factory=set)

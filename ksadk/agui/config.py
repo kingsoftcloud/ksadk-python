@@ -12,6 +12,7 @@ AGUI_PACKAGE_VERSION = "1.0.0"
 AGUI_LANGGRAPH_VERSION = "0.0.47"
 COPILOTKIT_VERSION = "0.1.96"
 AGUI_TEXT_MESSAGE_SNAPSHOT_NAME = "ksadk.text_message_snapshot"
+AGUI_REASONING_MESSAGE_SNAPSHOT_NAME = "ksadk.reasoning_message_snapshot"
 
 _REQUIRED_DISTRIBUTIONS = {
     "ag-ui-protocol": AGUI_PACKAGE_VERSION,
@@ -97,6 +98,7 @@ __all__ = [
     "AGUI_PACKAGE_VERSION",
     "AGUI_PROTOCOL_VERSION",
     "AGUI_TEXT_MESSAGE_SNAPSHOT_NAME",
+    "AGUI_REASONING_MESSAGE_SNAPSHOT_NAME",
     "COPILOTKIT_VERSION",
     "agui_dependencies_available",
     "agui_dependency_errors",

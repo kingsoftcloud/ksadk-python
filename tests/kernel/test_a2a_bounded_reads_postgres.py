@@ -8,7 +8,7 @@ import pytest
 from types import SimpleNamespace
 
 from ksadk.a2a.runtime_approval import KernelA2AApprovalResolver, approval_id, approval_target
-from ksadk.events.canonical import ItemCompleted, SourceRef
+from ksadk.events.canonical import ItemCompleted, ItemSnapshotReplaced, SourceRef
 from ksadk.events.canonical_store import RuntimeEventStore, runtime_event_envelope
 from ksadk.events.content import ContentSnapshot, DataContent, ToolCallContent
 from ksadk.events.run_authority import RunEventAuthority, bind_run_event_authority
@@ -123,14 +123,15 @@ async def test_recovered_waiter_uses_exact_resolution_without_replay(pg_store, m
     assert len(delivered) == 1 and delivered[0].outcome == "approved"
 
 
-async def test_native_trigger_queries_tool_facts_without_graph_values(pg_store, monkeypatch):
+@pytest.mark.parametrize("event_cls", [ItemCompleted, ItemSnapshotReplaced])
+async def test_native_trigger_queries_tool_facts_without_graph_values(pg_store, monkeypatch, event_cls):
     from ksadk.a2a.langgraph_tool_runtime import ManagedLangGraphTools
 
     await seed_values(pg_store)
     guard = await acquire_guard(pg_store)
     events = PostgresFencedSessionEventStore(pg_store)
     authority = RunEventAuthority(events, session_id=SESSION, run_id="run-1", guard=guard)
-    event = ItemCompleted(
+    event = event_cls(
         schema_version=2,
         event_id="native-tool",
         seq=0,
@@ -156,8 +157,13 @@ async def test_native_trigger_queries_tool_facts_without_graph_values(pg_store, 
 
         async def bounded(*args, **kwargs):
             assert kwargs.get("item_kinds") == ["tool_call"], "trigger fetched opaque state"
+            assert kwargs.get("event_types") == ["item.started", "item.completed", "item.snapshot_replaced"]
             return await original(*args, **kwargs)
 
+        async def no_replay(*args, **kwargs):
+            raise AssertionError("small A2A proof query opened a full replay cursor")
+
+        monkeypatch.setattr("ksadk.sessions.postgres_service._TimedConnection.fetch_replay", no_replay)
         monkeypatch.setattr(events, "read_runtime", bounded)
         monkeypatch.setattr(
             "ksadk.a2a.langgraph_tool_runtime.native_tool_call_id", lambda: "native-call"

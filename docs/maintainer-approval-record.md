@@ -1,6 +1,6 @@
 # KsADK 公开候选审批记录
 
-Candidate only: source synchronization for 0.8.9; this does not authorize PyPI publication. No role approval is carried forward from 0.8.8.
+Candidate only: source synchronization for 0.8.10; this does not authorize PyPI publication. No role approval is carried forward from 0.8.9.
 
 ## Required Approval Decisions
 
@@ -9,7 +9,7 @@ Candidate only: source synchronization for 0.8.9; this does not authorize PyPI p
 | License | Apache-2.0 |
 | Python repository | kingsoftcloud/ksadk-python |
 | Web UI repository | kingsoftcloud/ksadk-web |
-| Python package version | 0.8.9 |
+| Python package version | 0.8.10 |
 | Public docs URL | https://kingsoftcloud.github.io/ksadk-python/ |
 | Package metadata repository URL | https://github.com/kingsoftcloud/ksadk-python |
 | Package metadata documentation URL | https://kingsoftcloud.github.io/ksadk-python/ |
@@ -23,62 +23,46 @@ Candidate only: source synchronization for 0.8.9; this does not authorize PyPI p
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: candidate runtime source `d67e146e90c39f5397fe0ac8f16c61463db04f17`, version 0.8.9; verification is recorded below, and publication approval is resolved from the real PR sign-offs under the policy below.
-- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.22`, source `ba6e90fd28bb1625a8c8036b4e6cc8e8e9e90d5f`; consumed by ksadk-python runtime source `d67e146e90c39f5397fe0ac8f16c61463db04f17` without a new npm publication.
+- `ksadk-python`: public candidate runtime source `efe17c6ff04856ea27d8ebd9bbf7b59a506aaa39`, version 0.8.10; final approval binds the exact final head of PR #132. Later documentation/evidence commits do not replace final-head verification or sign-off.
+- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.25`, frozen source `aa66c2115aeffc0f923e16fbb2fc00a03fa4dfdf`; independently released from reviewed Web main through Trusted Publishing. SDK candidates pin its npm integrity and both distribution digests.
 
 ## Verification and Review Scope
 
 Branch protection and publish environment must be verified against `.github/BRANCH_PROTECTION.md` before merge or publication.
 
-Review the final source snapshot, legacy history preservation, progress filtering, framework streaming and compaction, multi-knowledge-base bindings, existing chat/Tunnel/AG-UI/A2UI/A2A/MCP boundaries, documentation, artifact provenance and fresh test evidence. Actual preproduction acceptance must use the final candidate wheel. Local tests are not represented as cloud deployment acceptance.
+本轮公开候选仅在 [PR #132](https://github.com/kingsoftcloud/ksadk-python/pull/132) 准备。源码以当前内部候选为准，保留 GitHub main 的 RuntimeAdapter TUI 和 Sandbox 修复，纳入 mem0 后端、Harness provider 配置、普通 Runtime 召回/轮次保存及有界流收尾。新增 `timeline-v1` 稀疏历史、思考独立读取和旧视图回退；Web 0.3.25 按能力协商启用时间线和思考按需读取，保留旧模式回退。旧 Session/checkpoint、Memory namespace、云端用户 ID 编码及既有聊天/Tunnel/AG-UI/A2UI/A2A/OAuth/API key MCP 能力均在回归范围内；不复制旧版本测试数字作为当前验收。
 
-## 0.8.9 验证记录与发布处置
+当前签核状态全部为 Pending。最终 `make public-preflight` 完整预检、文档构建、两份发行包构建与冷安装、源码/制品一致性、真实数据库和预发结果记录在同一个 PR 及其 CI/artifact；源码中的本节是审核范围，不能代替真实执行记录。真实预发验收必须使用最终 wheel，OAuth 与 A2A 分阶段，复用实例并保留旧 Session/checkpoint，不操作生产。尚缺真实服务条件的场景必须单独列明，不能用本地 fixture 充当云端验收。
 
-2026-12-02，候选运行时代码 `c33cd6886c8bfaead4ee291b793bf6c5ac41bd30` 通过完整 source-sync 公开预检及 29 项 GitHub 检查。公开回归为 707 passed / 0 skipped；取消与存储专项为 176 passed / 0 skipped，使用真实本地 PostgreSQL 和 SQLite。候选 wheel SHA256 为 `3ca96b5d327d94aee2a51a8cba33c2f513e35ba1ea125ceceb096167366e065f`。
+## Known Limitations and Required Decisions
 
-复用三个预发 Agent，验证了聊天、真实 API key MCP、旧 session/checkpoint 保留、快照分页与会话隔离、AG-UI 流式/回放/去重/取消、模型生成 A2UI 表单及校验恢复、有审批的 A2A 委托、带 TLS/鉴权/断线重连的 Tunnel MCP/HTTP 工具、RunAgent 传输回退和无 Kernel 普通 Agent。OAuth MCP 与 A2A 分阶段验证；最终 wheel 实际执行授权复用及 SearchApis/GetApiDefinition，首次浏览器授权在同轮前一候选完成，两者的 24 个 OAuth runtime Python 文件逐字节一致。未操作生产资源。
+- Web 0.3.23 的分组历史排序、AG-UI 思考快照消费及同轮重复助手图标已由 [ksadk-web #63](https://github.com/kingsoftcloud/ksadk-web/pull/63) 修复；审批恢复后较早本地输入移动到末尾的边界由 [ksadk-web #64](https://github.com/kingsoftcloud/ksadk-web/pull/64)、[#65](https://github.com/kingsoftcloud/ksadk-web/pull/65) 修复。[0.3.25](https://github.com/kingsoftcloud/ksadk-web/pull/67) 增加长会话恢复、内部快照过滤、审批续答、A2A 卡片顺序及下载链接修复。最终 SDK wheel 必须核验 npm 来源、Hosted UI/Studio 资源和预发页面；验收以本 PR 最终 head、CI 和制品记录为准。
+- SDK 已修复 AG-UI 思考收尾快照重复追加，按内容片段去重、续写或仅替换所属消息；协议切换及旧历史读取仍在回归范围内。
+- 预发实测保留 94 页、1,381 项旧历史；聊天、AG-UI/RunAgent 切换、A2UI 校验/刷新/续答、隔离的 A2A 和 OAuth/API key MCP、Tunnel 双通道及无 Kernel 场景分别验证。历史并发验收曾触发一次 A2A 原生工具确认超时，原失败记录保留。回归已定位并修复通知锁跨数据库读取、无关事件放大确认查询和小查询走完整回放的问题；原生确认保留 15 秒无发布进展及单次读取上限，持续发布的积压不按记录丢失处理；原生审批及身份校验不变。新的并发预发结果与最终 wheel/CI 绑定记录在本 PR，不能用隔离通过替代并发验收或承诺所有环境的性能。
+- Codex A2A 取消回归定位到原生流已确认中断并清理句柄、中断 RPC 随后返回未运行的竞态。修复仅接受已有流中断确认，保留未知/未确认语义，并由 Kernel 清理待审批/待输入和持久化取消终态；确定顺序的回归纳入公开门禁。
+- RuntimeAdapter TUI 当前支持聊天、工具事件、思考/正文替换和取消。遇到待审批或恢复交互会明确提示并请求取消，不自动批准；这类交互继续使用本地 Web。原有 Web 的 OAuth、审批及恢复接口保留。
+- mem0 网关后端提供写入与检索，不声明版本化更新、TTL 或硬删除能力。自动保存属于 best-effort，聊天完成不是记忆抽取/可检索的证明；切换 backend 不自动迁移旧数据。
+- 2026-12-12 对最终 Studio npm 锁重新执行 audit：12 high、4 moderate、5 low、0 critical。本轮仅更新 Web 固定版本和 integrity，其他依赖锁不变；具体 advisory 作为 PR 审阅材料。测试通过不等于风险接受，0.8.9 的单次处置不自动批准 0.8.10。
+- 本轮未配置可用的云端长期记忆实例，延续用户明确限定的 ID 上限、旧分区、本地持久化与协议验证范围；不声明真实云端记忆 CRUD 或 mem0 召回已通过。
+- 不将 SDK 与 Server/Harness OAuth 实现文件镜像作为互通前置；SDK 侧协议、安全和恢复检查仍必须通过，真实托管授权以预发结果为准。
 
-上述记录属于 2026-12-02 的运行时基线及其 wheel，不代表后续 OAuth 增量已在三个预发 Agent 重跑。2026-12-04 纳入 OAuth 修复来源 `d67e146e90c39f5397fe0ac8f16c61463db04f17`：端点采用受校验的服务方元数据，本地授权和刷新更新元数据并复用注册客户端，回调绑定各事务的元数据快照。最低 Python、SDK 版本、依赖、Web 版本及其余能力入口保持不变。
+Maintainer、Security reviewer、Release owner 可以由同一位具备仓库 Write/Maintain/Admin 权限的非 PR 作者明确承担。对最终 head 留一条真实签核评论，再按现有保护完成独立 Approve 和合并。不能代填 Approved，不能用签核放行失败的机器检查；签核后新增提交须重新绑定最终 SHA。
 
-新增元数据安全、客户端复用及托管 runtime IO 回归进入公开导出与公开测试门禁，中英文手册同步说明发现、刷新及配套平台要求。当前增量的真实测试与完整预检结果在同一 PR 独立记录，不把旧 wheel 的字节一致性证明或真实预发结果移作新 wheel 验收。Server Broker 也须支持相同的元数据端点语义，SDK 升级不代替平台发布；配套差异须在发布审核中明确。最终 head 必须重新签核，旧 SHA 的评论无效。
-
-2026-12-04 本轮 Web 来源升级到已发布 0.3.22。验收 wheel 来自公开候选 `96509d6f87f68434a48fe03cddea362c0c50fb57`，SHA256 为 `360be9b50193ae965cfc2720b5f9db57a63181d812ce4b2d4d953684462e92dc`；其 1,385 个运行时 Python 文件与前一 OAuth 候选逐字节一致。三个既有预发 Runtime 均实际替换 SDK，逐文件核验 1,917 个运行时资源；没有新增 Runtime，保留 Session/checkpoint 数据库配置和旧消息。
-
-本轮已实测普通聊天、AG-UI、原生审批、模型生成 A2UI 的校验/提交/刷新恢复、真实 API key MCP、OAuth 首次授权及缓存复用、两种 MCP 混用、RunAgent 传输配置、无 Kernel 场景、Tunnel 的 TLS/鉴权/MCP/HTTP/断开重连，以及两个候选 Runtime 间经审批的真实 A2A 调用。OAuth 与 A2A 分阶段执行，A2A 阶段明确关闭 OAuth/API key 工具。正式 npm 包随 wheel 提供的 UI 还通过仅监听回环地址的隔离入口连接预发 API 验收；托管外壳是独立构建，不用入口文件哈希推断其 npm 依赖版本，也不把更新 SDK 当作已更新共用外壳。
-
-长会话样本有 30 条消息、4,039 个事件。五次首屏接口中位数约 446 ms、P95 约 793 ms；正式 wheel 页面点击到首屏显示约 1.27 秒，支持继续加载历史。完整读取 41 页约 7 MB 数据中位数约 35 秒，包含主动加入的 20 秒限流间隔，不能将该数字当作页面首屏耗时。一次快速读取触发预发 HTTP 429，降速复测无重复事件。MCP 混用首次尝试出现 `MCP_TOOL_OUTCOME_UNKNOWN`，没有自动重放原操作；独立只读查询及另一轮真实新授权/RunAgent 续跑通过，先前 API key 搜索保持仅执行一次。失败证据仍保留，不用后续成功覆盖。
-
-本轮本地验证为 121 项版本/构建门禁测试、78 项 Node 测试、611 项前端组件测试；干净 Python 3.12 安装后 OAuth 元数据/runtime IO 47 项通过，依赖一致性检查通过。主包和兼容包构建、twine check、制品审计及文档站构建通过。一次 source-sync 预检记录为 824 passed / 1 failed / 0 skipped，失败断言要求 SDK 本地 OAuth 与配套 Server 的两个实现文件逐字节相同；该结果不是预发授权或工具调用失败。
-
-随后按 SDK 范围复核：托管 SDK 通过版本化 Broker 协议接入平台，本地 Broker 的客户端、回调和最小授权范围策略独立维护，文件镜像不是互通约定。将上述文件比较替换为 SDK 行为回归：显式客户端回调不被重写、回环回调保留、仅对既有受信 IAM 配置使用共享注册回调、接受请求范围及身份范围、拒绝未请求的额外高权限范围。元数据端点安全、本地授权恢复、托管 runtime IO、签名绑定和网络防护检查继续保留。不修改 SDK 运行时代码或 Server/Harness 策略，不以放宽权限、跳过失败或人工签核代替验证。最终 head 的完整预检与 CI 结果在同一 PR 汇总；前述历史数字不作为新 head 的通过结论。
-
-### 合并前必须明确的决定
-
-- Maintainer 需核对 SDK OAuth 行为回归、托管协议检查和最终实测，不要求本地与平台 Broker 的策略实现文件相同。Web 0.3.22 的本轮取消测试显示正常“已请求取消本次运行”提示，权威事件为 `run.canceled`；旧 0.3.21 通用失败提示不再作为本候选的必填风险接受项。
-- Security reviewer 需对 2026-12-04 固定依赖锁的 npm audit 告警给出处置结论：12 high、4 moderate、5 low、0 critical。测试通过不代表接受安全风险。
-- Release owner 需确认 0.8.9、上述已验收运行时代码、两个 Python 发行名及复用 Web 0.3.22。正式 tag 必须指向已审核并合入 GitHub main 的提交。
-
-合并前，获授权且有本仓库 Write/Maintain/Admin 权限的非 PR 作者，在本 PR 的 Conversation 按模板发布真实签核评论。可由同一人明确承担三个角色。评论绑定最终 PR head 的完整 SHA、版本、角色及下列安全告警的处置结论；不同意时不得照抄 Approved，应要求先修复。仍按现有分支保护完成独立审核和合并。人工签核不能放行失败的机器门禁。
-
-发布 workflow 会读取实际评论及权限，核对已合并 PR、main 归属、合并树与已签核 head 一致、全部要求的 CI 成功，再于首次上传前重新核验。它在 runner 临时目录生成已签核记录，通过原有 `check_approval_record.py` 门禁，并归档 GitHub 审批凭据；不把签核写回源码、不增加合并后收尾提交，也不需要手动更新旧 `KSADK_APPROVED_SOURCE_COMMIT` 仓库变量。源码中的 Pending 表示尚未把人工批准静态写入文件，不代表可绕过审批。没有真实签核、旧 head、权限不足、缺少告警处置、撤回或拒绝均阻止发布。
-
-正式发布仍须明确执行，保留既有 PyPI environment 审批。实际签核、main/tag、制品和工作流执行记录保存在 GitHub Release 及审批证据中，不为记录发布日期另开源码 PR。
+发布继续使用仓库既有可信 GitHub workflow 和 `pypi` environment 审批。工作流从真实评论生成外置审批记录、在上传前重新核验并归档，不要求合并后补源码 PR；本次 SDK 候选准备不创建 Python tag/Release、不上传 Python 包；Web 0.3.25 已由独立可信 workflow 发布。
 
 ## GitHub Sign-Off Policy
 
-`hosted-ui-cancel-notice` 是 0.3.21 历史基线的限制标识。本轮 0.3.22 实测取消提示正常，已从当前必填接受项移除；历史签核不自动批准新候选。
-
-`studio-npm-audit-20261204`：接受本次审阅的 Studio 固定依赖锁告警处置（12 high、4 moderate、5 low，0 critical；具体 advisory 见 PR 审阅材料）。这是人工安全决定，不由测试结果自动推定，不能复用 2026-12-02 的告警接受记录。
+`studio-npm-audit-20261211`：本轮固定 npm 锁的告警处置决定（12 high、4 moderate、5 low、0 critical）。签核人必须实际审核并作出接受/修复决定；历史批准不沿用。
 
 ```json
 {
   "schema_version": 1,
   "repository": "kingsoftcloud/ksadk-python",
-  "version": "0.8.9",
-  "pull_request": 127,
-  "runtime_source": "d67e146e90c39f5397fe0ac8f16c61463db04f17",
+  "version": "0.8.10",
+  "pull_request": 132,
+  "runtime_source": "efe17c6ff04856ea27d8ebd9bbf7b59a506aaa39",
   "required_limitations": [
-    "studio-npm-audit-20261204"
+    "studio-npm-audit-20261211"
   ],
   "required_checks": [
     "CodeQL",
@@ -121,6 +105,10 @@ Review the final source snapshot, legacy history preservation, progress filterin
 | Maintainer | Pending | Pending | Pending |
 | Security reviewer | Pending | Pending | Pending |
 | Release owner | Pending | Pending | Pending |
+
+## Historical 0.8.9 Record
+
+0.8.9 已发布，实际审批、发布和数据库专项记录归档于 [v0.8.9 Release](https://github.com/kingsoftcloud/ksadk-python/releases/tag/v0.8.9)。该版本批准不适用于 0.8.10。
 
 ## Historical 0.8.8 Record
 

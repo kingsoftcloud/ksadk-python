@@ -73,7 +73,7 @@ class LongTermMemory(BaseMemoryService, BaseModel):
     """
 
     backend: Union[
-        Literal["local", "http", "sdk"],
+        Literal["local", "http", "sdk", "mem0"],
         BaseLongTermMemoryBackend,
     ] = "local"
 
@@ -257,9 +257,9 @@ class LongTermMemory(BaseMemoryService, BaseModel):
         if "index" in backend_config and backend_name != "local":
             backend_config.pop("index", None)
 
-        if backend_name not in {"local", "http", "sdk"}:
+        if backend_name not in {"local", "http", "sdk", "mem0"}:
             raise ValueError(f"Unsupported long-term memory backend: {backend_name}")
-        normalized_backend = cast(Literal["local", "http", "sdk"], backend_name)
+        normalized_backend = cast(Literal["local", "http", "sdk", "mem0"], backend_name)
         return cls(
             backend=normalized_backend,
             backend_config=backend_config,

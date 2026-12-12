@@ -406,6 +406,8 @@ PUBLIC_TEST_TARGETS += tests/packaging/test_alias_distribution.py
 PUBLIC_TEST_TARGETS += tests/a2ui/test_official_wire.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_public_run_cancellation.py
 PUBLIC_TEST_TARGETS += tests/agui/test_protocol_contract.py
+PUBLIC_TEST_TARGETS += tests/agui/test_agent_block_projection.py
+PUBLIC_TEST_TARGETS += tests/agui/test_reasoning_snapshot_projection.py
 PUBLIC_TEST_TARGETS += tests/agui/test_native_cold_resume.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_declarations.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_local.py
@@ -415,11 +417,18 @@ PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_model_context.py::test_text_
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_catalog.py tests/test_mcp_oauth_extension.py tests/test_mcp_oauth_transport.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_documented_graph.py
 PUBLIC_TEST_TARGETS += tests/a2a/test_workload_token_public_compat.py
+PUBLIC_TEST_TARGETS += tests/a2a/test_langgraph_trigger_backpressure.py tests/a2a/test_langgraph_tool_runtime.py tests/codex/test_a2a_runtime.py
 PUBLIC_TEST_TARGETS += tests/runners/test_adk_a2a_stream_review.py
 PUBLIC_TEST_TARGETS += tests/events/adapters/test_adk.py
 PUBLIC_TEST_TARGETS += tests/agui/test_foreground_local_interactions.py
 PUBLIC_TEST_TARGETS += tests/memory/test_agent_user_scope_id.py tests/memory/test_memory_namespace_compat.py
 PUBLIC_TEST_TARGETS += tests/test_check_approval_record.py tests/test_resolve_release_approval.py
+PUBLIC_TEST_TARGETS += tests/cli/test_run_interactive.py tests/runtime/test_semantic_control_events.py
+PUBLIC_TEST_TARGETS += tests/runtime/test_memory_runtime_sync.py
+PUBLIC_TEST_TARGETS += tests/server/test_history_timeline_contract.py
+PUBLIC_TEST_TARGETS += tests/server/test_ui_bootstrap_agui.py
+PUBLIC_TEST_TARGETS += tests/tui/test_runtime_runner.py tests/tui/test_runtime_runner_integration.py
+PUBLIC_TEST_TARGETS += tests/unit/memory/test_mem0_backend_hardening.py tests/unit/memory/test_mem_ksmem_custom_runtime.py
 
 public-status:
 	@echo "==> internal worktree"
@@ -526,9 +535,9 @@ docs-site-dev:
 
 public-test: sync-ksadk-web-static build-studio-static
 	@echo "==> test"
-	@# The SDK compatibility tests explicitly exercise the optional Managed engine.
+	@# The compatibility gates exercise Managed engines and Codex A2A transport.
 	@# Native cold-install tests separately reject all agent-framework imports.
-	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a
+	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a --extra codex
 	@uv run --no-sync pytest $(PUBLIC_TEST_TARGETS)
 
 public-sync-ksadk-web-static: sync-ksadk-web-static

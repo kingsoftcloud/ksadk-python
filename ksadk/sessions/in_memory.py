@@ -26,6 +26,7 @@ from ksadk.sessions.base import (
     checkpoint_resume_identity,
     generate_id,
 )
+from ksadk.sessions.history_state import compact_history_state
 from ksadk.sessions.history_tool_refs import tool_facts, with_tool_ref
 
 
@@ -251,7 +252,7 @@ class InMemorySessionService(BaseSessionService):
             result = []
             used = 0
             for idx in indices:
-                event = events[idx]
+                event = compact_history_state(events[idx])
                 size = len(json.dumps([event.content, event.metadata], ensure_ascii=False).encode())
                 deferred = size > byte_limit
                 inline_bytes = 1024 if deferred else size + 1024

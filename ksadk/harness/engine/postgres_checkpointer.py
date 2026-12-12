@@ -61,6 +61,14 @@ class CheckpointCommitUnknown(RuntimeError):
         )
 
 
+def _read_statement_timeout(exc: BaseException | None) -> bool:
+    # PostgreSQL also uses 57014 for an explicit user cancellation.
+    if getattr(exc, "sqlstate", None) != "57014":
+        return False
+    message = getattr(getattr(exc, "diag", None), "message_primary", None)
+    return "statement timeout" in str(message or exc).lower()
+
+
 def _commit_outcome_uncertain(exc: Exception) -> bool:
     """Only transport/timeout failures can hide a successful COMMIT."""
     current: BaseException | None = exc
@@ -204,7 +212,11 @@ def bounded_postgres_saver_class() -> Any:
                         raise
                     finally:
                         try:
-                            if not configured:
+                            # Retrying a large read on the same stalled socket can
+                            # consume the remaining budget without making progress.
+                            if not configured or (
+                                not write and _read_statement_timeout(original_error)
+                            ):
                                 await conn.close()
                             elif not conn.closed:
                                 deadline = self._cleanup_deadlines.get(current)
@@ -334,22 +346,27 @@ def bounded_postgres_saver_class() -> Any:
                 thread_id = args[0] if args else kwargs["thread_id"]
                 raise CheckpointCommitUnknown(thread_id, "", "adelete_thread") from exc
 
-        async def _run_read(self, operation: Any) -> Any:
-            # A read can wait behind a legitimate 30s checkpoint write. Its
-            # whole deadline includes that queue, acquisition, SQL, cleanup
-            # and at most one new checkout; it never encloses graph/tool work.
+        async def _run_read(self, operation: Any, *, single_checkpoint: bool = False) -> Any:
+            # Queueing, backoff and all checkouts share one deadline. Only
+            # fetching a single large snapshot gets extra timeout retries.
             async with asyncio.timeout(self.db_budget.checkpoint_read_operation_seconds):
-                try:
-                    return await operation()
-                except Exception as exc:
-                    if not is_transient_session_backend_failure(exc):
-                        raise
-                    await asyncio.sleep(0.2)
-                    return await operation()
+                attempt = 0
+                while True:
+                    attempt += 1
+                    try:
+                        return await operation()
+                    except Exception as exc:
+                        timed_out = _read_statement_timeout(exc)
+                        if getattr(exc, "sqlstate", None) == "57014" and not timed_out:
+                            raise
+                        limit = 4 if single_checkpoint and timed_out else 2
+                        if attempt >= limit or not is_transient_session_backend_failure(exc):
+                            raise
+                        await asyncio.sleep(0.2 * 2 ** (attempt - 1))
 
         async def aget_tuple(self, *args: Any, **kwargs: Any) -> Any:
             read = super().aget_tuple
-            saved = await self._run_read(lambda: read(*args, **kwargs))
+            saved = await self._run_read(lambda: read(*args, **kwargs), single_checkpoint=True)
             from ksadk.runtime.langgraph_checkpoint_view import fresh_checkpoint_view
 
             return fresh_checkpoint_view(args[0] if args else kwargs["config"], saved)

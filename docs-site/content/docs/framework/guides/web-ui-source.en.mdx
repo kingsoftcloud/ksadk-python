@@ -33,7 +33,7 @@ Studio source is included in the public export. Static assets are generated at b
 make sync-ksadk-web-static
 
 # Assert the version pinned in the current source manifest
-make sync-ksadk-web-static KSADK_WEB_VERSION=0.3.22
+make sync-ksadk-web-static KSADK_WEB_VERSION=0.3.25
 ```
 
 <Callout type="warning" title="Do not pull GitHub latest release at wheel build time">
@@ -50,7 +50,7 @@ For local development, explicitly set `KSADK_WEB_TARBALL=/absolute/path/package.
 `make build` and `make build-wheel` consume pinned `ksadk-web` assets, build React Studio from its dependency lock, and then build the wheel. Internal and public Git trees use the same path:
 
 ```bash
-make build-wheel KSADK_WEB_VERSION=0.3.22
+make build-wheel KSADK_WEB_VERSION=0.3.25
 ```
 
 Wheel users do not need to compile the frontend. The universal wheel does not include framework dependencies or native toolchains; fully disconnected installation also needs an appropriate dependency wheelhouse.
@@ -59,7 +59,7 @@ Wheel users do not need to compile the frontend. The universal wheel does not in
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `KSADK_WEB_VERSION` | manifest-pinned `0.3.22` | Version assertion; a release update also updates the source manifest, Studio dependency and lock |
+| `KSADK_WEB_VERSION` | manifest-pinned `0.3.25` | Version assertion; a release update also updates the source manifest, Studio dependency and lock |
 | `KSADK_WEB_TARBALL` | empty | Explicit local npm archive; bypasses the release pin while retaining safety checks and recording actual hashes |
 | `KSADK_WEB_REGISTRY` | `https://registry.npmjs.org` | Registry for Studio npm commands; the SDK archive URL is pinned by the manifest |
 

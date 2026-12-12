@@ -133,6 +133,9 @@ class MemoryPolicy(_SpecModel):
 
     enabled: bool = False
     scopes: tuple[str, ...] = Field(default=("session",), max_length=5)
+    #: 运行期 memory provider 选择（local-sqlite / sdk / http / mem0）。
+    #: 只做选择，不含凭证；凭证始终来自运行时环境变量。
+    provider_ref: str = Field(default="local-sqlite", min_length=1, max_length=64)
     core_block_refs: tuple[str, ...] = Field(default=(), max_length=16)
     max_resident_blocks: int = Field(default=8, ge=1, le=64)
     write_requires_source: bool = True

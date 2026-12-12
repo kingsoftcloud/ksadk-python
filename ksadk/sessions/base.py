@@ -418,6 +418,8 @@ class SessionEventQuery:
     from_start: bool = False
     order_by_seq: bool = False
     receipt_only: bool = False
+    history_timeline: bool = False
+    history_snapshot_seq_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -585,7 +587,9 @@ class BaseSessionService(abc.ABC):
         self, query: SessionEventQuery, *, byte_limit: int,
     ) -> list[tuple[SessionEvent, bool]]:
         """Compatibility reader for backends without a native manifest query."""
-        events = await self.query_events(query)
+        from ksadk.sessions.history_state import compact_history_state
+
+        events = [compact_history_state(e) for e in await self.query_events(query)]
         return [(event, len(json.dumps([event.content, event.metadata],
                                        ensure_ascii=False).encode()) > byte_limit)
                 for event in events]

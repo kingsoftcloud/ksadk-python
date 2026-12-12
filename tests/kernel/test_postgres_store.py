@@ -79,6 +79,33 @@ async def expire_lease(store, lease):
     )
 
 
+@pytest.mark.parametrize("candidate", ["active", "other"])
+async def test_activation_poll_skips_fenced_writer_then_recovers(pg_store, candidate):
+    lease = await pg_store.acquire_activation(lease_request("active"))
+    async with pg_store._pool.acquire() as writer:
+        async with writer.transaction():
+            await writer.fetchval(
+                "SELECT fencing_token FROM kernel_activations WHERE activation_id=$1 FOR SHARE",
+                lease.activation_id,
+            )
+            # A poll cannot block behind a running append or change its fence.
+            with pytest.raises(InvalidCommandError):
+                await asyncio.wait_for(
+                    pg_store.acquire_activation(lease_request(candidate)), timeout=1.0
+                )
+            assert await writer.fetchval(
+                "SELECT fencing_token FROM kernel_activations WHERE activation_id=$1",
+                lease.activation_id,
+            ) == lease.fencing_token
+    renewed = await pg_store.acquire_activation(lease_request("active"))
+    assert renewed.fencing_token == lease.fencing_token
+    with pytest.raises(InvalidCommandError):
+        await pg_store.acquire_activation(lease_request("other"))
+    await expire_lease(pg_store, renewed)
+    takeover = await pg_store.acquire_activation(lease_request("other"))
+    assert takeover.fencing_token == lease.fencing_token + 1
+
+
 async def test_kernel_and_interaction_fixtures_have_independent_reset_tables(pg_store, postgres_backend):
     other, _ = postgres_backend
     schema = await pg_store._pool.fetchval("SELECT current_schema()")

@@ -7,6 +7,7 @@ from typing import Any
 
 from ksadk.conversations.runtime_persistence import ensure_conversation_session
 from ksadk.kernel.contracts import AgentControlCommand
+from ksadk.kernel.conversation_input import is_responses_attachment_turn
 from ksadk.sessions.invocation_identity import identity_native_user_id
 
 
@@ -76,6 +77,8 @@ async def prepare_worker_identity(
     # Use the same owner snapshot we just authorized; do not look up the
     # session again after a concurrent deletion/recreation could replace it.
     resolved_agent_id = (
-        canonical_session.agent_id if command.source.kind == "agui" else fallback_agent_id
+        canonical_session.agent_id
+        if command.source.kind == "agui" or is_responses_attachment_turn(command)
+        else fallback_agent_id
     )
     return canonical_session.user_id, invocation_identity, resolved_agent_id

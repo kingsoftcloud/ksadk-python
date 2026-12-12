@@ -135,6 +135,16 @@ class AGUIKernelMixin:
                 return
             async for _, envelope in stream.events:
                 if envelope.family == "control":
+                    # A start interrupted before the first runtime event has
+                    # no native terminal frame. Close only this admitted run.
+                    if (envelope.event_type == "control.run_transition"
+                            and envelope.run_id == target_run
+                            and envelope.payload.get("state") == "interrupted"):
+                        yield RunErrorEvent(
+                            message="Run interrupted. Check the conversation before retrying.",
+                            code="RUN_INTERRUPTED",
+                        )
+                        return
                     if (envelope.event_type.startswith("mcp.authorization.")
                             and envelope.run_id == target_run):
                         # OAuth waits use an independent control extension,
@@ -215,6 +225,18 @@ class AGUIKernelMixin:
                 if envelope.family != "runtime" or envelope.family_version != 2:
                     continue
                 event = parse_runtime_event(envelope.payload)
+                # A trusted AgentBlock renderer requests the durable item lane
+                # on this same response. Ordinary AG-UI clients keep the flat
+                # projection. Never export private items or continuation state.
+                presentation = (input.forwarded_props or {}).get("ksadk.presentation")
+                if (isinstance(presentation, dict)
+                        and presentation.get("profile") == "agent-block-v1"
+                        and event.run_id == target_run
+                        and event.event_type.startswith(("item.", "run."))
+                        and event.source.metadata.get("conversation_visibility",
+                            event.source.metadata.get("visibility")) not in {"internal", "hidden"}
+                        and not event.source.metadata.get("native_reconciliation_required")):
+                    yield CustomEvent(name=SESSION_EVENT_NAME, value=envelope.model_dump(mode="json"))
                 if event.source.metadata.get("native_reconciliation_required"):
                     yield RunErrorEvent(
                         message="Submission outcome requires reconciliation before retry",

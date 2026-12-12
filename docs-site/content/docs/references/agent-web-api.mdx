@@ -218,15 +218,15 @@ AgentId、UserId、SessionId 等用于定位资源，不代替身份认证和授
 
 | 参数 | 位置 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `HistoryView` | body | `string / null` | 否 | `null` | 设为 items-v1 使用快照事件项分页；省略时保留原消息投影。 |
-| `ItemCursor` | body | `string / null` | 否 | `null` | 服务返回的不透明游标，长度 1–768；要求 items-v1，不能与 AfterSeqId/BeforeSeqId 混用。 |
-| `ContentPart` | body | `string / null` | 否 | `null` | 可选 inbox，读取输入内容分块；要求 ContentSeqId。 |
-| `ContentSeqId` | body | `integer / null` | 否 | `null` | 读取大内容的事件序号，最小 1；同时传入原 HistoryEpoch、SnapshotSeqId 和 items-v1，不得与游标或序号边界混用。 |
-| `ContentOffset` | body | `integer / null` | 否 | `null` | 分块偏移，0 ≤ 值 < 2147483647；要求 ContentSeqId。 |
+| `HistoryView` | body | `string / null` | 否 | `null` | 可选 items-v1（快照事件项分页）或 timeline-v1（稀疏时间线、思考按需加载）；省略时保留原消息投影。 |
+| `ItemCursor` | body | `string / null` | 否 | `null` | 服务返回的不透明游标，长度 1–768；要求 items-v1 或 timeline-v1，不能与 AfterSeqId/BeforeSeqId 混用。 |
+| `ContentPart` | body | `string / null` | 否 | `null` | 可选 inbox（输入内容分块）或 reasoning（思考内容，要求 timeline-v1）；同时要求 ContentSeqId。 |
+| `ContentSeqId` | body | `integer / null` | 否 | `null` | 读取大内容的事件序号，最小 1；同时传入原 HistoryEpoch、SnapshotSeqId 和所用 HistoryView，不得与游标或序号边界混用。 |
+| `ContentOffset` | body | `integer / null` | 否 | `null` | 普通内容为字符偏移，reasoning 内容为上页 NextReasoningAfterSeqId（首次为 0）；0 ≤ 值 < 2147483647，要求 ContentSeqId。 |
 | `AgentId` | body | `string / null` | 否 | `null` | 目标 Agent 标识。 |
 | `UserId` | body | `string / null` | 否 | `null` | 逻辑用户标识；访问范围仍受认证身份约束。 |
 | `SessionId` | body | `string` | 是 | `—` | 会话标识。 |
-| `AfterSeqId` | body | `integer / null` | 否 | `null` | 只读取该序号之后的事件或消息。 最小 0。 |
+| `AfterSeqId` | body | `integer / null` | 否 | `null` | 只读取该序号之后的事件或消息，最小 0；timeline-v1 不支持此参数。 |
 | `BeforeSeqId` | body | `integer / null` | 否 | `null` | 只读取该序号之前的事件或消息。 最小 1。 |
 | `Limit` | body | `integer` | 否 | `50` | 最多返回条数。 最小 1；最大 200。 |
 | `IncludeReasoning` | body | `boolean` | 否 | `false` | 是否包含可返回的推理内容。 |
@@ -248,6 +248,36 @@ CursorSource、HistoryEpoch、SnapshotSeqId 应沿用上次响应，不自行生
 
 items-v1 返回 Items、NextItemCursor、HasMore、LatestSeqId、HistoryEpoch 和 SnapshotSeqId。每项包含 ItemId、InvocationId、SeqId、EventType、Event；大内容可返回 ContentRef，按同一快照读取 ContentChunk 与 NextContentOffset。带回服务端返回的游标和历史版本，不自行拼接。历史来源或快照失效时按 HTTP 409 重载。
 
+
+#### 稀疏时间线与思考内容
+
+Web 0.3.25 在 `GetAgentUiBootstrap` 返回 `Capabilities.HistoryRead.Timeline=true` 时选择 `timeline-v1`。该模式用于向前读取更早历史。先检查 `ListSessionEvents` 返回的 `HistoryViews`；支持该模式的持久化后端会包含 `timeline-v1`。时间线合并相邻的正文追加片段，保留工具调用顺序；思考项只返回 `ReasoningRef.SeqId`，正文由独立内容请求加载，不随首屏传输全部思考增量。原始事件和旧分页接口保留。
+
+```json
+{"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","Limit":50}
+```
+
+响应仍包含 `Items`、`NextItemCursor`、`HasMore`、`HistoryEpoch`、`SnapshotSeqId` 和 `LatestSeqId`。首次时间线读取的 `LatestSeqId` 是快照末端位置；不要用最后一条可见项的序号替代它作为实时续订位置。继续向前翻页时使用服务端返回的 `NextItemCursor`，并保留原历史上下文；不可与 `items-v1` 的游标混用。
+
+需要展示某个思考项时，使用它的 `ReasoningRef.SeqId`：
+
+```json
+{"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","HistoryEpoch":"<响应中的 HistoryEpoch>","SnapshotSeqId":100,"ContentPart":"reasoning","ContentSeqId":2,"ContentOffset":0}
+```
+
+示例中的 `SnapshotSeqId`、`ContentSeqId` 必须替换为同一响应中的实际值。返回字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `ContentSeqId` | integer | 原思考项锚点序号。 |
+| `ContentPart` | string | 固定为 reasoning。 |
+| `ReasoningPatches` | array | 按事件顺序返回的补丁，每项为 Op 和 Parts。 |
+| `ReasoningPatches[].Op` | string | snapshot 清空并替换全部 parts；append 在指定 part 末尾追加；replace 替换指定 part。 |
+| `ReasoningPatches[].Parts` | array | 有序的 [part_id, value] 二元组；文本值为字符串，非文本值为 null。 |
+| `NextReasoningAfterSeqId` | integer / null | 下一页读取位置；非 null 时作为下一请求的 ContentOffset，继续使用同一锚点和快照。null 表示读取完成。 |
+
+内容请求只返回服务允许公开的思考；不会返回 internal/hidden 内容或其他用户的会话。`IncludeReasoning` 用于原消息投影；时间线正文通过显式 `ContentPart=reasoning` 请求读取。不支持时间线的后端、或持久化降级时，首次请求可回退为 `items-v1`，客户端以返回的 `HistoryView` 为准；已有时间线游标/内容引用不能跨来源续用，HTTP 409 时清空旧引用并重载。无效模式或参数组合返回 HTTP 422。
+
 ### 读取会话事件
 
 `POST /agentengine/api/v1/ListSessionEvents`
@@ -266,7 +296,7 @@ items-v1 返回 Items、NextItemCursor、HasMore、LatestSeqId、HistoryEpoch �
 | `EventTypes` | body | `array<string>` | 否 | `[]` | 按事件类型过滤；空数组表示不按类型过滤。 |
 | `Offset` | body | `integer / null` | 否 | `null` | 结果偏移量，从 0 开始。 最小 0。 |
 | `Limit` | body | `integer` | 否 | `200` | 最多返回条数。 最小 1；最大 2000。 |
-| `AfterSeqId` | body | `integer / null` | 否 | `null` | 只读取该序号之后的事件或消息。 最小 0。 |
+| `AfterSeqId` | body | `integer / null` | 否 | `null` | 只读取该序号之后的事件或消息，最小 0；timeline-v1 不支持此参数。 |
 | `BeforeSeqId` | body | `integer / null` | 否 | `null` | 只读取该序号之前的事件或消息。 最小 1。 |
 | `EventOrder` | body | `string / null` | 否 | `null` | 事件排列顺序。 |
 | `CursorSource` | body | `string / null` | 否 | `null` | 使用服务端上次返回的游标来源。 取值 runtime, control。 |
@@ -801,6 +831,23 @@ Rating 只接受 up 或 down。ResponseId 应对应当前会话的实际助手�
 RunAgentInput 中的 messages 为消息数组；tools 为工具描述；context 为上下文数组；forwardedProps 为扩展属性。threadId 用于关联会话，runId 用于标识运行。不要把 AG-UI runId 与其他协议的 InvocationId 随意互换。
 
 AG-UI 不可用时，应按初始化声明选择允许的聊天传输；不能只改 URL 就认为服务已经具备交互、恢复或 OAuth 能力。
+
+### 思考内容的权威快照
+
+普通续写使用 `REASONING_MESSAGE_CONTENT.delta`。当模型更正已有思考内容时，服务发送 `CUSTOM` 事件 `ksadk.reasoning_message_snapshot`，用于替换所属思考消息，而非追加一份正文。
+
+```json
+{"type":"CUSTOM","name":"ksadk.reasoning_message_snapshot","value":{"version":1,"threadId":"session-example","runId":"run-example","messageId":"reasoning-example","content":"更正后的完整思考内容"}}
+```
+
+| value 字段 | 类型 | 用途 |
+| --- | --- | --- |
+| `version` | `integer` | 当前为 `1`。 |
+| `threadId` / `runId` | `string` | 限定当前会话及运行；不匹配时忽略。 |
+| `messageId` | `string` | 标识已开始的思考消息，只替换其思考内容。 |
+| `content` | `string` | 完整快照，可为空字符串；替换旧内容，不追加。 |
+
+未知或尚无所属消息的快照不能覆盖其他消息、工具或用户输入。内置 Web 0.3.25 已处理该事件；自建客户端需要按上述作用域实现替换。
 
 ## 公共返回对象
 

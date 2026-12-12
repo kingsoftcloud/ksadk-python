@@ -28,6 +28,7 @@ DOCUMENTATION_URL = "https://kingsoftcloud.github.io/ksadk-python/"
 DEFAULT_OUTPUT_DIR = Path("/tmp/ksadk-python-export-candidate")
 
 CURATED_DOCS: set[str] = {
+    "docs/AGUI远程智能体卡片协议.md",
     "docs/adk-multi-version-compat.md",
     "docs/maintainer-approval-record.md",
     "docs/public-release-workflow.md",
@@ -120,6 +121,15 @@ SCRIPT_EXPORT_FILES = {
 }
 
 PUBLIC_TEST_FILES = {
+    "tests/agui/test_agent_block_projection.py",
+    # Preserve both sides of the 0.8.10 Memory / interactive Runtime sync.
+    "tests/cli/test_run_interactive.py",
+    "tests/runtime/test_semantic_control_events.py",
+    "tests/runtime/test_memory_runtime_sync.py",
+    "tests/tui/test_runtime_runner.py",
+    "tests/tui/test_runtime_runner_integration.py",
+    "tests/unit/memory/test_mem0_backend_hardening.py",
+    "tests/unit/memory/test_mem_ksmem_custom_runtime.py",
     # Preserve package identities when pytest collects the full public suite.
     "tests/contracts/__init__.py",
     "tests/interaction/__init__.py",
@@ -139,6 +149,7 @@ PUBLIC_TEST_FILES = {
     "tests/conversations/test_langgraph_compacted_model_history.py",
     "tests/events/adapters/test_langgraph.py",
     "tests/kernel/test_history_projection.py",
+    "tests/kernel/test_internal_snapshot_postgres.py",
     "tests/kernel/test_kernel_http_ingress.py",
     "tests/kernel/test_postgres_store.py",
     "tests/resource_runtime/test_contracts.py",
@@ -152,6 +163,7 @@ PUBLIC_TEST_FILES = {
     "tests/server/test_runtime_executor_routes.py",
     "tests/test_builder_requirements_merge.py",
     "tests/test_deepagents_integration.py",
+    "tests/test_hidden_history_state.py",
     "tests/test_langgraph_values_history_postgres.py",
     "tests/test_mcp_oauth_local.py",
     "tests/test_mcp_oauth_metadata.py",
@@ -239,6 +251,8 @@ PUBLIC_TEST_FILES = {
     "tests/test_framework_db_budget_postgres.py",
     "tests/test_history_cache_postgres.py",
     "tests/test_history_items_postgres.py",
+    "tests/test_history_timeline_postgres.py",
+    "tests/server/test_history_timeline_contract.py",
     "tests/test_history_items_local.py",
     "tests/test_history_tool_refs.py",
     "tests/test_mainline_history_merge_postgres.py",
@@ -455,6 +469,7 @@ PUBLIC_PROTOCOL_TEST_FILES = {
     'tests/a2a/test_langgraph_managed.py',
     'tests/a2a/test_langgraph_process_recovery.py',
     'tests/a2a/test_langgraph_tool_runtime.py',
+    'tests/a2a/test_langgraph_trigger_backpressure.py',
     'tests/a2a/test_local_managed_network.py',
     'tests/a2a/test_managed_a2a_card.py',
     'tests/a2a/test_managed_bootstrap.py',
@@ -523,6 +538,7 @@ PUBLIC_PROTOCOL_TEST_FILES = {
     'tests/agui/test_streamed_tool_projection.py',
     'tests/agui/test_terminal_outcomes.py',
     'tests/agui/test_text_snapshot_projection.py',
+    'tests/agui/test_reasoning_snapshot_projection.py',
     'tests/builders/test_managed_a2a_entrypoint.py',
     'tests/cli/test_a2a_register_hosted.py',
     'tests/cli/test_cmd_a2a_runtime_adapter.py',

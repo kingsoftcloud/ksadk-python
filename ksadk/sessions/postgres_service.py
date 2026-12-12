@@ -26,6 +26,12 @@ from ksadk.sessions._postgres_tables import (
     KSADK_PG_STATES_TABLE,
     pg_tool_receipts_table,
 )
+from ksadk.sessions._postgres_timeline import (
+    DETAIL_TYPES,
+    reasoning_events_sql,
+    timeline_candidates,
+    timeline_visible,
+)
 from ksadk.sessions._postgres_tool_receipts import _PostgresToolReceiptMixin
 from ksadk.sessions.base import (
     CANONICAL_EVENT_STORAGE_CAPABILITIES,
@@ -49,6 +55,11 @@ from ksadk.sessions.db_budget import (
 )
 from ksadk.sessions.errors import HistoryProjectionBudgetExceeded, SessionBackendUnavailable
 from ksadk.sessions.history_budget import CURRENT_HISTORY_READ_BUDGET
+from ksadk.sessions.history_state import (
+    history_state_sql,
+    postgres_raw_content_sql,
+    restore_postgres_snapshot,
+)
 from ksadk.sessions.history_tool_refs import with_tool_ref
 from ksadk.sessions.model_history import READING_MODEL_HISTORY
 
@@ -253,6 +264,38 @@ def _message_projection_filter(clauses: list[str], prefix: str = "") -> None:
         f"COALESCE(({event})->'source'->'metadata'->>'channel','')='values' AND "
         f"COALESCE(({event})->'source'->>'protocol','')='' AND "
         f"COALESCE(({event})->'source'->'metadata'->>'protocol','')='')")
+
+
+def _model_history_content() -> str:
+    """Keep event positions for compaction without transferring display-only frames."""
+    # A single graph state can be megabytes of TOASTed JSONB. Project the
+    # root once per row and keep the subquery from being flattened. Direct
+    # paths avoid copying the entire runtime_event for each predicate.
+    return """
+        (SELECT CASE
+          WHEN event_type IN ('item.started', 'item.updated', 'item.snapshot_replaced', 'item.completed')
+            AND body#>>'{runtime_event,event_type}'=event_type
+            AND body#>>'{runtime_event,schema_version}'='2'
+            AND NOT body ?| ARRAY['parts', 'text', 'role']
+            AND NOT coalesce(metadata_json, '{}'::jsonb) ? 'agent_input'
+            AND (
+              (event_type<>'item.completed' AND body#>>'{runtime_event,item_kind}' IN ('message', 'reasoning'))
+              OR (body#>>'{runtime_event,item_kind}'='data'
+                  AND body#>>'{runtime_event,source,framework}'='langgraph'
+                  AND body#>>'{runtime_event,source,metadata,channel}' IN ('values', 'updates')
+                  AND coalesce(body#>>'{runtime_event,source,metadata,conversation_visibility}',
+                               body#>>'{runtime_event,source,metadata,visibility}') IN ('hidden','internal')
+                  AND coalesce(body#>>'{runtime_event,source,protocol}','')=''
+                  AND coalesce(body#>>'{runtime_event,source,metadata,protocol}','')='')
+            )
+          THEN CASE WHEN EXISTS (
+            SELECT 1 FROM jsonb_object_keys(body) AS key
+            WHERE key NOT IN ('runtime_event', 'session_event')
+          ) THEN (body - 'runtime_event'::text) - 'session_event'::text
+          ELSE '{}'::jsonb END
+          ELSE body END
+         FROM (SELECT content_json #> '{}' AS body OFFSET 0) AS replay_row)
+    """
 
 
 def _message_projection_content() -> str:
@@ -1005,7 +1048,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         await self._ensure_schema()
         # seq 过滤先应用,再对结果集应用"最新 N 条" offset/limit 语义。
         conditions = ["namespace = $1", "session_id = $2"]
-        if READING_MODEL_HISTORY.get():
+        model_history = READING_MODEL_HISTORY.get()
+        if model_history:
             # Legacy progress bodies are display-only. Filter before the replay
             # cursor fetches JSON, preserving unknown message and control types.
             conditions.append("LOWER(BTRIM(event_type)) IS DISTINCT FROM 'progress'")
@@ -1018,7 +1062,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             params.append(before_seq_id)
             conditions.append(f"seq_id < ${len(params)}")
         where_clause = " AND ".join(conditions)
-        content = _message_projection_content()
+        content = _model_history_content() if model_history else _message_projection_content()
         compact = content != "content_json"
         selected_content = f"({content}) AS content_json" if compact else content
         async with self._connection() as connection:
@@ -1085,6 +1129,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                         body_bytes = await self._precheck_history_body(connection, candidate, params)
                 if bounded:
                     rows = await connection.fetch_history_page(query, *params, estimated_bytes=body_bytes)
+                elif model_history and limit is None:
+                    rows = await connection.fetch_replay(query, *params, batch_size=128)
                 else:
                     fetch = connection.fetch_replay if limit is None else connection.fetch
                     rows = await fetch(query, *params)
@@ -1103,17 +1149,23 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         # Keep both bounds directly indexable even when one end is open.
         # Oversize rows cost only their manifest in the page budget. Small
         # rows that do not fit this page remain eligible on the following page.
-        sql = f"""
-            WITH candidates AS (
+        candidates = timeline_candidates(KSADK_PG_EVENTS_TABLE) if query.history_timeline else f"""
+            candidates AS (
                 SELECT id, session_id, author, event_type, timestamp, seq_id,
                        invocation_id, content_json, metadata_json, history_body_bytes, history_tool_facts
                 FROM {KSADK_PG_EVENTS_TABLE}
                 WHERE namespace=$1 AND session_id=$2 AND seq_id>$3::bigint AND seq_id<$4::bigint
                 ORDER BY seq_id {direction} LIMIT $5
+            )
+        """
+        sql = f"""
+            WITH {candidates}, classified AS (
+                SELECT *, {history_state_sql(postgres=True)} AS state_content FROM candidates OFFSET 0
             ), sized AS (
-                SELECT *, coalesce(history_body_bytes, octet_length(content_json::text)::bigint
-                        + octet_length(metadata_json::text)) AS body_bytes
-                FROM candidates
+                SELECT *, CASE WHEN state_content IS NOT NULL THEN octet_length(state_content::text)::bigint + 2
+                               ELSE coalesce(history_body_bytes, octet_length(content_json::text)::bigint
+                                     + octet_length(metadata_json::text)) END AS body_bytes
+                FROM classified
             ), windowed AS (
                 SELECT *, sum(CASE WHEN body_bytes > $6 THEN 0 ELSE body_bytes END)
                            OVER (ORDER BY seq_id {direction}) AS inline_bytes
@@ -1124,8 +1176,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                    CASE WHEN body_bytes > $6 THEN coalesce(history_tool_facts,
                        ksadk_history_tool_facts(event_type, content_json, metadata_json))
                    END AS tool_facts,
-                   CASE WHEN body_bytes <= $6 THEN content_json END AS content_json,
-                   CASE WHEN body_bytes <= $6 THEN metadata_json END AS metadata_json,
+                   CASE WHEN body_bytes <= $6 THEN coalesce(state_content, content_json) END AS content_json,
+                   CASE WHEN body_bytes <= $6 AND state_content IS NULL THEN metadata_json END AS metadata_json,
                    NULL AS state_delta_json
             FROM windowed WHERE inline_bytes <= $6
             ORDER BY seq_id ASC
@@ -1135,13 +1187,36 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         end = 2**31
         lower = min(query.after_seq_id or 0, end)
         upper = end if query.before_seq_id is None else min(query.before_seq_id, end)
+        parameters = (self.namespace, query.session_ids[0], lower, upper, query.limit, byte_limit)
+        if query.history_timeline:
+            snapshot = query.history_snapshot_seq_id
+            parameters += (min(16384, max(2048, query.limit * 128)), upper - 1 if snapshot is None else snapshot)
         async with self._connection() as connection:
-            rows = await connection.fetch(
-                sql, self.namespace, query.session_ids[0], lower, upper,
-                query.limit, byte_limit,
-            )
+            rows = await connection.fetch(sql, *parameters)
         return [(with_tool_ref(self._event_from_row(row), self._json_to_dict(row["tool_facts"])),
                  row["deferred"]) for row in rows]
+
+    async def get_history_reasoning_events(
+        self, session_id: str, anchor: int, after: int, snapshot: int, limit: int,
+    ) -> list[tuple[int, str, str | None, dict]]:
+        await self._ensure_schema()
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                reasoning_events_sql(KSADK_PG_EVENTS_TABLE),
+                self.namespace, session_id, anchor, after, snapshot, list(DETAIL_TYPES), limit,
+            )
+        return [(row["seq_id"], row["event_type"], row["op"], self._json_to_dict(row["body"]))
+                for row in rows]
+
+    async def has_history_timeline_events(self, session_id: str, before: int) -> bool:
+        await self._ensure_schema()
+        async with self._connection() as connection:
+            return bool(await connection.fetchval(
+                f"SELECT EXISTS(SELECT 1 FROM {KSADK_PG_EVENTS_TABLE} e "
+                f"WHERE namespace=$1 AND session_id=$2 AND seq_id<$3 "
+                f"AND {timeline_visible(KSADK_PG_EVENTS_TABLE)})",
+                self.namespace, session_id, before,
+            ))
 
     async def get_history_item_content(
         self, session_id: str, seq_id: int, offset: int, limit: int,
@@ -1153,7 +1228,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             # PostgreSQL text cannot reach this character offset.
             return "", None
         await self._ensure_schema()
-        legacy_slice = ("substring(('[' || content_json::text || ',' || metadata_json::text || ']') "
+        legacy_slice = (f"substring(('[' || ({postgres_raw_content_sql()})::text || ',' || "
+                        "metadata_json::text || ']') "
                         "FROM $4::integer + 1 FOR $5::integer)")
         async with self._connection() as connection:
             if self._item_chunks_readable is None:
@@ -2316,7 +2392,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             session_id=row["session_id"],
             author=row["author"],
             event_type=row["event_type"],
-            content=cls._json_to_dict(row["content_json"]),
+            content=restore_postgres_snapshot(cls._json_to_dict(row["content_json"])),
             timestamp=float(row["timestamp"]),
             state_delta=cls._json_to_dict(row["state_delta_json"]),
             seq_id=int(row["seq_id"] or 0),

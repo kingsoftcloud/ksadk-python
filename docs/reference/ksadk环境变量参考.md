@@ -374,9 +374,12 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | `KSADK_LTM_AUTO_SAVE` | Conversations runtime | 否 | SDK LTM 已绑定时为 `true` | 无 | 否 | 平台 / 开发者 | 否 | 是否在每轮完成后 best-effort 镜像 user/assistant 文本到记忆库。只接受布尔语义：`true/false`、`1/0`、`on/off`。 |
 | `KSADK_LTM_AMBIENT_ENABLED` | Conversations runtime | 否 | `true` | 无 | 否 | 平台 / 开发者 | 否 | 是否允许 runtime 自动加载长期记忆上下文。 |
 | `KSADK_LTM_AMBIENT_POLICY` | Conversations runtime | 否 | `on_demand` | 无 | 否 | 平台 / 开发者 | 否 | 长期记忆 ambient context 策略：`on_demand/always/disabled`。 |
-| `MEM0_API_KEY` | OpenClaw memory backend | 条件必传 | 未设置 | 无 | 是 | 平台 Secret | 否 | 选择 `mem0` memory backend manifest 时需要。 |
-| `MEM0_USER_ID` | OpenClaw memory backend | 条件必传 | 未设置 | 无 | 否 | 平台 / 用户上下文 | 否 | 选择 `mem0` memory backend manifest 时需要。 |
-| `MEM0_BASE_URL` | OpenClaw memory backend | 条件必传 | 未设置 | 无 | 否 | 平台 | 否 | 选择 `mem0` memory backend manifest 时需要。 |
+| `KSADK_KSMEM_SCENE_ID` | SDK 长期记忆 | 否 | 未设置 | `KSADK_LTM_SCENE_ID` 优先 | 否 | 平台 / 开发者 | 否 | KSmem 场景 ID 兼容值，优先于 `KSMEM_SCENE_ID`。 |
+| `KSMEM_SCENE_ID` | SDK 长期记忆 | 否 | `_sys_general` | 上述两个场景变量优先 | 否 | 平台 / 开发者 | 否 | 平台注入的 KSmem 场景 ID。 |
+| `MEM0_MEMORY_ID` | SDK mem0 backend | 条件必传 | 未设置 | 无 | 否 | 平台 / 开发者 | 否 | mem0 实例 ID；与 `MEM0_BASE_URL`、`MEM0_API_KEY` 同时非空才自动选择 mem0；显式 backend 与 KSmem 绑定优先。 |
+| `MEM0_API_KEY` | SDK mem0 / OpenClaw memory backend | 条件必传 | 未设置 | 无 | 是 | 平台 Secret | 否 | SDK mem0 网关 API key，使用 `Authorization: Token`；选择该后端时必传。 |
+| `MEM0_USER_ID` | SDK mem0 / OpenClaw memory backend | 条件必传 | 未设置 | 无 | 否 | 平台 / 用户上下文 | 否 | SDK 中仅在调用缺少用户 ID 时兜底；多用户应用传入可信用户身份。OpenClaw 需求以目标插件为准。 |
+| `MEM0_BASE_URL` | SDK mem0 / OpenClaw memory backend | 条件必传 | 未设置 | 无 | 否 | 平台 / 开发者 | 否 | mem0 网关根地址，实际部署使用 HTTPS；与 API key 和实例 ID 一起配置。 |
 | `MEMORY_BACKEND_MANIFEST` | OpenClaw memory backend | 条件必传 | 未设置 | 无 | 否 | 平台 / 开发者 | 否 | OpenClaw memory backend manifest，声明 `backend_type` 及其连接配置；视 `backend_type` 不同，对应 backend 专有变量（例如 `mem0` 的 `MEM0_*`）条件必传。 |
 
 ## 9. 知识库

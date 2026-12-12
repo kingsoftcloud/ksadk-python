@@ -36,21 +36,23 @@ agentengine run -i
 agentengine web . --no-open
 ```
 
-## 0.8.9：能力与接入
+## 0.8.10：能力与接入
 
-0.8.9 要求 Python 3.12+，内置 Web companion 为 `0.3.22`。
-下表介绍本版本能力；安装前核对 GitHub Release 与两个 PyPI 发行包的版本。
+0.8.10 要求 Python 3.12+，内置 Web companion 升级至 `0.3.25`。实际发布状态以 GitHub Release 和 PyPI 为准，候选准备不触发发布。
 
-[0.8.8 升级指南](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/upgrade-0-8-8/)说明 Tunnel 迁移、Memory 历史兼容、依赖选择和聊天传输配置。0.8.9 新增长会话快照分页与内容分块、模型上下文压缩和多知识库检索，并修复 OAuth 恢复竞态；既有聊天、Tunnel、AG-UI/A2UI、A2A 和 API Key MCP 接入继续保留。正式发布前，评估 0.8.9 请使用经过审核的候选 wheel。
+本版本新增 mem0 网关长期记忆后端和 Harness 记忆 provider 配置，补齐普通 Runtime 的记忆召回、轮次保存与流式收尾；恢复 RuntimeAdapter 项目的本地交互式 TUI，并统一 Sandbox 默认值说明。Web 0.3.25 配合 `timeline-v1` 按需读取思考内容，并保留不支持时间线时的旧历史回退。刷新或切换会话后可恢复长历史，审批续答时保留工具和远程 Agent 卡片的顺序，聊天记录隐藏 LangGraph 内部状态。既有聊天、长会话分页、Tunnel、AG-UI/A2UI、A2A、OAuth MCP 和 API Key MCP 接口继续保留。
 
 | 能力 | 如何接入 |
 | --- | --- |
+| mem0 / KSmem | 按[记忆与知识库](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/memory-knowledge/)配置 backend、资源及用户身份；保留原 backend 与存储路径继续读取旧记忆。 |
+| 本地交互式 TUI | 对 RuntimeAdapter 项目执行 `agentengine run . --interactive`；支持 `--show-thinking`、`--no-stream` 和原生运行取消。 |
 | AG-UI / A2UI | 安装 `agui` extra，在自有图中接入结构化输入、业务 Schema 与持久化 checkpoint。 |
 | OAuth MCP / API Key MCP | OAuth 使用 `McpOAuthTools` 与本地 Web/托管 Broker；原 API Key 客户端继续使用。 |
 | A2A | 绑定 Space、注册 callee，再通过发现工具调用；注册与 Gateway 属于配套平台。 |
 | 会话与恢复 | 分别配置 Session 和框架 checkpoint；托管模式显式请求 Kernel 准入。 |
 
-详见[功能接入与配置](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/integration-0-8-7/)、
+详见[0.8.10 升级指南](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/upgrade-0-8-10/)、
+[功能接入与配置](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/integration-0-8-7/)、
 [AG-UI/A2UI 示例](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/agui-a2ui/)、
 [OAuth MCP](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/mcp-oauth/) 和
 [A2A](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/a2a-runtime/)。
