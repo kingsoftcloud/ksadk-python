@@ -86,7 +86,6 @@ class _LangGraphCanonicalStreamMixin:
             ErrorInfo,
             InteractionRequested,
             ItemStarted,
-            OutputRef,
             RunCompleted,
             RunFailed,
             RunInterrupted,
@@ -371,7 +370,7 @@ class _LangGraphCanonicalStreamMixin:
                     # Whole messages are state snapshots, not emitted tokens.
                     # Mixed messages/output graphs historically chose the final
                     # output when no model/custom text was streamed. Keep their
-                    # snapshots observable and let final_answer_events select it.
+                    # snapshots observable and let final_answer select it.
                     event = internal_model_event(event)
                 if (isinstance(event, ItemStarted)
                         and event.item_kind in {"message", "reasoning"}
@@ -581,9 +580,9 @@ class _LangGraphCanonicalStreamMixin:
 
         # Graphs may return an explicit business answer without emitting model
         # messages. Promote only that answer, never arbitrary graph state.
-        from ksadk.runners._langgraph_final_answer import final_answer_events
+        from ksadk.runners._langgraph_final_answer import final_answer
 
-        answer_events = final_answer_events(
+        answer_events, output_refs = final_answer(
             final_state, reducer.snapshot(), adapter_context, run_scope_id, run_source,
             writes=answer_writes,
             needs_recovery=model_tasks.needs_recovery_answer(),
@@ -591,20 +590,6 @@ class _LangGraphCanonicalStreamMixin:
         for event in answer_events:
             reducer.apply(event)
             yield event
-
-        synthetic_refs = tuple(
-            OutputRef(scope_id=event.scope_id, item_id=event.item_id)
-            for event in answer_events
-            if event.event_type == "item.completed"
-        )
-        projection = reducer.snapshot()
-        output_refs = synthetic_refs or tuple(
-            OutputRef(scope_id=item.scope_id, item_id=item.item_id)
-            for item in projection.items
-            if item.status == "completed"
-            and item.item_kind == "message"
-            and item.phase == "final_answer"
-        )
 
         terminal_source = SourceRef(
             framework="langgraph",

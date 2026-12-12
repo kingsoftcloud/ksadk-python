@@ -3,7 +3,7 @@
 import time
 from collections.abc import Mapping
 
-from ksadk.events.canonical import ItemCompleted, ItemStarted
+from ksadk.events.canonical import ItemCompleted, ItemStarted, OutputRef
 from ksadk.events.content import ContentSnapshot, DataContent, TextContent
 from ksadk.events.identity import stable_event_id, stable_item_id
 from ksadk.runners._langgraph_output import extract_output
@@ -16,10 +16,13 @@ class AnswerWrites:
         self.fields: set[str] = set()
         self.has_root_updates = False
         self.private_ids: set[str | None] = set()
+        self.child_scopes: set[str] = set()
 
     def observe(self, event) -> None:
         metadata = event.source.metadata
         if isinstance(event, ItemStarted) and event.item_kind == "message":
+            if event.parent_scope_id or metadata.get("namespace"):
+                self.child_scopes.add(event.scope_id)
             visibility = metadata.get("conversation_visibility", metadata.get("visibility"))
             if visibility in {"internal", "hidden"}:
                 self.private_ids.add(event.source.native_item_id)
@@ -59,17 +62,24 @@ class AnswerWrites:
         return current
 
 
-def final_answer_events(
+def final_answer(
     state, projection, context, scope_id, source, *, writes, needs_recovery,
 ):
-    completed_answer = any(
-        item.item_kind == "message"
+    """Return additional answer events and the authoritative final output refs."""
+    completed = [
+        item for item in projection.items
+        if item.item_kind == "message"
         and item.phase == "final_answer"
         and item.status == "completed"
-        for item in projection.items
+    ]
+    root_refs = tuple(
+        OutputRef(scope_id=item.scope_id, item_id=item.item_id)
+        for item in completed if item.scope_id not in writes.child_scopes
     )
-    if completed_answer and not needs_recovery:
-        return ()
+    if root_refs and not needs_recovery:
+        return (), root_refs
+    if completed and not writes.has_root_updates:
+        return (), root_refs
     current = writes.visible_state(state, needs_recovery=needs_recovery)
     if needs_recovery:
         # A canceled internal model may coexist with a valid current answer.
@@ -77,12 +87,22 @@ def final_answer_events(
         # write (and an explicit write may legitimately repeat the old value).
         explicit = {key: current[key] for key in ("output", "answer") if key in current}
         text = extract_output(explicit)
-        if not text and not completed_answer:
+        if not text and not root_refs:
             text = extract_output({"messages": current.get("messages")})
     else:
         text = extract_output(current)
     if not text:
-        return ()
+        return (), root_refs
+    # A child by itself is a trace. Only reuse a public child item when
+    # the root wrote its exact answer. Otherwise publish the root's text.
+    matches = [
+        item for item in completed
+        if item.scope_id in writes.child_scopes
+        and "".join(p.text for p in item.parts if isinstance(p, TextContent)) == text
+    ]
+    if len(matches) == 1 and not root_refs:
+        child = matches[0]
+        return (), (OutputRef(scope_id=child.scope_id, item_id=child.item_id),)
     item_id = stable_item_id(
         "langgraph", context.run_id, "explicit-answer", context.publication_epoch or "initial"
     )
@@ -96,7 +116,7 @@ def final_answer_events(
         item_id=item_id,
         item_kind="message",
     )
-    return (
+    events = (
         ItemStarted(
             **common,
             phase="final_answer",
@@ -114,3 +134,4 @@ def final_answer_events(
             ),
         ),
     )
+    return events, (OutputRef(scope_id=scope_id, item_id=item_id),)
