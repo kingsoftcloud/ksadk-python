@@ -67,11 +67,29 @@ root_agent = builder.compile()
 
 Allow once to see `12 sample rows.` or reject once to see `Skipped the summary.`. Applications must honor rejections. Dismissing the permission request or sending `session/cancel` stops the turn. Side effects that already occurred remain in place.
 
+## Continue a conversation after restarting
+
+By default, sessions last for the current process. To continue a conversation after a restart, choose a dedicated local directory when launching the agent.
+
+```bash
+python -P -m ksadk.acp /path/to/trusted-agent --workspace /path/to/workspace \
+  --state-dir /path/to/private/acp-state
+```
+
+Use an absolute path with an existing parent. On first use, the agent creates a directory with mode `0700` or accepts an empty directory accessible only to the current account. This requires the SDK's automatic local SQLite checkpointer. Checkpoints may contain unencrypted prompts, replies and tool data. Keep them on a trusted local disk outside the project, shared folders and synced directories. Choose a fresh directory for incompatible graph state changes.
+
+1. Keep the `sessionId` returned by `session/new` and the client transcript.
+2. After a successful turn, exit and restart with the same project, workspace and state directory. Check for `agentCapabilities.sessionCapabilities.resume` in the handshake.
+3. Send [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup) with the original `sessionId`, the same `cwd` and an empty `mcpServers` array. The successful result is `{}`. Keep the existing transcript in the client. The next `session/prompt` uses the restored native context.
+
+Only one process can own a session at a time. An active owner causes error `-32600`. Unknown sessions, missing checkpoints and unfinished, cancelled or failed turns return `-32002` on resume. This includes a process lost while waiting for consent. Check any external effects before repeating an action. Each approval requires a fresh decision.
+
 ## Capabilities and limits
 
 | Method | Behavior |
 | --- | --- |
 | `initialize`, `session/new` | One handshake per process. Multiple isolated sessions are available for a local LangGraph project with native checkpoints. |
+| `session/resume` | Advertised and supported only with `--state-dir`. No prior messages are replayed. |
 | `session/prompt`, `session/update` | Text prompts only. One active prompt per session. Public model tokens stream with a stable `messageId`. Replaceable progress uses the completed snapshot. If a model fails after sending text, the agent marks the partial reply with `[Response interrupted.]`. A recovery answer gets a new ID. |
 | `session/request_permission` | Only complete, reviewable LangChain HITL requests offering approval and rejection are supported. One decision covers all actions in a request. Each request requires a fresh choice. A permission result indicates that the framework consumed the decision. |
 | `session/cancel` | Interrupts the current session and waits for the native terminal event. An unconfirmed stop returns an error to avoid continuing with uncertain state. |
@@ -82,4 +100,4 @@ Approvals and tool executions have separate records. Only public executions on t
 
 Client-supplied MCP servers, file operations, terminals, multimedia, structured forms, hosted execution and `session/load` are unsupported. Unknown approvals cannot pass automatically. Check that your client can show action names and arguments. Redact project logs before writing them to standard error. Standard output carries protocol messages only.
 
-The process uses temporary local session storage and SDK-managed automatic checkpoints. Start a new session after exit. Projects providing their own storage still manage that data. A forced termination can leave temporary data behind.
+Runtime commands and approval records use temporary process storage. Resume keeps native graph checkpoints, ownership and completion markers. Projects remain responsible for their own data. A forced termination can leave temporary data behind.

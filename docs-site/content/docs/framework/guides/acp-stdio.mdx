@@ -67,11 +67,29 @@ root_agent = builder.compile()
 
 同意一次应看到 `12 sample rows.`，拒绝一次应看到 `Skipped the summary.`。应用必须正确处理拒绝结果。客户端取消当前决定或发送 `session/cancel` 后，运行停止，已经发生的副作用不会自动撤销。
 
+## 跨进程继续对话
+
+默认会话只在当前进程有效。要让同一个客户端在重启后继续对话，可在启动命令中指定专用的本地目录。
+
+```bash
+python -P -m ksadk.acp /path/to/trusted-agent --workspace /path/to/workspace \
+  --state-dir /path/to/private/acp-state
+```
+
+选择父目录已存在的绝对路径。首次启动时，Agent 会创建权限为 `0700` 的目录，也可以使用当前账户独占的空目录。仅支持 SDK 自动绑定的本地 SQLite 检查点。检查点可能包含未加密的提示、模型回复和工具数据。请将目录保存在可信的本地磁盘上，避免纳入项目、共享或同步。图状态结构发生不兼容变更时请改用新目录。
+
+1. 首次连接时保留 `session/new` 返回的 `sessionId` 和客户端的对话记录。
+2. 在一轮正常结束后退出进程，以同一项目、工作区和状态目录重新启动。确认握手中存在 `agentCapabilities.sessionCapabilities.resume`。
+3. 发送 [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup)，携带原始 `sessionId`、相同的 `cwd` 和空数组 `mcpServers`。成功响应为 `{}`。客户端保留原来的历史，下一次 `session/prompt` 直接使用恢复的原生上下文。
+
+同一会话同时只允许一个进程持有。已占用时会返回 `-32600`。未知会话、检查点丢失或上轮仍在等待审批、被取消、失败或异常退出时，恢复请求会返回 `-32002`。请先核对外部操作的实际结果，避免重复执行。审批决定不会跨轮复用。
+
 ## 能力边界
 
 | 方法 | 行为 |
 | --- | --- |
 | `initialize`、`session/new` | 每个进程一次握手，可创建多个隔离会话。仅支持带原生检查点的本地 LangGraph 项目。 |
+| `session/resume` | 仅在启用 `--state-dir` 时声明和支持，恢复时不发送历史消息。 |
 | `session/prompt`、`session/update` | 仅接受文本提示。同一会话一次只运行一个请求，公开模型增量按块发送，同一条消息的 `messageId` 保持不变。可替换的进度以完成快照为准。若模型在输出正文后失败，已发出的片段会标注 `[Response interrupted.]`，恢复后的答复使用新的 ID。 |
 | `session/request_permission` | 仅处理完整、可预览并允许同意和拒绝的 LangChain HITL 请求。一次决定覆盖同一请求的所有动作。每次必须重新选择。审批结果仅说明框架已消费该决定。 |
 | `session/cancel` | 向当前会话发送中断，等待原生终态。无法确认时返回错误，避免继续使用状态未知的会话。 |
@@ -82,4 +100,4 @@ root_agent = builder.compile()
 
 不支持客户端传入 MCP 服务、文件读写、终端、多媒体、结构化表单、远程托管或 `session/load`。未识别的审批不能自动通过。请检查客户端能否展示操作名和参数。项目日志写入标准错误，请自行脱敏。标准输出仅承载协议消息。
 
-进程使用临时本地会话数据和 SDK 自动检查点。进程退出后请新建会话。自带持久化的项目仍须自行管理其数据。强制结束进程后，临时数据可能需要手动清理。
+运行指令和审批记录保存在进程的临时目录中。启用恢复时只保留原生图检查点及会话归属和完成标记。项目自行写入的数据仍由项目管理。强制结束进程后，临时数据可能需要手动清理。

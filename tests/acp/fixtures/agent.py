@@ -47,6 +47,9 @@ async def save_preview(mode: str, token: str) -> str:
         await asyncio.sleep(60)
     with Path("executions").open("a") as receipt:
         receipt.write("saved\n")
+    if mode == "committed":
+        Path("applied").touch()
+        await asyncio.sleep(60)
     return "private-output"
 
 
@@ -84,7 +87,7 @@ async def review(state):
         raise RuntimeError("private-failure-detail")
     if last == "form":
         interrupt("A form is not an approval")
-    if last in ("write", "execute", "slow", "error"):
+    if last in ("write", "execute", "slow", "error", "committed"):
         args = {"rows": 12} if last == "write" else {"mode": last}
         args["token"] = "private-fixture"
         result = interrupt(

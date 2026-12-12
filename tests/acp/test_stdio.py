@@ -4,8 +4,11 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import mkdtemp
 
 import pytest
 
@@ -57,6 +60,15 @@ class Peer:
         await self.send("session/new", {"cwd": str(self.project), "mcpServers": []}, request_id=2)
         return (await self.reply(2))["result"]["sessionId"]
 
+    async def resume(self, sid, **overrides):
+        params = {"sessionId": sid, "cwd": str(self.project), "mcpServers": [], **overrides}
+        before = len(self.updates)
+        await self.send("session/resume", params, request_id=6)
+        response = await self.reply(6)
+        # A Client already has its transcript. Resume must never replay it.
+        assert len(self.updates) == before
+        return response
+
     async def prompt(self, sid, text, request_id=3):
         await self.send(
             "session/prompt",
@@ -85,45 +97,56 @@ class Peer:
         )
 
 
-@pytest.fixture
-async def peer(tmp_path):
+async def start_agent(project, home, *, state=None, diagnostics=asyncio.subprocess.PIPE, **options):
     acp = pytest.importorskip("acp")
-    project = tmp_path / "example"
-    project.mkdir()
-    shutil.copyfile(Path(__file__).parent / "fixtures" / "agent.py", project / "agent.py")
     paths = (Path(pkg.__file__).resolve().parents[1] for pkg in [ksadk, acp])
     env = {
         "PATH": os.environ["PATH"],
         "PYTHONPATH": os.pathsep.join(map(str, paths)),
-        "HOME": str(tmp_path),
-        "TMPDIR": str(tmp_path),
+        "HOME": str(home),
+        "TMPDIR": str(home),
         "PYTHONNOUSERSITE": "1",
         # An unrelated parent shell must not select a remote checkpoint.
         "KSADK_LANGGRAPH_CHECKPOINT_DSN": "unused-fixture",
         "KSADK_CHECKPOINT_DSN": "unused-fixture",
-        "KSADK_CHECKPOINT_PATH": str(tmp_path / "foreign.sqlite"),
+        "KSADK_CHECKPOINT_PATH": str(home / "foreign.sqlite"),
+        **options,
     }
-    with (tmp_path / "diagnostics").open("wb") as diagnostics:
-        child = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-B",
-            "-P",
-            "-u",
-            "-m",
-            "ksadk.acp",
-            str(project),
-            cwd=tmp_path,
-            env=env,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=diagnostics,
-        )
+    return await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-B",
+        "-P",
+        "-u",
+        "-m",
+        "ksadk.acp",
+        str(project),
+        *(["--state-dir", str(state)] if state else []),
+        cwd=home,
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=diagnostics,
+    )
+
+
+@asynccontextmanager
+async def open_peer(tmp_path, *, persistent=False, killed=False):
+    project = tmp_path / "example"
+    if not project.exists():
+        project.mkdir()
+        shutil.copyfile(Path(__file__).parent / "fixtures" / "agent.py", project / "agent.py")
+    state = tmp_path / "state" if persistent else None
+    home = Path(mkdtemp(dir=tmp_path))
+    with (home / "diagnostics").open("wb") as diagnostics:
+        child = await start_agent(project, home, state=state, diagnostics=diagnostics)
         try:
             client = Peer(child, project)
             await client.send("initialize", {"protocolVersion": 1}, request_id=1)
             hello = (await client.reply(1))["result"]
             assert hello["protocolVersion"] == 1
             assert not hello["agentCapabilities"].get("loadSession")
+            capabilities = hello["agentCapabilities"].get("sessionCapabilities", {})
+            assert ("resume" in capabilities) == persistent
             yield client
         finally:
             child.stdin.close()
@@ -133,12 +156,137 @@ async def peer(tmp_path):
                 child.kill()
                 await child.wait()
                 raise
-        assert child.returncode == 0
-        assert await child.stdout.read() == b""
-    diagnostics = (tmp_path / "diagnostics").read_bytes()
+        assert child.returncode == (-signal.SIGKILL if killed else 0)
+        remaining = await child.stdout.read()
+        if killed:
+            assert b"private-" not in remaining
+            for line in remaining.splitlines():
+                assert json.loads(line)["method"] == "session/update"
+        else:
+            assert remaining == b""
+    diagnostics = (home / "diagnostics").read_bytes()
     assert b"project diagnostic" in diagnostics and b"native diagnostic" in diagnostics
-    assert not (tmp_path / "foreign.sqlite").exists()
-    assert not list(tmp_path.glob("ksadk-acp-*"))
+    assert not (home / "foreign.sqlite").exists()
+    if not killed:
+        assert not list(home.glob("ksadk-acp-*"))
+
+
+@pytest.fixture
+async def peer(tmp_path):
+    async with open_peer(tmp_path) as client:
+        yield client
+
+
+async def test_session_resume_requires_explicit_storage(peer, tmp_path):
+    assert (await peer.resume(await peer.new()))["error"]["code"] == -32601
+    assert not (tmp_path / "state").exists()
+
+
+async def test_resume_restores_only_the_requested_native_thread(tmp_path):
+    async with open_peer(tmp_path, persistent=True) as first:
+        sid, other = await first.new(), await first.new()
+        await first.prompt(sid, "first")
+        assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+        async with open_peer(tmp_path, persistent=True) as concurrent:
+            assert (await concurrent.resume(sid))["error"]["code"] == -32600
+            local = await concurrent.new()
+            await concurrent.prompt(local, "isolated")
+            assert (await concurrent.reply(3))["result"]["stopReason"] == "end_turn"
+            assert concurrent.text(local).endswith("Seen isolated")
+
+    async with open_peer(tmp_path, persistent=True) as second:
+        for invalid in ("../checkpoints.sqlite", "0" * 32):
+            assert (await second.resume(invalid))["error"]["code"] == -32002
+        for params in [
+            {"cwd": str(tmp_path)},
+            {"additionalDirectories": [str(tmp_path)]},
+            {"mcpServers": [{"name": "test", "command": "unknown", "args": [], "env": []}]},
+        ]:
+            assert (await second.resume(sid, **params))["error"]["code"] == -32602
+        assert (await second.resume(sid))["result"] == {}
+        assert (await second.resume(other))["result"] == {}
+        await second.prompt(sid, "second")
+        assert (await second.reply(3))["result"]["stopReason"] == "end_turn"
+        assert second.text(sid) == "开始 🌏\n\nSeen first / second"
+        await second.prompt(other, "new")
+        assert (await second.reply(3))["result"]["stopReason"] == "end_turn"
+        assert second.text(other) == "开始 🌏\n\nSeen new"
+
+
+async def test_resume_never_replays_an_approval_or_reuses_consent(tmp_path):
+    async with open_peer(tmp_path, persistent=True) as first:
+        sid = await first.new()
+        request = await first.permission(sid)
+        await first.send(
+            request_id=request["id"],
+            result={"outcome": {"outcome": "selected", "optionId": "approve"}},
+        )
+        assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+        receipt = first.project / "receipts"
+        assert receipt.read_text() == "approved\n"
+    async with open_peer(tmp_path, persistent=True) as second:
+        assert (await second.resume(sid))["result"] == {}
+        request = await second.permission(sid)
+        await second.send(
+            request_id=request["id"],
+            result={"outcome": {"outcome": "selected", "optionId": "reject"}},
+        )
+        assert (await second.reply(3))["result"]["stopReason"] == "end_turn"
+        assert second.text(sid).endswith("reject")
+        assert receipt.read_text() == "approved\n"
+
+
+@pytest.mark.parametrize("after_write", [False, True])
+async def test_lost_process_cannot_resume_unsettled_work(tmp_path, after_write):
+    async with open_peer(tmp_path, persistent=True, killed=True) as first:
+        sid = await first.new()
+        await first.prompt(sid, "clean")
+        assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+        request = await first.permission(sid, "committed" if after_write else "write")
+        if after_write:
+            await first.send(
+                request_id=request["id"],
+                result={"outcome": {"outcome": "selected", "optionId": "approve"}},
+            )
+            async with asyncio.timeout(8):
+                while not (first.project / "applied").exists():
+                    await asyncio.sleep(0.02)
+        first.child.kill()
+        await first.child.wait()
+    async with open_peer(tmp_path, persistent=True) as second:
+        assert (await second.resume(sid))["error"]["code"] == -32002
+        await second.prompt(sid, "write")
+        assert "error" in await second.reply(3)
+        assert not (second.project / "receipts").exists()
+        if after_write:
+            assert (second.project / "executions").read_text() == "saved\n"
+
+
+async def test_cancel_and_failure_do_not_certify_a_checkpoint(tmp_path):
+    async with open_peer(tmp_path, persistent=True) as first:
+        cancelled, failed = await first.new(), await first.new()
+        await first.permission(cancelled)
+        await first.send("session/cancel", {"sessionId": cancelled})
+        assert (await first.reply(3))["result"]["stopReason"] == "cancelled"
+        await first.prompt(failed, "fail")
+        assert "error" in await first.reply(3)
+    async with open_peer(tmp_path, persistent=True) as second:
+        for sid in (cancelled, failed):
+            assert (await second.resume(sid))["error"]["code"] == -32002
+        assert not (second.project / "receipts").exists()
+
+
+async def test_a_lost_checkpoint_is_not_silently_replaced_with_an_empty_session(tmp_path):
+    async with open_peer(tmp_path, persistent=True) as first:
+        sid = await first.new()
+        await first.prompt(sid, "first")
+        assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+    database = tmp_path / "state" / "checkpoints.sqlite"
+    assert database.stat().st_size
+    database.write_bytes(b"")
+    async with open_peer(tmp_path, persistent=True) as second:
+        assert (await second.resume(sid))["error"]["code"] == -32002
+        assert not second.updates
 
 
 async def test_text_is_streamed_once_and_history_is_scoped(peer):
@@ -351,32 +499,30 @@ async def test_cancel_before_first_frame_does_not_leave_an_active_turn(peer):
     assert peer.text(sid).endswith("fresh")
 
 
+async def test_persistent_mode_refuses_a_project_owned_saver_before_initialize(tmp_path):
+    project = tmp_path / "custom"
+    project.mkdir()
+    (project / "agent.py").write_text(
+        "from langgraph.graph import StateGraph, MessagesState, END, START\n"
+        "from langgraph.checkpoint.memory import InMemorySaver\n"
+        "graph = StateGraph(MessagesState)\n"
+        "graph.add_node('step', lambda state: {})\n"
+        "graph.add_edge(START, 'step')\n"
+        "graph.add_edge('step', END)\n"
+        "root_agent = graph.compile(checkpointer=InMemorySaver())\n",
+        encoding="utf-8",
+    )
+    child = await start_agent(project, tmp_path, state=tmp_path / "sessions")
+    stdout, stderr = await asyncio.wait_for(child.communicate(b""), 15)
+    assert child.returncode != 0 and not stdout
+    assert b"ACP --state-dir requires the SDK-managed local SQLite checkpointer" in stderr
+
+
 async def test_hosted_mode_fails_before_loading_project_code(tmp_path):
-    acp = pytest.importorskip("acp")
-    paths = (Path(pkg.__file__).resolve().parents[1] for pkg in [ksadk, acp])
     (tmp_path / "agent.py").write_text(
         "from pathlib import Path\nPath('imported').touch()\n", encoding="utf-8"
     )
-    child = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-B",
-        "-P",
-        "-m",
-        "ksadk.acp",
-        str(tmp_path),
-        env={
-            "PATH": os.environ["PATH"],
-            "HOME": str(tmp_path),
-            "TMPDIR": str(tmp_path),
-            "PYTHONPATH": os.pathsep.join(map(str, paths)),
-            "PYTHONNOUSERSITE": "1",
-            "AGENT_KERNEL_AUTHORITY_MODE": "hosted",
-        },
-        cwd=tmp_path,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    child = await start_agent(tmp_path, tmp_path, AGENT_KERNEL_AUTHORITY_MODE="hosted")
     stdout, stderr = await asyncio.wait_for(child.communicate(b""), 10)
     assert child.returncode != 0 and not stdout
     assert b"standalone local runtime" in stderr

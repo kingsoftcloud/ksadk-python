@@ -6,12 +6,12 @@ import argparse
 import asyncio
 import os
 import sys
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-async def _serve(project: Path, workspace: Path, protocol_out) -> None:
+async def _serve(project: Path, workspace: Path, protocol_out, state_dir: Path | None) -> None:
     from acp import run_agent
     from acp.stdio import stdio_streams
 
@@ -20,6 +20,7 @@ async def _serve(project: Path, workspace: Path, protocol_out) -> None:
     with redirect_stdout(protocol_out):
         reader, writer = await stdio_streams()
     from ksadk.acp.agent import LocalAgent
+    from ksadk.acp.state import NativeSessions, prepare_directory
     from ksadk.cli.runtime_bootstrap import create_local_runtime_composition
     from ksadk.detection import FrameworkDetector, FrameworkType
     from ksadk.kernel import ingress
@@ -42,8 +43,17 @@ async def _serve(project: Path, workspace: Path, protocol_out) -> None:
     ):
         raise SystemExit("ACP stdio requires a standalone local runtime")
 
-    with TemporaryDirectory(prefix="ksadk-acp-") as directory:
+    with TemporaryDirectory(prefix="ksadk-acp-") as directory, ExitStack() as cleanup:
         db = Path(directory) / "sessions.sqlite"
+        sessions = None
+        if state_dir is not None:
+            try:
+                sessions = NativeSessions(prepare_directory(state_dir, project, workspace))
+                cleanup.callback(sessions.close)
+            except (OSError, ValueError):
+                raise SystemExit(
+                    "ACP requires a private absolute --state-dir for this project and workspace"
+                ) from None
         # Framework DSNs take precedence over the local checkpoint backend.
         # This process owns its SDK storage; never select an inherited DB.
         for key in (
@@ -61,7 +71,9 @@ async def _serve(project: Path, workspace: Path, protocol_out) -> None:
             KSADK_SESSION_PATH=str(db),
             KSADK_LANGGRAPH_AUTO_CHECKPOINT="1",
             KSADK_CHECKPOINT_BACKEND="sqlite",
-            KSADK_CHECKPOINT_PATH=str(Path(directory) / "checkpoints.sqlite"),
+            KSADK_CHECKPOINT_PATH=str(
+                sessions.database if sessions else Path(directory) / "checkpoints.sqlite"
+            ),
         )
         # Project selection happens once, from argv, never from session/new.
         os.chdir(project)
@@ -81,7 +93,14 @@ async def _serve(project: Path, workspace: Path, protocol_out) -> None:
             runtime = await local.ensure()
             if runtime is None:
                 raise SystemExit("ACP stdio requires native LangGraph checkpoint support")
-            agent = LocalAgent(workspace, context, runtime.kernel_store)
+            if sessions:
+                try:
+                    await sessions.bind(local.adapter.runtime.runner)
+                except Exception:
+                    raise SystemExit(
+                        "ACP --state-dir requires the SDK-managed local SQLite checkpointer"
+                    ) from None
+            agent = LocalAgent(workspace, context, runtime.kernel_store, sessions)
             await run_agent(agent, input_stream=writer, output_stream=reader)
         finally:
             await local.close()
@@ -92,6 +111,11 @@ def main() -> None:
     parser.add_argument("project", type=Path, help="trusted project to import and execute locally")
     parser.add_argument(
         "--workspace", type=Path, help="only accepted client cwd (defaults to the project)"
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        help="resume settled sessions using a private absolute directory (default: temporary)",
     )
     args = parser.parse_args()
     if os.name != "posix":
@@ -107,7 +131,7 @@ def main() -> None:
     with os.fdopen(os.dup(1), "wb", buffering=0) as protocol_out:
         os.dup2(2, 1)
         try:
-            asyncio.run(_serve(project, workspace, protocol_out))
+            asyncio.run(_serve(project, workspace, protocol_out, args.state_dir))
         except ModuleNotFoundError as exc:
             if exc.name != "acp":
                 raise
