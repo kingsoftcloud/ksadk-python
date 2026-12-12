@@ -9,11 +9,28 @@ from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY
 def conversation_input(command, *, invocation_identity, invocation_id):
     options = command.payload.get("runtime_options")
     raw = options.get("conversation") if isinstance(options, Mapping) else None
-    if not isinstance(raw, Mapping):
-        return None
     content = command.payload.get("content")
+    # RunAgent can enqueue one multipart user turn without a conversation
+    # envelope. Its attachment parts are not individual history messages.
+    multipart = (
+        command.source.kind == "responses"
+        and isinstance(content, list)
+        and all(
+            isinstance(row, dict) and "role" not in row
+            and row.get("type") in ("input_text", "input_image", "input_file")
+            for row in content
+        )
+        and any(row["type"] in ("input_image", "input_file") for row in content)
+    )
+    if not isinstance(raw, Mapping):
+        if not multipart:
+            return None
+        raw = {"request_metadata": {"transport": "responses"}}
     messages = (
-        list(content) if isinstance(content, list) and all(isinstance(row, dict) for row in content)
+        list(content)
+        if not multipart
+        and isinstance(content, list)
+        and all(isinstance(row, dict) for row in content)
         else [{"role": "user", "content": content}]
     )
     # Never copy prepared_turn, thread/checkpoint references, input messages or
