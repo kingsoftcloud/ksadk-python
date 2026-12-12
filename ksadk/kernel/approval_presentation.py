@@ -8,6 +8,7 @@ from collections.abc import Mapping
 
 from ksadk.events.canonical import ApprovalRequest
 from ksadk.interaction.contracts import InteractionPresentation
+from ksadk.interaction.langgraph_approval import approval_actions
 
 _SECRET_FIELD = re.compile(
     r"secret|password|passphrase|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie",
@@ -76,14 +77,32 @@ def approval_presentation(request: ApprovalRequest) -> InteractionPresentation:
         for key in ("command", "cwd", "reason", "grantRoot", "proposedExecpolicyAmendment")
         if key in detail and detail[key] is not None
     }
-    if isinstance(detail.get("name"), str) and isinstance(detail.get("args"), Mapping):
-        title, arguments = detail["name"], detail["args"]
     preview = _Preview()
+    actions = approval_actions(detail) if request.kind == "tool" else None
+    if actions:
+        # A LangChain decision covers every declared action. Exclude the
+        # provider descriptions, review schemas and checkpoint metadata.
+        def public_action(action):
+            args = action.get("args", {})
+            if not isinstance(args, Mapping):
+                preview.truncated = True
+                args = {}
+            return {"name": action["name"], "args": args}
+
+        if len(actions) == 1:
+            action = public_action(actions[0])
+            title, arguments = action["name"], action["args"]
+        else:
+            title = f"确认 {len(actions)} 项工具操作"
+            preview.truncated = len(actions) > 32
+            arguments = {"actions": [public_action(action) for action in actions[:32]]}
+    elif isinstance(detail.get("name"), str) and isinstance(detail.get("args"), Mapping):
+        title, arguments = detail["name"], detail["args"]
     payload = {"arguments": preview.value(arguments)}
     risk = detail.get("risk")
     if isinstance(risk, str) and risk in {"low", "medium", "high", "critical"}:
         payload["risk"] = risk
-    if preview.truncated:
+    if preview.truncated or len(title) > 128:
         payload["previewTruncated"] = True
     return InteractionPresentation(
         title=title[:128],
