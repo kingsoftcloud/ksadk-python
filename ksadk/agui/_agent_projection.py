@@ -263,6 +263,7 @@ class AGUIProjectionMixin:
             return
 
         if isinstance(event, RunCompleted):
+            text = wire.text_content
             if event.output_refs:
                 text = "".join(
                     text
@@ -272,15 +273,24 @@ class AGUIProjectionMixin:
                     ).items()
                     if ref.part_id is None or ref.part_id == part_id
                 )
-                if text != wire.text_content:
-                    yield CustomEvent(name=AGUI_TEXT_MESSAGE_SNAPSHOT_NAME, value={
-                        "version": 1,
-                        "threadId": wire.thread_id,
-                        "runId": wire.run_id,
-                        "messageId": wire.message_id,
-                        "content": text,
-                    })
-                    wire.text_content = text
+            elif event.source.framework == "langgraph" and wire.subgraph_text_scopes:
+                # Child tokens can stream before the parent decides whether to
+                # adopt them. Empty refs keep ordinary root narration only.
+                text = "".join(
+                    value
+                    for (scope, _), parts in wire.text_items.items()
+                    if scope not in wire.subgraph_text_scopes
+                    for value in parts.values()
+                )
+            if text != wire.text_content:
+                yield CustomEvent(name=AGUI_TEXT_MESSAGE_SNAPSHOT_NAME, value={
+                    "version": 1,
+                    "threadId": wire.thread_id,
+                    "runId": wire.run_id,
+                    "messageId": wire.message_id,
+                    "content": text,
+                })
+                wire.text_content = text
             async for finish_event in self._finish_success(wire):
                 yield finish_event
             return
@@ -312,6 +322,8 @@ class AGUIProjectionMixin:
         wire: _WireState,
     ) -> AsyncIterator[BaseEvent]:
         item_key = (event.scope_id, event.item_id)
+        if event.parent_scope_id and event.source.framework == "langgraph":
+            wire.subgraph_text_scopes.add(event.scope_id)
         if isinstance(event, ItemFailed):
             wire.text_items.pop(item_key, None)
         elif isinstance(event, ItemUpdated):
@@ -336,7 +348,9 @@ class AGUIProjectionMixin:
                 if not wire.text_open:
                     wire.text_open = wire.text_started = True
                     yield TextMessageStartEvent(message_id=wire.message_id)
-                yield TextMessageContentEvent(message_id=wire.message_id, delta=text[len(previous):])
+                yield TextMessageContentEvent(
+                    message_id=wire.message_id, delta=text[len(previous):]
+                )
             else:
                 # A single-message replacement must not masquerade as a full
                 # MESSAGES_SNAPSHOT: that would delete unrelated client history.

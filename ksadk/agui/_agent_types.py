@@ -65,3 +65,4 @@ class _WireState:
     reasoning_content: str = ""
     tool_calls_started: set[str] = field(default_factory=set)
     tool_calls_completed: set[str] = field(default_factory=set)
+    subgraph_text_scopes: set[str] = field(default_factory=set)
