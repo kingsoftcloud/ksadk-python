@@ -14,7 +14,8 @@ from ksadk.sessions.postgres_service import PostgresSessionService
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", ["memory", "sqlite", "postgres"])
-async def test_chat_manifest_compacts_only_internal_values(backend, tmp_path):
+@pytest.mark.parametrize("channel", ["values", "updates"])
+async def test_chat_manifest_compacts_only_internal_state(backend, channel, tmp_path):
     if backend == "postgres":
         if not os.getenv("KSADK_TEST_POSTGRES_DSN"):
             pytest.skip("requires PostgreSQL")
@@ -26,13 +27,14 @@ async def test_chat_manifest_compacts_only_internal_values(backend, tmp_path):
     await service.create_session("agent", "user", "session")
     value = "state" * 110_000
     sources = [
-        {"framework": "langgraph", "metadata": {"channel": "values", "visibility": "internal"}},
-        {"framework": "langgraph", "metadata": {"channel": "values", "conversation_visibility": "hidden"}},
-        {"framework": "langgraph", "metadata": {"channel": "values", "visibility": "internal", "conversation_visibility": "public"}},
-        {"framework": "langgraph", "protocol": "a2ui", "metadata": {"channel": "values", "visibility": "internal"}},
-        {"framework": "langgraph", "metadata": {"channel": "values", "visibility": "internal", "protocol": "a2ui"}},
-        {"framework": "langgraph", "metadata": {"channel": "updates", "visibility": "internal"}},
-        {"framework": "langgraph", "metadata": {"channel": "values"}},
+        {"framework": "langgraph", "metadata": {"channel": channel, "visibility": "internal"}},
+        {"framework": "langgraph", "metadata": {"channel": channel, "conversation_visibility": "hidden"}},
+        {"framework": "langgraph", "metadata": {"channel": channel, "visibility": "internal", "conversation_visibility": "public"}},
+        {"framework": "langgraph", "protocol": "a2ui", "metadata": {"channel": channel, "visibility": "internal"}},
+        {"framework": "langgraph", "metadata": {"channel": channel, "visibility": "internal", "protocol": "a2ui"}},
+        {"framework": "langgraph", "metadata": {"channel": "custom", "visibility": "internal"}},
+        {"framework": "langgraph", "metadata": {"channel": channel}},
+        {"framework": "custom", "metadata": {"channel": channel, "visibility": "internal"}},
     ]
     try:
         for i, source in enumerate(sources):
@@ -55,7 +57,7 @@ async def test_chat_manifest_compacts_only_internal_values(backend, tmp_path):
                     assert not deferred
                     compact = ItemCompleted.model_validate(item.content["runtime_event"])
                     assert compact.snapshot.parts == () and compact.item_id == f"item-{seq - 1}"
-                    assert compact.source.metadata["channel"] == "values"
+                    assert compact.source.metadata["channel"] == channel
                     assert len(json.dumps(item.content)) < 1024
                 else:
                     assert deferred is (budget < len(value))

@@ -40,12 +40,12 @@ def compact_history_state(event: SessionEvent) -> SessionEvent:
         visibility = meta.get("visibility")
     if (frame.get("schema_version") != 2 or frame.get("event_type") != event.event_type
             or frame.get("item_kind") != "data" or source.get("framework") != "langgraph"
-            or meta.get("channel") != "values" or visibility not in ("internal", "hidden")
+            or meta.get("channel") not in ("values", "updates") or visibility not in ("internal", "hidden")
             or source.get("protocol") not in (None, "") or meta.get("protocol") not in (None, "")):
         return event
     light = {key: frame[key] for key in _HEADER if key in frame}
     light.update(source={"framework": "langgraph", "metadata": {
-        "channel": "values", "conversation_visibility": visibility}}, snapshot={"parts": []})
+        "channel": meta["channel"], "conversation_visibility": visibility}}, snapshot={"parts": []})
     return replace(event, content={"runtime_event": light}, metadata={}, state_delta={})
 
 
@@ -84,7 +84,8 @@ def history_state_sql(*, postgres: bool) -> str:
                          THEN {object_at("body", "session_event.payload")} END)"""
     visibility = f"coalesce({scalar('source.metadata.conversation_visibility')}, {scalar('source.metadata.visibility')})"
     fields = ", ".join(f"'{key}', {field('frame', key)}" for key in _HEADER)
-    source = f"{obj}('framework','langgraph','metadata',{obj}('channel','values','conversation_visibility',{visibility}))"
+    channel = scalar("source.metadata.channel")
+    source = f"{obj}('framework','langgraph','metadata',{obj}('channel',{channel},'conversation_visibility',{visibility}))"
     empty = "'[]'::jsonb" if postgres else "json('[]')"
     light = f"{obj}('runtime_event',{obj}({fields},'source',{source},'snapshot',{obj}('parts',{empty})))"
     barrier = "OFFSET 0" if postgres else "LIMIT -1 OFFSET 0"
@@ -92,7 +93,7 @@ def history_state_sql(*, postgres: bool) -> str:
     return f"""CASE WHEN event_type IN ('item.completed','item.snapshot_replaced') THEN (
         SELECT CASE WHEN {field('frame','schema_version')}={version} AND {scalar('event_type')}=event_type
           AND {scalar('item_kind')}='data' AND {scalar('source.framework')}='langgraph'
-          AND {scalar('source.metadata.channel')}='values' AND {visibility} IN ('internal','hidden')
+          AND {channel} IN ('values','updates') AND {visibility} IN ('internal','hidden')
           AND coalesce({scalar('source.protocol')},'')='' AND coalesce({scalar('source.metadata.protocol')},'')=''
           THEN {light} END
         FROM (SELECT {frame} AS frame FROM (SELECT {body} AS body {barrier}) AS original {barrier}) AS canonical
