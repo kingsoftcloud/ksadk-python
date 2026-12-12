@@ -6,13 +6,11 @@ from ksadk.runtime.adapter import ConversationPreprocessingRequest
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY
 
 
-def conversation_input(command, *, invocation_identity, invocation_id):
-    options = command.payload.get("runtime_options")
-    raw = options.get("conversation") if isinstance(options, Mapping) else None
+def is_responses_attachment_turn(command):
     content = command.payload.get("content")
     # RunAgent can enqueue one multipart user turn without a conversation
     # envelope. Its attachment parts are not individual history messages.
-    multipart = (
+    return (
         command.source.kind == "responses"
         and isinstance(content, list)
         and all(
@@ -22,6 +20,13 @@ def conversation_input(command, *, invocation_identity, invocation_id):
         )
         and any(row["type"] in ("input_image", "input_file") for row in content)
     )
+
+
+def conversation_input(command, *, invocation_identity, invocation_id):
+    options = command.payload.get("runtime_options")
+    raw = options.get("conversation") if isinstance(options, Mapping) else None
+    content = command.payload.get("content")
+    multipart = is_responses_attachment_turn(command)
     if not isinstance(raw, Mapping):
         if not multipart:
             return None
