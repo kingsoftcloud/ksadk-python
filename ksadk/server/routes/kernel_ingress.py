@@ -229,6 +229,12 @@ def _new_responses_projector(
                 target_run = envelope.run_id
             if not target_run or envelope.run_id != target_run:
                 return None
+            if event_type == "control.run_transition" and payload.get("state") == "interrupted":
+                # A pending start can be interrupted before a runtime exists.
+                return "response.canceled", {
+                    "type": "response.canceled",
+                    "reason": "run.interrupted",
+                }
         if event_type == "usage.reported":
             report = UsageReported.model_validate(payload)
             if (

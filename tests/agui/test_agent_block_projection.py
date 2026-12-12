@@ -51,3 +51,30 @@ async def test_public_runtime_facts_keep_the_original_cursor_and_exclude_hidden_
         assert "must-not-reach-ui" not in json.dumps(facts)
     else:
         assert facts == []
+
+
+async def test_interruption_before_native_start_ends_only_the_admitted_stream(monkeypatch):
+    async def events():
+        for seq, (run_id, state) in enumerate([
+            ("foreign", "interrupted"), ("mine", "pending"), ("mine", "interrupted"),
+        ], 1):
+            yield seq, SessionEventEnvelope(
+                event_id=uuid4(), session_id="thread-1", seq=seq, timestamp="2026-12-11T00:00:00Z",
+                family="control", family_version=1, event_type="control.run_transition",
+                run_id=run_id, payload={"run_id": run_id, "state": state, "fencing_token": 1},
+            )
+            if seq == 1:
+                seen.append("foreign ignored")
+        pytest.fail("subscription stayed open after interruption")
+
+    async def observe(*args):
+        return hosted.KernelStream("mine",
+            _ThreadRun(RunHandle(run_id="mine", session_id="thread-1", runtime_type="ksadk")),
+            events(), lambda key: None, readonly=True)
+
+    seen = []
+    monkeypatch.setattr(hosted, "observe", observe)
+    output = [event async for event in _agent_for(_Adapter())._kernel_run(_input(), admission={})]
+    assert seen == ["foreign ignored"]
+    assert [event.type for event in output] == ["RUN_STARTED", "RUN_ERROR"]
+    assert output[-1].code == "RUN_INTERRUPTED"

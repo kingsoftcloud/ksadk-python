@@ -1177,3 +1177,21 @@ async def test_get_agent_status_reports_claimed_work_before_run_is_active(app_wi
     assert response.json()['active_run_state'] == 'pending'
     assert response.json()['inbox_depth'] == 0
     claimed.assert_awaited_once_with('local-agent', 'sess-1')
+
+
+def test_pending_run_interruption_closes_only_matching_responses_stream():
+    from ksadk.server.routes.kernel_ingress import _new_responses_projector
+
+    project = _new_responses_projector(receipt=SimpleNamespace(command_id="command", run_id=None))
+
+    def transition(command, run, state):
+        return project(SimpleNamespace(
+            event_type="control.run_transition", causation_id=command, run_id=run,
+            payload={"run_id": run, "state": state, "fencing_token": 1},
+        ))
+
+    assert transition("command", "mine", "pending") is None
+    assert transition("other", "foreign", "interrupted") is None
+    assert transition("command", "mine", "interrupted") == (
+        "response.canceled", {"type": "response.canceled", "reason": "run.interrupted"},
+    )

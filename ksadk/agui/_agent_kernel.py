@@ -135,6 +135,16 @@ class AGUIKernelMixin:
                 return
             async for _, envelope in stream.events:
                 if envelope.family == "control":
+                    # A start interrupted before the first runtime event has
+                    # no native terminal frame. Close only this admitted run.
+                    if (envelope.event_type == "control.run_transition"
+                            and envelope.run_id == target_run
+                            and envelope.payload.get("state") == "interrupted"):
+                        yield RunErrorEvent(
+                            message="Run interrupted. Check the conversation before retrying.",
+                            code="RUN_INTERRUPTED",
+                        )
+                        return
                     if (envelope.event_type.startswith("mcp.authorization.")
                             and envelope.run_id == target_run):
                         # OAuth waits use an independent control extension,
