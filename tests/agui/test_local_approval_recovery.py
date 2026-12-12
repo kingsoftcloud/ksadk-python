@@ -20,10 +20,10 @@ def frames(response):
     ]
 
 
-async def wait_for(client, event_type, count):
+async def wait_for(client, event_type, count, *, session=SESSION):
     async with asyncio.timeout(10):
         while True:
-            response = await client.post(API + "ListSessionEvents", json={**SESSION, "Limit": 100})
+            response = await client.post(API + "ListSessionEvents", json={**session, "Limit": 100})
             response.raise_for_status()
             rows = sorted(response.json()["Data"]["Events"], key=lambda row: row["SeqId"])
             matches = [row for row in rows if row["EventType"] == event_type]
@@ -96,12 +96,30 @@ async def test_two_native_approvals_and_idempotent_replay(tmp_path, monkeypatch,
             result.raise_for_status()
             return result.json()["Data"]["status"]
 
-        assert await decide(first) == "accepted"
+        # Both sessions exist. A request for the wrong owner must not consume
+        # either the interaction or its idempotency key in the original one.
+        other = {**SESSION, "SessionId": "other-session"}
+        (await client.post(API + "CreateSession", json=other)).raise_for_status()
+        wrong = await client.post(API + "SubmitInteraction", json={**first, **other})
+        # 202 acknowledges the command inbox only. The worker must reject it
+        # without attributing the attempt to the other session's run.
+        assert wrong.status_code == 202
+        rejected = await wait_for(client, "control.command_rejected", 1, session=other)
+        assert rejected["Content"]["command_id"] == wrong.json()["Data"]["command_id"]
+        assert not rejected.get("InvocationId")
+        assert not list(tmp_path.glob("*.txt"))
+
+        # Two clients retry the same decision before either has its receipt.
+        results = await asyncio.gather(decide(first), decide(first))
+        assert sorted(results) == ["accepted", "duplicate"]
         following = await wait_for(client, "interaction.requested", 2)
         second = following["Content"]["session_event"]["payload"]
         assert second["interaction_id"] != item["id"]
         assert following["InvocationId"] == first["RunId"]
         assert await decide(first) == "duplicate"
+        conflict = await client.post(API + "SubmitInteraction", json={**first, "Action": "reject"})
+        assert conflict.status_code == 409
+        assert conflict.json()["Data"]["error"]["code"] == "idempotency_conflict"
         assert (
             await decide(
                 {
@@ -137,6 +155,11 @@ async def test_two_native_approvals_and_idempotent_replay(tmp_path, monkeypatch,
             }
         ] == ["run.completed"]
         assert sum(row["EventType"] == "user_message" for row in history) == 1
+        assert not any(
+            row["EventType"] == "control.command_rejected"
+            and row["Content"].get("command_id") == wrong.json()["Data"]["command_id"]
+            for row in history
+        )
         assert sum(row["EventType"] == "interaction.resolved" for row in history) == 2
         assert (
             sum(
