@@ -1,4 +1,4 @@
-"""Compact opaque LangGraph snapshots only on the chat item manifest path."""
+"""Keep opaque LangGraph snapshots out of chat manifests and display chunks."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -47,6 +47,56 @@ def compact_history_state(event: SessionEvent) -> SessionEvent:
     light.update(source={"framework": "langgraph", "metadata": {
         "channel": meta["channel"], "conversation_visibility": visibility}}, snapshot={"parts": []})
     return replace(event, content={"runtime_event": light}, metadata={}, state_delta={})
+
+
+# Storage-only reference inside the producer payload. Keep the original producer
+# seq there: the flattened runtime fact has the independently assigned session seq.
+_SNAPSHOT_REF = {"$ksadk": "runtime_event.snapshot.v1"}
+
+
+def postgres_snapshot_content(event: SessionEvent) -> dict | None:
+    """Share only a canonical, hidden graph snapshot in a newly packed kernel event."""
+    if event.event_type not in _SNAPSHOTS or compact_history_state(event) is event:
+        return None
+    envelope = event.content.get("session_event")
+    runtime = event.content.get("runtime_event")
+    if (not isinstance(envelope, dict) or envelope.get("family") != "runtime"
+            or not isinstance(runtime, dict)):
+        return None
+    payload = envelope.get("payload")
+    if (not isinstance(payload, dict) or not isinstance(runtime.get("snapshot"), dict)
+            or payload.get("snapshot") != runtime["snapshot"]):
+        return None
+    return {**event.content, "session_event": {
+        **envelope, "payload": {**payload, "snapshot": _SNAPSHOT_REF},
+    }}
+
+
+def restore_postgres_snapshot(content: dict) -> dict:
+    """Rehydrate the generic envelope for raw SessionService consumers."""
+    envelope = content.get("session_event")
+    if not isinstance(envelope, dict) or envelope.get("family") != "runtime":
+        return content
+    payload = envelope.get("payload")
+    if not isinstance(payload, dict) or payload.get("snapshot") != _SNAPSHOT_REF:
+        return content
+    runtime = content.get("runtime_event")
+    if not isinstance(runtime, dict) or not isinstance(runtime.get("snapshot"), dict):
+        raise ValueError("missing runtime snapshot for shared graph state")
+    return {**content, "session_event": {
+        **envelope, "payload": {**payload, "snapshot": runtime["snapshot"]},
+    }}
+
+
+def postgres_raw_content_sql() -> str:
+    """Apply the same expansion before slicing raw JSON by character offset."""
+    return """CASE WHEN content_json #> '{session_event,payload,snapshot}' =
+                        '{"$ksadk":"runtime_event.snapshot.v1"}'::jsonb
+                   AND content_json #>> '{session_event,family}' = 'runtime'
+                   AND jsonb_typeof(content_json #> '{runtime_event,snapshot}') = 'object'
+              THEN jsonb_set(content_json, '{session_event,payload,snapshot}',
+                             content_json #> '{runtime_event,snapshot}')
+              ELSE content_json END"""
 
 
 def history_state_sql(*, postgres: bool) -> str:

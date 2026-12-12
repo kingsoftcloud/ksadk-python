@@ -55,7 +55,11 @@ from ksadk.sessions.db_budget import (
 )
 from ksadk.sessions.errors import HistoryProjectionBudgetExceeded, SessionBackendUnavailable
 from ksadk.sessions.history_budget import CURRENT_HISTORY_READ_BUDGET
-from ksadk.sessions.history_state import history_state_sql
+from ksadk.sessions.history_state import (
+    history_state_sql,
+    postgres_raw_content_sql,
+    restore_postgres_snapshot,
+)
 from ksadk.sessions.history_tool_refs import with_tool_ref
 from ksadk.sessions.model_history import READING_MODEL_HISTORY
 
@@ -1224,7 +1228,8 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             # PostgreSQL text cannot reach this character offset.
             return "", None
         await self._ensure_schema()
-        legacy_slice = ("substring(('[' || content_json::text || ',' || metadata_json::text || ']') "
+        legacy_slice = (f"substring(('[' || ({postgres_raw_content_sql()})::text || ',' || "
+                        "metadata_json::text || ']') "
                         "FROM $4::integer + 1 FOR $5::integer)")
         async with self._connection() as connection:
             if self._item_chunks_readable is None:
@@ -2387,7 +2392,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
             session_id=row["session_id"],
             author=row["author"],
             event_type=row["event_type"],
-            content=cls._json_to_dict(row["content_json"]),
+            content=restore_postgres_snapshot(cls._json_to_dict(row["content_json"])),
             timestamp=float(row["timestamp"]),
             state_delta=cls._json_to_dict(row["state_delta_json"]),
             seq_id=int(row["seq_id"] or 0),

@@ -67,6 +67,7 @@ from ksadk.sessions._postgres_tables import (
     KSADK_PG_SESSIONS_TABLE,
 )
 from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
+from ksadk.sessions.history_state import postgres_snapshot_content
 from ksadk.sessions.history_budget import CURRENT_HISTORY_READ_BUDGET
 
 SCHEMA_PATH = Path(__file__).parent / "sql" / "001_agent_kernel.sql"
@@ -157,6 +158,12 @@ class PostgresKernelEventLog:
 
             self._history_insert_fields = await history_item_insert_fields(connection)
         history_column, history_value = self._history_insert_fields
+        shared = postgres_snapshot_content(packed)
+        if shared is not None:
+            # The manifest synthesizes the header for hidden state. Omit the
+            # opt-in display-chunk trigger, just as for pre-manifest writers.
+            # Keep the full runtime fact for replay, recovery and older readers.
+            history_column, history_value = "", ""
         inserted = await connection.fetchrow(
             f"""
             INSERT INTO {KSADK_PG_EVENTS_TABLE} (
@@ -177,14 +184,14 @@ class PostgresKernelEventLog:
             envelope.session_id,
             packed.author,
             packed.event_type,
-            json.dumps(packed.content, ensure_ascii=False),
+            json.dumps(shared if shared is not None else packed.content, ensure_ascii=False),
             _timestamp_to_float(envelope.timestamp),
             int(next_seq or 1),
             packed.invocation_id,
             json.dumps(packed.metadata, ensure_ascii=False),
         )
         if inserted is not None:
-            # The INSERT has the exact payload already. Returning its small
+            # The INSERT has the full runtime fact. Returning its small
             # receipt avoids downloading a full graph snapshot again while
             # holding both the session row and activation fence locks.
             packed.bind_seq_id(int(inserted["seq_id"]))
