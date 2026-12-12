@@ -21,12 +21,13 @@ from ksadk.conversations.contracts import (
 from ksadk.conversations.message_projection import project_session_messages
 from ksadk.events.canonical import ApprovalRequest, parse_runtime_event
 from ksadk.events.canonical_store import session_event_to_runtime_event
-from ksadk.kernel.approval_presentation import approval_presentation
+from ksadk.kernel.approval_presentation import approval_presentation, responses_approval_fields
 from ksadk.sessions.base import Session
 from ksadk.studio import shared_web_run_state as run_state
 from ksadk.studio.active_run_output import active_run_output
 from ksadk.studio.contracts import OperationStatus, RunEvent, RunRecord, RunStatus, RunSubmissionRef
 from ksadk.studio.errors import StudioError, not_found
+from ksadk.studio.interaction_submission import closed_interaction_ids
 from ksadk.studio.run_documents import link_run_documents
 from ksadk.studio.run_service import project_runtime_event
 from ksadk.studio.service import StudioService
@@ -718,14 +719,7 @@ class StudioSharedWebBridge:
 
     @classmethod
     def _pending_approvals(cls, events: list[RunEvent]) -> list[RunEvent]:
-        resolved = {
-            cls._approval_id(event)
-            for event in events
-            if event.type in {
-                "a2ui.action", "interaction.resolved", "approval.resolved",
-                "interaction.cancelled", "interaction.canceled", "interaction.expired",
-            }
-        }
+        resolved = closed_interaction_ids(events)
         return [
             event for key, event in cls._approvals(events).items()
             if key not in resolved and cls._approval_revision(event) > 0
@@ -776,7 +770,11 @@ class StudioSharedWebBridge:
         if not revision:
             raise StudioError("INTERACTION_READ_ONLY", "该审批没有可提交的版本", status_code=409)
         bound = self._run_ids_by_invocation.get(response_id) or self._response_runs.get(response_id)
-        if (bound and bound != run_id) or response_id in self._submitting_responses:
+        if (
+            (bound and bound != run_id)
+            or response_id in self._submitting_responses
+            or (response_id != run_id and self.studio.event_store.contains(response_id))
+        ):
             raise StudioError("RESPONSE_ID_CONFLICT", "响应标识已被占用", status_code=409)
         approved = resume_input["approve"]
         action = "approve" if approved else "reject"
@@ -804,25 +802,30 @@ class StudioSharedWebBridge:
             (run_id, event.id) for event in events if not boundary or event.id < boundary
         }
 
+    @staticmethod
+    def _approval_item(
+        data: dict[str, Any], *, approval_id: str, run_id: str, fallback: str = ""
+    ) -> dict[str, Any]:
+        kind = str(data.get("kind") or "tool")
+        if kind == "approval":
+            kind = "tool"
+        preview = approval_presentation(ApprovalRequest(kind=kind, detail=data.get("detail")))
+        title = preview.title if preview.title != "tool" else data.get("title") or fallback
+        return {
+            "id": approval_id,
+            "type": "mcp_approval_request",
+            "call_id": data.get("callId") or data.get("call_id") or "",
+            "run_id": run_id,
+            "name": str(title or "人工确认")[:128],
+            **responses_approval_fields(preview.description),
+            "status": "in_progress",
+        }
+
     def _resume_approval_items(self, run_id: str) -> list[dict[str, Any]]:
-        items = []
-        for event in self._pending_approvals(self.studio.event_store.events(run_id)):
-            data = event.data
-            preview = approval_presentation(ApprovalRequest(kind="tool", detail=data.get("detail")))
-            title = preview.title if preview.title != "tool" else data.get("title") or "人工确认"
-            item = {
-                "id": self._approval_id(event),
-                "type": "mcp_approval_request",
-                "call_id": data.get("callId") or data.get("call_id") or "",
-                "run_id": run_id,
-                "name": title,
-                "arguments": json.dumps(
-                    json.loads(preview.description)["arguments"], ensure_ascii=False
-                ),
-                "status": "in_progress",
-            }
-            items.append(item)
-        return items
+        return [
+            self._approval_item(event.data, approval_id=self._approval_id(event), run_id=run_id)
+            for event in self._pending_approvals(self.studio.event_store.events(run_id))
+        ]
 
     async def _resume_frames(
         self, record: RunRecord, response_id: str, seen: set[tuple[str, int]],
@@ -856,9 +859,22 @@ class StudioSharedWebBridge:
             if run.status in {RunStatus.FAILED, RunStatus.TIMED_OUT}:
                 raise StudioError("RUN_FAILED", self._run_output(run), status_code=500)
             if run.status not in {RunStatus.CREATED, RunStatus.RUNNING}:
-                response = self._response_payload(run, model=run.model, response_id=response_id)
+                # Another client can submit a decision while a slow SSE reader
+                # is consuming the preceding tool or text frames.
+                if run.status == RunStatus.WAITING_INPUT:
+                    current, latest = self.studio.event_store.snapshot_cursor(record.id)
+                    if (current.status, latest) != cursor:
+                        continue
+                text = (
+                    link_run_documents(self.studio, run, run.output)
+                    if run.status == RunStatus.COMPLETED
+                    else emitted
+                )
+                response = self._response_payload(
+                    run, model=run.model, response_id=response_id, text=text,
+                )
+                response["output"].extend(tools.values())
                 if run.status == RunStatus.COMPLETED:
-                    text = response["output"][0]["content"][0]["text"]
                     if text and text != emitted:
                         name = (
                             "response.output_text.delta"
@@ -872,14 +888,7 @@ class StudioSharedWebBridge:
                             data.pop("delta")
                             data["text"] = text
                         yield name, data
-                    response["output"].extend(tools.values())
                 else:
-                    if emitted:
-                        response["output"][0]["content"][0]["text"] = emitted
-                        response["output"][0]["status"] = "incomplete"
-                    else:
-                        response["output"] = []
-                    response["output"].extend(tools.values())
                     if run.status == RunStatus.CANCELLED:
                         response["status"] = "cancelled"
                     else:
@@ -890,6 +899,9 @@ class StudioSharedWebBridge:
                             response["output"].append(item)
                             name = "response.output_item.added"
                             yield name, {"type": name, "response_id": response_id, "item": item}
+                        current, latest = self.studio.event_store.snapshot_cursor(record.id)
+                        if (current.status, latest) != cursor:
+                            continue
                 name = "response." + response["status"]
                 yield name, {"type": name, "response": response}
                 return
@@ -1072,7 +1084,10 @@ class StudioSharedWebBridge:
                     invocation_id=invocation_id,
                     delta=remaining,
                 )
-            response = self._response_payload(run, model=model, response_id=invocation_id)
+            text = link_run_documents(self.studio, run, run.output)
+            response = self._response_payload(
+                run, model=model, response_id=invocation_id, text=text,
+            )
             # A delta can be a provisional model preview. Responses clients may
             # suppress response.completed's text after any delta, so publish the
             # committed (and document-linked) replacement explicitly first.
@@ -1083,7 +1098,7 @@ class StudioSharedWebBridge:
                     "item_id": f"msg_{invocation_id}",
                     "output_index": 0,
                     "content_index": 0,
-                    "text": response["output"][0]["content"][0]["text"],
+                    "text": text,
                 },
             )
             yield self._sse(
@@ -1152,6 +1167,7 @@ class StudioSharedWebBridge:
                 run,
                 model=model,
                 response_id=invocation_id,
+                text=link_run_documents(self.studio, run, run.output),
             )
         finally:
             self._operations_by_invocation.pop(invocation_id, None)
@@ -1289,17 +1305,10 @@ class StudioSharedWebBridge:
             }
         elif event_type == "approval.requested":
             approval_id = str(data.get("approvalId") or data.get("interactionId") or call_id or "")
-            detail = data.get("detail")
-            arguments = detail if isinstance(detail, dict) else {"detail": detail}
-            item = {
-                "id": approval_id or f"approval_{uuid4().hex}",
-                "call_id": call_id,
-                "type": "mcp_approval_request",
-                "name": str(data.get("kind") or started.get("tool") or "人工确认"),
-                "arguments": json.dumps(arguments, ensure_ascii=False),
-                "run_id": str(data.get("runId") or ""),
-                "status": "in_progress",
-            }
+            item = StudioSharedWebBridge._approval_item(
+                data, approval_id=approval_id or f"approval_{uuid4().hex}",
+                run_id=str(data.get("runId") or ""), fallback=started.get("tool") or "",
+            )
         else:
             return None
         if event_type.startswith(("tool.", "command.")):
@@ -1357,8 +1366,10 @@ class StudioSharedWebBridge:
         run: RunRecord,
         *,
         model: str,
+        text: str,
         response_id: str | None = None,
     ) -> dict[str, Any]:
+        completed = run.status == RunStatus.COMPLETED
         return {
             "id": response_id or run.id,
             "object": "response",
@@ -1368,17 +1379,17 @@ class StudioSharedWebBridge:
                 {
                     "id": f"msg_{response_id or run.id}",
                     "type": "message",
-                    "status": "completed",
+                    "status": "completed" if completed else "incomplete",
                     "role": "assistant",
                     "content": [
                         {
                             "type": "output_text",
-                            "text": link_run_documents(self.studio, run, run.output),
+                            "text": text,
                             "annotations": [],
                         }
                     ],
                 }
-            ],
+            ] if text or completed else [],
             "usage": {
                 "input_tokens": run.usage.input_tokens,
                 "output_tokens": run.usage.output_tokens,
@@ -1942,7 +1953,7 @@ class StudioSharedWebBridge:
     @staticmethod
     def _run_output(run: RunRecord) -> str:
         status = run.status.value if isinstance(run.status, RunStatus) else str(run.status)
-        if status == RunStatus.FAILED.value and run.error:
+        if status in (RunStatus.FAILED.value, RunStatus.TIMED_OUT.value) and run.error:
             # Progress text may end with a retry notice.  Once the run is
             # terminal, that notice must not shadow the authoritative failure
             # recorded by the runtime.

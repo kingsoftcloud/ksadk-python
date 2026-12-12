@@ -59,6 +59,7 @@ def scenario(root, *, outcome=RunStatus.WAITING_INPUT, second_call="call_second"
                         "revision": 1,
                         "detail": {
                             "name": "check",
+                            "risk": "high",
                             "args": {"step": key, "token": "private-marker"},
                             "checkpoint": "private-marker",
                         },
@@ -138,6 +139,7 @@ async def test_two_decisions(tmp_path):
     first = await collect(bridge.stream_response_resume(**resume("first")))
     assert first[-1]["type"] == "response.incomplete"
     assert first[-1]["response"]["output"][-1]["id"] == "second"
+    assert first[-1]["response"]["output"][-1]["risk"] == "high"
     assert "private-marker" not in json.dumps(first)
     assert first[-1]["response"]["output"][0]["content"][0]["text"] == "Step 1 done"
     assert [f["item"]["output"] for f in first if f["type"] == "response.output_item.done"] == [
@@ -146,6 +148,57 @@ async def test_two_decisions(tmp_path):
     second = await collect(bridge.stream_response_resume(**resume("second", False)))
     assert second[-1]["response"]["output"][0]["content"][0]["text"] == "Review complete"
     assert decisions == [("call_first", "approve"), ("call_second", "reject")]
+
+
+@pytest.mark.asyncio
+async def test_slow_reader_does_not_reopen_a_decided_wait(tmp_path):
+    bridge, decisions = scenario(tmp_path)
+    stream = bridge.stream_response_resume(**resume("first"))
+    async with asyncio.timeout(2):
+        async for frame in stream:
+            if "response.output_text.delta" in frame:
+                break
+        result = await bridge.invoke_response_resume(**resume("second"))
+        assert result["status"] == "completed"
+        tail = await collect(stream)
+    assert tail[-1]["type"] == "response.completed"
+    assert tail[-1]["response"]["output"][0]["content"][0]["text"] == "Review complete"
+    assert not any(f.get("item", {}).get("type") == "mcp_approval_request" for f in tail)
+    assert decisions == [("call_first", "approve"), ("call_second", "approve")]
+
+
+@pytest.mark.asyncio
+async def test_http_resume_checks_owner_and_replays_the_receipt(tmp_path, monkeypatch):
+    from fastapi.staticfiles import StaticFiles
+    from httpx import ASGITransport, AsyncClient
+
+    from ksadk.studio import api
+
+    bridge, decisions = scenario(tmp_path)
+    bridge.studio.dsh_capabilities = SimpleNamespace()
+    monkeypatch.setattr(api, "StaticFiles", lambda **_: StaticFiles(directory=tmp_path))
+    app = api.create_studio_app(tmp_path, service=bridge.studio)
+    headers = {
+        "X-AgentKit-Session": app.state.session_token,
+        "X-CSRF-Token": app.state.csrf_token,
+    }
+    body = {
+        "input": [resume("first")["resume_input"]],
+        "previous_response_id": "run_demo",
+        "metadata": {"invocation_id": "resp_first", "agent_id": "demo", "session_id": "other"},
+    }
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://127.0.0.1") as client:
+        wrong = await client.post("/v1/responses", headers=headers, json=body)
+        assert wrong.status_code == 404
+        assert decisions == []
+        body["metadata"]["session_id"] = "session_demo"
+        first = await client.post("/v1/responses", headers=headers, json=body)
+        assert first.status_code == 200
+        assert first.json()["status"] == "incomplete"
+        assert first.json()["output"][-1]["id"] == "second"
+        repeated = await client.post("/v1/responses", headers=headers, json=body)
+        assert repeated.json() == first.json()
+        assert decisions == [("call_first", "approve")]
 
 
 @pytest.mark.asyncio
@@ -280,3 +333,63 @@ async def test_resume_never_rebinds_another_runs_response(tmp_path):
     assert failure.value.status_code == 409
     assert not decisions
     assert bridge.resolve_run_reference("resp_first") == "run_unrelated"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "end", ["interaction.expired", "interaction.cancelled", "interaction.resolved"]
+)
+async def test_expired_interaction_cannot_consume_another_pending_wait(tmp_path, end):
+    bridge, decisions = scenario(tmp_path)
+    store = bridge.studio.event_store
+    store.append("run_demo", end, {"interactionId": "first"})
+    store.append(
+        "run_demo",
+        "a2ui.interaction",
+        {
+            "interactionId": "other",
+            "kind": "approval",
+            "revision": 1,
+            "callId": "call_other",
+        },
+    )
+    with pytest.raises(StudioError) as failure:
+        await bridge.invoke_response_resume(**resume("first"))
+    assert failure.value.status_code == 409
+    assert not decisions
+
+
+@pytest.mark.asyncio
+async def test_resume_id_cannot_shadow_another_run(tmp_path):
+    bridge, decisions = scenario(tmp_path)
+    store = bridge.studio.event_store
+    store.create(
+        store.get("run_demo").model_copy(update={"id": "run_other", "session_id": "other"})
+    )
+    with pytest.raises(StudioError) as failure:
+        await bridge.invoke_response_resume(**{**resume("first"), "response_id": "run_other"})
+    assert failure.value.status_code == 409
+    assert not decisions
+    assert bridge.response_session_id("run_other") == "other"
+
+
+def test_live_approval_uses_the_same_bounded_preview_as_replay(tmp_path):
+    bridge, _ = scenario(tmp_path)
+    _, frame = bridge._response_item_event(
+        "approval.requested",
+        {
+            "approvalId": "live",
+            "kind": "tool",
+            "detail": {
+                "name": "review",
+                "risk": "critical",
+                "checkpoint": "private-marker",
+                "args": {"token": "private-marker", "sample": "x" * 5000},
+            },
+        },
+        {},
+    )
+    assert "private-marker" not in json.dumps(frame)
+    assert frame["item"]["risk"] == "critical"
+    assert frame["item"]["previewTruncated"] is True
+    assert frame["item"]["name"] == "review"

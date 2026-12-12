@@ -137,6 +137,10 @@ class RunEventStore:
         record, _ = self._read(run_id)
         return record
 
+    def contains(self, run_id: str) -> bool:
+        """Check a direct run identity without loading other runs or their histories."""
+        return Path(run_id).name == run_id and self._path(run_id).is_file()
+
     def list_runs(
         self,
         *,
