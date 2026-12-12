@@ -1329,13 +1329,24 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
     async def acquire_activation(self, request: ActivationLeaseRequest) -> ActivationLease:
         async with self._connection(write=True) as connection:
             async with connection.transaction():
+                # ON CONFLICT locks the row before evaluating its UPDATE predicate.
+                # Defer a poll while a fenced append holds FOR SHARE. The upsert
+                # still decides ownership atomically, including concurrent inserts.
                 row = await connection.fetchrow(
                     f"""
                     INSERT INTO kernel_activations (
                         agent_instance_id, session_id, activation_id, fencing_token,
                         lease_expires_at, runtime_type, bundle_digest, capability_digest, session_namespace
-                    ) VALUES (
-                        $1, $2, $3, 1, clock_timestamp() + make_interval(secs => $4), $5, $6, $7, $8
+                    )
+                    SELECT $1, $2, $3, 1, clock_timestamp() + make_interval(secs => $4), $5, $6, $7, $8
+                    WHERE NOT EXISTS (
+                        SELECT FROM kernel_activations
+                        WHERE agent_instance_id=$1 AND session_id=$2
+                    ) OR EXISTS (
+                        SELECT FROM kernel_activations
+                        WHERE agent_instance_id=$1 AND session_id=$2
+                          AND (released OR lease_expires_at <= clock_timestamp() OR activation_id=$3)
+                        FOR UPDATE SKIP LOCKED
                     )
                     ON CONFLICT (agent_instance_id, session_id) DO UPDATE SET
                         activation_id = excluded.activation_id,
@@ -1382,7 +1393,7 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                         request.session_id,
                     )
                     raise InvalidCommandError(
-                        "activation lease is still held by another owner",
+                        "activation lease is busy or still held by another owner",
                         details={
                             "holder": holder["activation_id"] if holder else None,
                             "lease_expires_at": (
