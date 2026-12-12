@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("acp")
+acp = pytest.importorskip("acp")
 
+from ksadk.acp.agent import LocalAgent  # noqa: E402
 from ksadk.acp.turn import Turn, _review  # noqa: E402
 from ksadk.interaction.contracts import InteractionPresentation  # noqa: E402
 from ksadk.kernel import ingress  # noqa: E402
@@ -64,9 +65,9 @@ async def test_approval_truth_survives_a_later_cancel():
     assert [(u.tool_call_id, u.status) for u in updates] == [("one", "completed")]
 
 
-async def test_active_cancellation_has_a_bounded_drain_even_without_a_terminal(monkeypatch):
+@pytest.fixture
+def stalled_subscription(monkeypatch):
     started = asyncio.Event()
-    turn = Turn("local", None, None, None)
 
     async def accept(command, *, permit):
         return SimpleNamespace(status="accepted", accepted_seq=1, command_id=command.command_id)
@@ -78,10 +79,57 @@ async def test_active_cancellation_has_a_bounded_drain_even_without_a_terminal(m
 
     monkeypatch.setattr(ingress, "submit_command", accept)
     monkeypatch.setattr(ingress, "subscribe_projected", stalled)
-    monkeypatch.setattr(turn, "cancel_timeout", 0.05, raising=False)
+    monkeypatch.setattr(Turn, "cancel_timeout", 0.05)
+    return started
+
+
+async def test_active_cancellation_has_a_bounded_drain_even_without_a_terminal(
+    stalled_subscription,
+):
+    turn = Turn("local", None, None, None)
     task = asyncio.create_task(turn.run("hello"))
-    await started.wait()
+    await stalled_subscription.wait()
     await turn.cancel()
     async with asyncio.timeout(2):
         with pytest.raises(TimeoutError):
             await task
+
+
+async def test_close_does_not_confirm_an_unobserved_stop(stalled_subscription, tmp_path):
+    agent = LocalAgent(tmp_path.resolve(), None, None)
+    agent.on_connect(None)
+    await agent.initialize(1)
+    sid = (await agent.new_session(str(tmp_path))).session_id
+    async with asyncio.timeout(2):
+        prompt = asyncio.create_task(agent.prompt(sid, [acp.schema.TextContentBlock(text="hi")]))
+        await stalled_subscription.wait()
+        results = await asyncio.gather(prompt, agent.close_session(sid), return_exceptions=True)
+        assert all(isinstance(e, acp.RequestError) and e.code == -32603 for e in results)
+        assert sid not in agent.sessions
+
+
+async def test_close_waits_for_in_flight_resume_before_releasing_ownership(tmp_path):
+    reading, finish = asyncio.Event(), asyncio.Event()
+    released = []
+
+    async def resume(sid):
+        reading.set()
+        await finish.wait()
+
+    storage = SimpleNamespace(resume=resume, release=released.append)
+    agent = LocalAgent(tmp_path.resolve(), None, None, storage)
+    await agent.initialize(1)
+    async with asyncio.timeout(2):
+        pending = asyncio.create_task(agent.resume_session("sid", str(tmp_path)))
+        await reading.wait()
+        close = asyncio.create_task(agent.close_session("sid"))
+        await asyncio.sleep(0)
+        assert not close.done() and not released
+        with pytest.raises(acp.RequestError):
+            await agent.prompt("sid", [acp.schema.TextContentBlock(text="hi")])
+        finish.set()
+        await close
+        with pytest.raises(acp.RequestError) as error:
+            await pending
+        assert error.value.code == -32002
+        assert released == ["sid"] and "sid" not in agent.sessions

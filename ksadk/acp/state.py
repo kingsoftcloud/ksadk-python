@@ -172,6 +172,10 @@ class NativeSessions:
             raise ValueError("Missing fresh checkpoint")
         _replace(self._leases[sid], head)
 
+    def release(self, sid: str) -> None:
+        if file := self._leases.pop(sid, None):
+            file.close()
+
     def close(self) -> None:
         for file in self._leases.values():
             file.close()

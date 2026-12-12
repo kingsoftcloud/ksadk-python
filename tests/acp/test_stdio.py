@@ -60,6 +60,11 @@ class Peer:
         await self.send("session/new", {"cwd": str(self.project), "mcpServers": []}, request_id=2)
         return (await self.reply(2))["result"]["sessionId"]
 
+    async def close(self, sid):
+        await self.send("session/close", {"sessionId": sid}, request_id=8)
+        response = await self.reply(8)
+        assert response.get("result") == {}, response
+
     async def resume(self, sid, **overrides):
         params = {"sessionId": sid, "cwd": str(self.project), "mcpServers": [], **overrides}
         before = len(self.updates)
@@ -147,6 +152,7 @@ async def open_peer(tmp_path, *, persistent=False, killed=False):
             assert not hello["agentCapabilities"].get("loadSession")
             capabilities = hello["agentCapabilities"].get("sessionCapabilities", {})
             assert ("resume" in capabilities) == persistent
+            client.capabilities = capabilities
             yield client
         finally:
             child.stdin.close()
@@ -180,6 +186,66 @@ async def peer(tmp_path):
 async def test_session_resume_requires_explicit_storage(peer, tmp_path):
     assert (await peer.resume(await peer.new()))["error"]["code"] == -32601
     assert not (tmp_path / "state").exists()
+
+
+async def test_close_is_idempotent_and_scoped_to_the_requested_session(peer):
+    sid, other = await peer.new(), await peer.new()
+    await peer.close(sid)
+    assert peer.capabilities.get("close") == {}
+    await peer.close(sid)
+    await peer.close("missing")
+    await peer.prompt(sid, "late")
+    assert (await peer.reply(3))["error"]["code"] == -32602
+    await peer.prompt(other, "independent")
+    assert (await peer.reply(3))["result"]["stopReason"] == "end_turn"
+    assert peer.text(other).endswith("Seen independent")
+
+
+async def test_close_transfers_only_a_settled_session_before_process_exit(tmp_path):
+    async with open_peer(tmp_path, persistent=True) as first:
+        sid = await first.new()
+        await first.prompt(sid, "first")
+        assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+        async with open_peer(tmp_path, persistent=True) as second:
+            assert (await second.resume(sid))["error"]["code"] == -32600
+            await first.close(sid)
+            assert first.capabilities.get("close") == {}
+            assert (await second.resume(sid))["result"] == {}
+            await first.close(sid)
+            await second.prompt(sid, "second")
+            assert (await second.reply(3))["result"]["stopReason"] == "end_turn"
+            assert second.text(sid).endswith("Seen first / second")
+            await second.close(sid)
+            assert (await first.resume(sid))["result"] == {}
+            first.updates.clear()
+            await first.prompt(sid, "third")
+            assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+            assert first.text(sid).endswith("Seen first / second / third")
+
+
+async def test_close_during_permission_stops_once_and_ignores_late_approval(tmp_path):
+    async with open_peer(tmp_path, persistent=True) as first:
+        sid = await first.new()
+        request = await first.permission(sid)
+        for number in (8, 9):
+            await first.send("session/close", {"sessionId": sid}, request_id=number)
+        replies = {}
+        while len(replies) < 3:
+            message = await first.read()
+            if message.get("method") in ("session/update", "$/cancel_request"):
+                continue
+            assert "result" in message, message
+            assert message["id"] not in replies
+            replies[message["id"]] = message["result"]
+        assert replies == {3: {"stopReason": "cancelled"}, 8: {}, 9: {}}
+        await first.send(
+            request_id=request["id"],
+            result={"outcome": {"outcome": "selected", "optionId": "approve"}},
+        )
+        await first.prompt(sid, "late")
+        assert (await first.reply(3))["error"]["code"] == -32602
+        assert (await first.resume(sid))["error"]["code"] == -32002
+        assert not (first.project / "receipts").exists()
 
 
 async def test_resume_restores_only_the_requested_native_thread(tmp_path):
