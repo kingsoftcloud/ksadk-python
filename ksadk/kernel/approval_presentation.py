@@ -108,3 +108,21 @@ def approval_presentation(request: ApprovalRequest) -> InteractionPresentation:
         title=title[:128],
         description=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
     )
+
+
+def responses_approval_fields(description: str | None) -> dict[str, str | bool]:
+    """Keep the legacy arguments string and disclose preview limits to Responses clients."""
+    try:
+        preview = json.loads(description) if description else {}
+    except (TypeError, ValueError):
+        preview = {}
+    if not isinstance(preview, dict):
+        preview = {}
+    fields: dict[str, str | bool] = {
+        "arguments": json.dumps(preview.get("arguments") or {}, ensure_ascii=False)
+    }
+    if preview.get("risk") in ("low", "medium", "high", "critical"):
+        fields["risk"] = preview["risk"]
+    if preview.get("previewTruncated") is True:
+        fields["previewTruncated"] = True
+    return fields

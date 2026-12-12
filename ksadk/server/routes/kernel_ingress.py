@@ -20,6 +20,7 @@ from ksadk.conversations.runtime_observability import _responses_usage_payload
 from ksadk.events.canonical import UsageReported
 from ksadk.events.usage import apply_usage_report
 from ksadk.kernel import ingress
+from ksadk.kernel.approval_presentation import responses_approval_fields
 from ksadk.kernel.contracts import AgentControlReceipt
 from ksadk.runtime_context import PlatformIdentityContext
 from ksadk.sessions.invocation_identity import identity_owner_payload
@@ -170,12 +171,6 @@ def _responses_projector(envelope: Any) -> tuple[str, dict[str, Any]] | None:
                 "payload": payload,
             }
         presentation = request.get("presentation") or {}
-        description = presentation.get("description") or ""
-        try:
-            visible = json.loads(description) if description else {}
-        except (TypeError, json.JSONDecodeError):
-            visible = {}
-        arguments = visible.get("arguments") if isinstance(visible, dict) else {}
         return "response.output_item.done", {
             "type": "response.output_item.done",
             "item": {
@@ -183,7 +178,7 @@ def _responses_projector(envelope: Any) -> tuple[str, dict[str, Any]] | None:
                 "type": "mcp_approval_request",
                 **({"run_id": envelope.run_id} if getattr(envelope, "run_id", None) else {}),
                 "name": str(presentation.get("title") or payload.get("kind") or "approval"),
-                "arguments": json.dumps(arguments or {}, ensure_ascii=False),
+                **responses_approval_fields(presentation.get("description")),
             },
         }
     if event_type == "run.completed":
@@ -223,40 +218,76 @@ class _ResponseText:
     """Resolve canonical output references without mixing sibling scopes."""
 
     def __init__(self):
-        self.items: dict[tuple[str, str, str], dict[str, str]] = {}
-        self.updates: set[str] = set()
+        self.items: dict[tuple[str, str, str], dict[str | int, str]] = {}
+        self.seen: set[tuple[str, str]] = set()
+        self.closed: set[tuple[str, str, str]] = set()
+        self.private: set[tuple[str, str, str]] = set()
+
+    @staticmethod
+    def _key(run_id: str, value: dict[str, Any]) -> tuple[str, str, str]:
+        return run_id, str(value.get("scope_id") or ""), str(value.get("item_id") or "")
 
     def apply(self, run_id: str, kind: str, payload: dict[str, Any]) -> None:
         item_id = payload.get("item_id")
         if not item_id:
             return
-        key = (run_id, str(payload.get("scope_id") or ""), str(item_id))
+        key = self._key(run_id, payload)
+        if key in self.closed or key in self.private:
+            return
+        metadata = (payload.get("source") or {}).get("metadata") or {}
+        visibility = metadata.get("conversation_visibility", metadata.get("visibility"))
+        if (
+            visibility in ("hidden", "internal")
+            or payload.get("item_kind") not in (None, "message", "artifact")
+            or metadata.get("native_item_kind") == "userMessage"
+        ):
+            self.private.add(key)
+            self.items.pop(key, None)
+            return
+        event_id = payload.get("event_id")
+        if event_id:
+            source = (run_id, str(event_id))
+            if source in self.seen:
+                return
+            self.seen.add(source)
+        if kind == "item.started" and key in self.items:
+            return
         if kind == "item.updated":
             update = payload.get("update") or {}
             text = update.get("text")
-            event_id = payload.get("event_id")
-            if not isinstance(text, str) or (event_id and event_id in self.updates):
+            if not isinstance(text, str):
                 return
-            if event_id:
-                self.updates.add(event_id)
-            part = str(update.get("part_id") or "")
+            part = update.get("part_id") or 0
             parts = self.items.setdefault(key, {})
             parts[part] = text if payload.get("op") == "replace" else parts.get(part, "") + text
             return
+        if kind == "item.completed":
+            self.closed.add(key)
+            if payload.get("snapshot") is None:
+                return
         snapshot = payload.get("initial" if kind == "item.started" else "snapshot") or {}
         parts = snapshot.get("parts") or []
+        # Older snapshots have no part IDs. Integer positions cannot collide
+        # with canonical string IDs, and retain every part in source order.
         self.items[key] = {
-            str(part.get("part_id") or ""): part["text"]
-            for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str)
+            part.get("part_id") or index: part["text"]
+            for index, part in enumerate(parts)
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
         }
 
     def resolve(self, run_id: str, ref: dict[str, Any]) -> str:
-        key = (run_id, str(ref.get("scope_id") or ""), str(ref.get("item_id") or ""))
-        parts = self.items.get(key, {})
+        parts = self.items.get(self._key(run_id, ref), {})
         if ref.get("part_id") is None:
             return "".join(parts.values())
         # Older single-part snapshots omitted part_id even on a named ref.
-        return parts.get(str(ref["part_id"]), parts.get("", "") if len(parts) == 1 else "")
+        return parts.get(str(ref["part_id"]), parts.get(0, "") if len(parts) == 1 else "")
+
+    def output(self, run_id: str, payload: dict[str, Any]) -> str:
+        refs = [ref for ref in payload.get("output_refs") or [] if isinstance(ref, dict)]
+        text = "".join(self.resolve(run_id, ref) for ref in refs)
+        if text or any(self._key(run_id, ref) in self.private for ref in refs):
+            return text
+        return str(payload.get("output_text") or "")
 
 
 def _new_responses_projector(
@@ -308,12 +339,8 @@ def _new_responses_projector(
             item_text.apply(run_id, event_type, payload)
             return None
         if event_type == "run.completed":
-            refs = payload.get("output_refs") or []
-            output = "".join(
-                item_text.resolve(run_id, ref) for ref in refs if isinstance(ref, dict)
-            )
             projected_payload = dict(payload)
-            projected_payload["output_text"] = output or str(payload.get("output_text") or "")
+            projected_payload["output_text"] = item_text.output(run_id, payload)
             kind, result = _responses_projector(
                 type("Envelope", (), {"event_type": event_type, "payload": projected_payload})()
             )

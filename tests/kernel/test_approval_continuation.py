@@ -175,3 +175,89 @@ def test_companion_interrupt_is_not_a_cancellation():
     kind, result = project(SimpleNamespace(event_type="run.interrupted", payload={}))
     assert kind == "response.incomplete"
     assert result["incomplete_details"]["reason"] == "interrupted"
+
+
+def test_approval_response_preserves_bounded_disclosure():
+    sample = preview(*(f"action_{index}" for index in range(34)))
+    description = json.loads(sample.description)
+    description["risk"] = "high"
+    description["extra"] = "private-marker"
+    _, frame = kernel_ingress._responses_projector(
+        SimpleNamespace(
+            family="interaction",
+            event_type="interaction.requested",
+            run_id="run",
+            payload={
+                "interaction_id": "review",
+                "kind": "approval",
+                "request": {"presentation": {"description": json.dumps(description)}},
+            },
+        )
+    )
+    assert frame["item"]["previewTruncated"] is True
+    assert frame["item"]["risk"] == "high"
+    assert len(json.loads(frame["item"]["arguments"])["actions"]) == 32
+    assert "private-marker" not in json.dumps(frame)
+
+
+def _response_with_items(*events):
+    project = kernel_ingress._new_responses_projector()
+    for kind, payload in events:
+        project(
+            SimpleNamespace(event_type=kind, run_id="run", payload={"item_id": "answer", **payload})
+        )
+    _, result = project(
+        SimpleNamespace(
+            event_type="run.completed",
+            run_id="run",
+            payload={"output_refs": [{"item_id": "answer"}]},
+        )
+    )
+    return result["output_text"]
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        ("item.started", {"event_id": "begin"}),
+        ("item.updated", {"event_id": "late", "update": {"text": "stale"}}),
+        ("item.snapshot_replaced", {"event_id": "late", "snapshot": {"parts": []}}),
+        ("item.completed", {"event_id": "late", "snapshot": {"parts": [{"text": "stale"}]}}),
+    ],
+)
+def test_finished_answer_survives_replayed_starts_and_late_content(late):
+    assert (
+        _response_with_items(
+            ("item.started", {"event_id": "begin"}),
+            ("item.completed", {"event_id": "done", "snapshot": {"parts": [{"text": "answer"}]}}),
+            late,
+        )
+        == "answer"
+    )
+
+
+def test_old_snapshot_without_part_ids_keeps_all_text_parts():
+    assert (
+        _response_with_items(
+            ("item.completed", {"snapshot": {"parts": [{"text": "one"}, {"text": "two"}]}})
+        )
+        == "onetwo"
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"source": {"metadata": {"conversation_visibility": "internal"}}},
+        {"source": {"metadata": {"visibility": "hidden"}}},
+        {"item_kind": "reasoning"},
+        {"item_kind": "data"},
+    ],
+)
+def test_nonpublic_or_nonanswer_content_cannot_become_response_text(extra):
+    assert (
+        _response_with_items(
+            ("item.completed", {**extra, "snapshot": {"parts": [{"text": "private-marker"}]}})
+        )
+        == ""
+    )
