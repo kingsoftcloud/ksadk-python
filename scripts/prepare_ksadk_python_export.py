@@ -149,6 +149,7 @@ PUBLIC_TEST_FILES = {
     "tests/conversations/test_langgraph_compacted_model_history.py",
     "tests/events/adapters/test_langgraph.py",
     "tests/kernel/test_history_projection.py",
+    "tests/kernel/test_internal_snapshot_postgres.py",
     "tests/kernel/test_kernel_http_ingress.py",
     "tests/kernel/test_postgres_store.py",
     "tests/resource_runtime/test_contracts.py",

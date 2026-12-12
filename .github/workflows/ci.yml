@@ -71,6 +71,7 @@ jobs:
             tests/kernel/test_orphan_sessions.py \
             tests/kernel/test_scheduler_metadata_postgres.py \
             tests/kernel/test_postgres_store.py \
+            tests/kernel/test_internal_snapshot_postgres.py \
             tests/kernel/test_a2a_bounded_reads_postgres.py \
             tests/kernel/test_a2a_observation_recovery_postgres.py \
             tests/kernel/test_postgres_locks.py \
