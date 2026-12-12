@@ -13,7 +13,9 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 
-def build_graph(root: Path, *, long: bool = False):
+def build_graph(
+    root: Path, *, long: bool = False, continue_after_write: asyncio.Event | None = None
+):
     from langchain_core.messages import AIMessage
     from langchain_core.tools import tool
     from langgraph.config import get_stream_writer
@@ -67,6 +69,8 @@ def build_graph(root: Path, *, long: bool = False):
         return {"approved": True, "messages": [AIMessage(content="", tool_calls=[call])]}
 
     async def prepare(_state):
+        if continue_after_write is not None:
+            await asyncio.wait_for(continue_after_write.wait(), timeout=15)
         # Each update replaces the same progress item. This crosses the Web
         # history page boundary without injecting or editing persisted events.
         writer = get_stream_writer()
@@ -100,7 +104,13 @@ def build_graph(root: Path, *, long: bool = False):
     return graph.compile()
 
 
-def make_app(root: Path, web_dist: Path, *, long: bool = False):
+def make_app(
+    root: Path,
+    web_dist: Path,
+    *,
+    long: bool = False,
+    continue_after_write: asyncio.Event | None = None,
+):
     from fastapi.staticfiles import StaticFiles
 
     from ksadk.agui.config import AGUIConfig
@@ -115,7 +125,7 @@ def make_app(root: Path, web_dist: Path, *, long: bool = False):
 
     def provider(_):
         runner = LangGraphRunner(detection, str(root))
-        runner._agent = build_graph(root, long=long)
+        runner._agent = build_graph(root, long=long, continue_after_write=continue_after_write)
         return LangGraphRuntimeAdapter(runner)
 
     service = LocalSessionService(project_dir=str(root))

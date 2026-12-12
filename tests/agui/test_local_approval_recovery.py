@@ -53,7 +53,8 @@ async def test_two_native_approvals_and_idempotent_replay(tmp_path, monkeypatch,
     monkeypatch.setenv("AGENTENGINE_UI_DIR", str(tmp_path / ".agentengine" / "ui"))
     public = tmp_path / "public"
     public.mkdir()
-    app = make_app(tmp_path, public)
+    continue_after_write = asyncio.Event()
+    app = make_app(tmp_path, public, continue_after_write=continue_after_write)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://local") as client,
@@ -112,6 +113,39 @@ async def test_two_native_approvals_and_idempotent_replay(tmp_path, monkeypatch,
         # Two clients retry the same decision before either has its receipt.
         results = await asyncio.gather(decide(first), decide(first))
         assert sorted(results) == ["accepted", "duplicate"]
+        # Stop after the actual tool write but before the next interrupt can
+        # confirm consumption. A freshly opened tab has only items-v1 here.
+        try:
+            async with asyncio.timeout(8):
+                while not list(tmp_path.glob("*.txt")):
+                    await asyncio.sleep(0.02)
+            page = await client.post(
+                API + "ListSessionMessages",
+                json={**SESSION, "HistoryView": "items-v1", "Limit": 100},
+            )
+            page.raise_for_status()
+            rows = [row["Event"] for row in page.json()["Data"]["Items"]]
+            assert [
+                row["EventType"] for row in rows if row["EventType"].startswith("interaction.")
+            ] == ["interaction.requested"]
+            submissions = [
+                row["Content"]["session_event"]["payload"]["interaction_submission"]
+                for row in rows
+                if row["EventType"] == "control.command_accepted"
+                and row["Content"]["session_event"]["payload"]["command_type"]
+                == "submit_interaction"
+            ]
+            assert submissions == [
+                {
+                    "run_id": first["RunId"],
+                    "interaction_id": item["id"],
+                    "expected_revision": 1,
+                }
+            ]
+            assert await decide(first) == "duplicate"
+            assert len(list(tmp_path.glob("*.txt"))) == 1
+        finally:
+            continue_after_write.set()
         following = await wait_for(client, "interaction.requested", 2)
         second = following["Content"]["session_event"]["payload"]
         assert second["interaction_id"] != item["id"]

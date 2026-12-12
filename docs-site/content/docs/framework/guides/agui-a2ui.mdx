@@ -144,6 +144,14 @@ uv run --extra langgraph --extra agui python -m scripts.demo_session_recovery \
 `control.command_rejected` 事件。按原参数和 `IdempotencyKey` 重试会得到
 `duplicate` 回执，仍须核对原命令的执行结果。用同一个键更改决定会返回 HTTP 409。
 
+刷新时，从已获授权的会话历史中读取 `control.command_accepted`。当
+`command_type=submit_interaction` 时，新增的可选字段 `payload.interaction_submission`
+只包含 `run_id`、`interaction_id`、`expected_revision`。三者与当前会话的请求精确匹配时，
+将该项显示为已受理。按 `message_id` 关联 `control.message_claimed` 可显示处理中。
+即使收到 `control.message_completed`，仍须等待交互结果。仅当对应的命令被明确拒绝时，
+允许用户更正并以新键提交。旧事件没有目标字段或修订号为空时，不能按标题猜测关联。
+该字段不包含答复内容或授权引用，现有会话鉴权、请求体和环境变量保持不变。
+
 | Python Host 提供的数据 | Web 客户端的处理 |
 | --- | --- |
 | Responses 的 `mcp_approval_request` | 保留标准 `id`、`name` 和 JSON 字符串 `arguments`。KsADK 扩展 `run_id` 关联原运行，`risk` 和 `previewTruncated` 提示风险和预览不完整。缺少扩展字段时仍可读取原格式。 |
