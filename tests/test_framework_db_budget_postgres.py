@@ -19,6 +19,7 @@ from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
+from sqlalchemy import event as sa_event
 from sqlalchemy import text
 
 from ksadk.harness.engine.postgres_checkpointer import (
@@ -441,13 +442,32 @@ async def test_adk_first_setup_and_write_share_one_operation_budget(
             # Preparation and the write must receive one shared deadline. The
             # separate cancellation cleanup budget is not write time.
             assert operation_budgets == [service.db_budget.write_operation_seconds]
+            assert not service._active_connections
+            # SQLAlchemy shields AsyncConnection.close() during cancellation.
+            # The driver must already be closed, even if pool checkin is pending.
+            if service._checked_out_drivers:
+                for drivers in service._checked_out_drivers.values():
+                    assert all(driver.is_closed() for driver in drivers)
+                returned = asyncio.Event()
+
+                def checked_in(_connection, _record):
+                    if not service._checked_out_drivers:
+                        returned.set()
+
+                engine = service.db_engine.sync_engine
+                sa_event.listen(engine, "checkin", checked_in)
+                try:
+                    await asyncio.wait_for(returned.wait(), service.db_budget.cleanup_seconds)
+                finally:
+                    sa_event.remove(engine, "checkin", checked_in)
             assert asyncio.get_running_loop().time() - started < (
                 service.db_budget.write_operation_seconds
                 + service.db_budget.cleanup_seconds
                 + 0.5
             )
-            assert not service._active_connections
             assert not service._checked_out_drivers
+            assert not service._driver_owners
+            assert service.db_engine.pool.checkedout() == 0
     finally:
         await service.close()
 
