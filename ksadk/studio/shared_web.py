@@ -19,12 +19,13 @@ from ksadk.conversations.contracts import (
     validate_conversation_input,
 )
 from ksadk.conversations.message_projection import project_session_messages
-from ksadk.events.canonical import parse_runtime_event
+from ksadk.events.canonical import ApprovalRequest, parse_runtime_event
 from ksadk.events.canonical_store import session_event_to_runtime_event
+from ksadk.kernel.approval_presentation import approval_presentation
 from ksadk.sessions.base import Session
 from ksadk.studio import shared_web_run_state as run_state
 from ksadk.studio.active_run_output import active_run_output
-from ksadk.studio.contracts import OperationStatus, RunRecord, RunStatus, RunSubmissionRef
+from ksadk.studio.contracts import OperationStatus, RunEvent, RunRecord, RunStatus, RunSubmissionRef
 from ksadk.studio.errors import StudioError, not_found
 from ksadk.studio.run_documents import link_run_documents
 from ksadk.studio.run_service import project_runtime_event
@@ -47,6 +48,7 @@ class StudioSharedWebBridge:
         self.studio = studio
         self._operations_by_invocation: dict[str, str] = {}
         self._response_runs: dict[str, str] = {}
+        self._submitting_responses: set[str] = set()
         self._run_ids_by_invocation: dict[str, str] = {}
 
     def resolve_agent_id(self, requested: str | None = None) -> str:
@@ -688,13 +690,59 @@ class StudioSharedWebBridge:
             ),
         )
 
+    def validate_response_owner(
+        self, previous_response_id: str, *, session_id: str | None, agent_id: str | None
+    ) -> None:
+        run = self.studio.event_store.get(self.resolve_run_reference(previous_response_id))
+        if (session_id and run.session_id != session_id) or (agent_id and run.agent_id != agent_id):
+            raise not_found("response", previous_response_id)
+
+    @staticmethod
+    def _approval_id(event: RunEvent) -> str:
+        return str(
+            event.data.get("interactionId")
+            or event.data.get("interaction_id")
+            or event.data.get("approvalId")
+            or ""
+        )
+
+    @classmethod
+    def _approvals(cls, events: list[RunEvent]) -> dict[str, RunEvent]:
+        return {
+            cls._approval_id(event): event
+            for event in events
+            if event.type == "a2ui.interaction"
+            and event.data.get("kind") == "approval"
+            and cls._approval_id(event)
+        }
+
+    @classmethod
+    def _pending_approvals(cls, events: list[RunEvent]) -> list[RunEvent]:
+        resolved = {
+            cls._approval_id(event)
+            for event in events
+            if event.type in {
+                "a2ui.action", "interaction.resolved", "approval.resolved",
+                "interaction.cancelled", "interaction.canceled", "interaction.expired",
+            }
+        }
+        return [
+            event for key, event in cls._approvals(events).items()
+            if key not in resolved and cls._approval_revision(event) > 0
+        ]
+
+    @staticmethod
+    def _approval_revision(event: RunEvent) -> int:
+        revision = event.data.get("revision")
+        return revision if type(revision) is int and revision > 0 else 0
+
     async def _submit_response_resume(
         self,
         *,
         previous_response_id: str,
         response_id: str,
         resume_input: dict[str, Any],
-    ) -> RunRecord:
+    ) -> tuple[RunRecord, set[tuple[str, int]]]:
         """Resolve one Responses approval item through Interaction/v1."""
 
         if str(resume_input.get("type") or "") != "mcp_approval_response":
@@ -709,73 +757,146 @@ class StudioSharedWebBridge:
             resume_input.get("approval_request_id") or resume_input.get("id") or ""
         )
         events = self.studio.event_store.events(run_id)
-        resolved_ids = {
-            str(event.data.get("interactionId") or event.data.get("interaction_id") or "")
-            for event in events
-            if event.type in {"a2ui.action", "interaction.resolved"}
-        }
-        pending = [
-            event
-            for event in events
-            if event.type == "a2ui.interaction"
-            and str(
-                event.data.get("interactionId") or event.data.get("interaction_id") or ""
-            )
-            not in resolved_ids
-        ]
-        interaction = next(
-            (
-                event
-                for event in reversed(pending)
-                if not requested_id
-                or requested_id
-                in {
-                    str(
-                        event.data.get("interactionId")
-                        or event.data.get("interaction_id")
-                        or ""
-                    ),
-                    str(event.data.get("callId") or event.data.get("call_id") or ""),
-                }
-            ),
-            None,
-        )
+        if not requested_id or not isinstance(resume_input.get("approve"), bool):
+            raise StudioError("INVALID_APPROVAL", "请指定审批请求和明确的审批决定", status_code=422)
+        approvals = self._approvals(events)
+        interaction = approvals.get(requested_id)
         if interaction is None:
-            raise StudioError(
-                "INTERACTION_NOT_FOUND",
-                "未找到待处理的审批请求",
-                status_code=404,
-            )
-        interaction_id = str(
-            interaction.data.get("interactionId")
-            or interaction.data.get("interaction_id")
-            or ""
-        )
-        revision = int(interaction.data.get("revision") or 1)
-        approved = bool(resume_input.get("approve"))
+            # Older clients sent the provider call id. It is safe only when
+            # unique over the entire run, including already resolved requests.
+            matches = [
+                event for event in approvals.values()
+                if requested_id == (event.data.get("callId") or event.data.get("call_id"))
+            ]
+            if len(matches) != 1:
+                raise StudioError("INTERACTION_NOT_FOUND", "未找到唯一的审批请求", status_code=404)
+            interaction = matches[0]
+        interaction_id = self._approval_id(interaction)
+        revision = self._approval_revision(interaction)
+        if not revision:
+            raise StudioError("INTERACTION_READ_ONLY", "该审批没有可提交的版本", status_code=409)
+        bound = self._run_ids_by_invocation.get(response_id) or self._response_runs.get(response_id)
+        if (bound and bound != run_id) or response_id in self._submitting_responses:
+            raise StudioError("RESPONSE_ID_CONFLICT", "响应标识已被占用", status_code=409)
+        approved = resume_input["approve"]
         action = "approve" if approved else "reject"
         data: dict[str, Any] = {"decision": action}
         if resume_input.get("reason") is not None:
             data["reason"] = str(resume_input.get("reason") or "")
-        await self.studio.run_service.submit_interaction(
-            run_id,
-            interaction_id,
-            name=action,
-            data=data,
-            expected_revision=revision,
-            idempotency_key=f"responses:{response_id}:{interaction_id}:{revision}",
-        )
+        # The admission lock validates both the key and the decision digest.
+        # A retry can replay its receipt even after a subsequent wait starts.
+        self._submitting_responses.add(response_id)
+        try:
+            receipt = await self.studio.run_service.submit_interaction(
+                run_id,
+                interaction_id,
+                name=action,
+                data=data,
+                expected_revision=revision,
+                idempotency_key=f"responses:{response_id}:{interaction_id}:{revision}",
+            )
+        finally:
+            self._submitting_responses.discard(response_id)
         self._run_ids_by_invocation[response_id] = run_id
         self._response_runs[response_id] = run_id
-        return record
+        boundary = receipt.get("resolutionEventId")
+        return record, {
+            (run_id, event.id) for event in events if not boundary or event.id < boundary
+        }
 
-    async def _wait_for_resumed_response(self, run_id: str) -> RunRecord:
+    def _resume_approval_items(self, run_id: str) -> list[dict[str, Any]]:
+        items = []
+        for event in self._pending_approvals(self.studio.event_store.events(run_id)):
+            data = event.data
+            preview = approval_presentation(ApprovalRequest(kind="tool", detail=data.get("detail")))
+            title = preview.title if preview.title != "tool" else data.get("title") or "人工确认"
+            item = {
+                "id": self._approval_id(event),
+                "type": "mcp_approval_request",
+                "call_id": data.get("callId") or data.get("call_id") or "",
+                "run_id": run_id,
+                "name": title,
+                "arguments": json.dumps(
+                    json.loads(preview.description)["arguments"], ensure_ascii=False
+                ),
+                "status": "in_progress",
+            }
+            items.append(item)
+        return items
+
+    async def _resume_frames(
+        self, record: RunRecord, response_id: str, seen: set[tuple[str, int]],
+    ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+        # Poll in the consumer task. Closing the SSE iterator releases the
+        # observer without cancelling the runtime or leaving a waiter behind.
+        emitted = ""
+        tools: dict[str, dict[str, Any]] = {}
+        idle = 0
+        cursor = None
         while True:
-            run = self.studio.event_store.get(run_id)
-            if run.status == RunStatus.COMPLETED:
-                return run
-            if run.status in {RunStatus.FAILED, RunStatus.CANCELLED}:
+            run, last_event = self.studio.event_store.snapshot_cursor(record.id)
+            frames = []
+            if (run.status, last_event) != cursor:
+                cursor = (run.status, last_event)
+                frames = await self._project_response_events(
+                    session_id=run.session_id, agent_id=run.agent_id,
+                    invocation_id=response_id, seen=seen,
+                )
+            for name, payload in frames:
+                item = payload.get("item", {})
+                # Only publish a new decision once its submit route is ready.
+                if name.startswith("a2ui.") or item.get("type") == "mcp_approval_request":
+                    continue
+                if name == "response.output_text.delta":
+                    emitted += payload["delta"]
+                if item:
+                    tools[item["id"]] = item
+                yield name, payload
+
+            if run.status in {RunStatus.FAILED, RunStatus.TIMED_OUT}:
                 raise StudioError("RUN_FAILED", self._run_output(run), status_code=500)
+            if run.status not in {RunStatus.CREATED, RunStatus.RUNNING}:
+                response = self._response_payload(run, model=run.model, response_id=response_id)
+                if run.status == RunStatus.COMPLETED:
+                    text = response["output"][0]["content"][0]["text"]
+                    if text and text != emitted:
+                        name = (
+                            "response.output_text.delta"
+                            if text.startswith(emitted)
+                            else "response.output_text.done"
+                        )
+                        data = self._response_delta_payload(
+                            name, invocation_id=response_id, delta=text[len(emitted):],
+                        )
+                        if name.endswith(".done"):
+                            data.pop("delta")
+                            data["text"] = text
+                        yield name, data
+                    response["output"].extend(tools.values())
+                else:
+                    if emitted:
+                        response["output"][0]["content"][0]["text"] = emitted
+                        response["output"][0]["status"] = "incomplete"
+                    else:
+                        response["output"] = []
+                    response["output"].extend(tools.values())
+                    if run.status == RunStatus.CANCELLED:
+                        response["status"] = "cancelled"
+                    else:
+                        response["status"] = "incomplete"
+                        response["incomplete_details"] = {"reason": run.status.value.lower()}
+                    if run.status == RunStatus.WAITING_INPUT:
+                        for item in self._resume_approval_items(run.id):
+                            response["output"].append(item)
+                            name = "response.output_item.added"
+                            yield name, {"type": name, "response_id": response_id, "item": item}
+                name = "response." + response["status"]
+                yield name, {"type": name, "response": response}
+                return
+            idle = 0 if frames else idle + 1
+            if idle >= 20:
+                idle = 0
+                yield "", {}
             await asyncio.sleep(0.05)
 
     async def stream_response_resume(
@@ -786,7 +907,7 @@ class StudioSharedWebBridge:
         resume_input: dict[str, Any],
     ) -> AsyncIterator[str]:
         try:
-            record = await self._submit_response_resume(
+            record, seen = await self._submit_response_resume(
                 previous_response_id=previous_response_id,
                 response_id=response_id,
                 resume_input=resume_input,
@@ -805,28 +926,8 @@ class StudioSharedWebBridge:
                     "response": self._response_shell(response_id, model=model),
                 },
             )
-            wait_task = asyncio.create_task(self._wait_for_resumed_response(record.id))
-            while not wait_task.done():
-                yield ": keep-alive\n\n"
-                await asyncio.sleep(1)
-            run = await wait_task
-            if run.output:
-                yield self._response_delta_sse(
-                    "response.output_text.delta",
-                    invocation_id=response_id,
-                    delta=run.output,
-                )
-            yield self._sse(
-                "response.completed",
-                {
-                    "type": "response.completed",
-                    "response": self._response_payload(
-                        run,
-                        model=model,
-                        response_id=response_id,
-                    ),
-                },
-            )
+            async for name, data in self._resume_frames(record, response_id, seen):
+                yield self._sse(name, data) if name else ": keep-alive\n\n"
         except StudioError as exc:
             yield self._failed_sse(response_id, exc.message)
 
@@ -837,17 +938,15 @@ class StudioSharedWebBridge:
         response_id: str,
         resume_input: dict[str, Any],
     ) -> dict[str, Any]:
-        record = await self._submit_response_resume(
+        record, seen = await self._submit_response_resume(
             previous_response_id=previous_response_id,
             response_id=response_id,
             resume_input=resume_input,
         )
-        run = await self._wait_for_resumed_response(record.id)
-        return self._response_payload(
-            run,
-            model=str(run.model or record.model or ""),
-            response_id=response_id,
-        )
+        async for name, data in self._resume_frames(record, response_id, seen):
+            if name in {"response.completed", "response.incomplete", "response.cancelled"}:
+                return data["response"]
+        raise StudioError("RUN_FAILED", "运行未返回结果", status_code=500)
 
     async def stream_run(
         self, payload: dict[str, Any], *, shared_ui: bool = False
