@@ -142,6 +142,30 @@ retrying a decision. A rejection may result in a final answer. Confirm cancellat
 from the run's cancellation event. This demo covers browser reconnects. Recovery
 across process restarts requires separate session and checkpoint verification.
 
+### KsADK events and compatibility fields
+
+Local `SubmitInteraction` identifies a pending request by `SessionId`, `RunId`,
+`InteractionId` and `ExpectedRevision`. HTTP 202 acknowledges queue admission.
+Keep `Data.command_id` and watch for `interaction.resolved` or a matching
+`control.command_rejected` event. Retrying with the same arguments and
+`IdempotencyKey` returns a `duplicate` receipt. Check the original outcome.
+Changing the decision under that key returns HTTP 409.
+
+| Data from the Python Host | Web client behavior |
+| --- | --- |
+| Responses `mcp_approval_request` | Preserve the standard `id`, `name` and JSON string `arguments`. Optional KsADK extensions include `run_id` for the original run, `risk` for its risk level and `previewTruncated` for a partial preview. Older events remain readable without these fields. |
+| Foreground response at an approval | The stream pauses with `response.incomplete` after the approval item. For a non-streaming response with `status=incomplete`, read the approval from `output`. Keep the run pending during this wait. |
+| `conversation.item.plan/v1` | Append or replace plan text according to `operation`. Optional `payload.steps` replaces the turn's step list. Each entry contains `step` and a `status` of `pending`, `inProgress` or `completed`. An empty array clears that plan. A completed plan item leaves the run active. |
+
+The local Responses compatibility endpoint associates a request with its original
+response through `previous_response_id`. Send `approval_request_id` and a boolean
+`approve` in `mcp_approval_response`. Refresh the session and pending interactions
+after a missing request, identity conflict, expired approval or invalid decision.
+An invalid decision returns a validation error. A streaming failure produces
+`response.failed`. Existing authentication and session permissions still apply.
+A run ID grants no access. The demo configures its own local session and checkpoint
+without requiring user environment changes.
+
 ## Hosted AG-UI and MCP OAuth
 
 The hosted Gateway admits AG-UI requests through the existing Server task Actions;

@@ -136,6 +136,27 @@ uv run --extra langgraph --extra agui python -m scripts.demo_session_recovery \
 保持原请求身份和幂等键。审批拒绝后可继续生成回复，取消则以运行的取消事件为准。
 此示例只验证浏览器重连。跨进程恢复仍需单独验证会话存储和框架 checkpoint。
 
+### KsADK 事件与兼容字段
+
+本地 `SubmitInteraction` 通过 `SessionId`、`RunId`、`InteractionId` 和
+`ExpectedRevision` 指定待处理项。HTTP 202 表示命令已入队，客户端应保留
+`Data.command_id`，继续观察 `interaction.resolved` 或该命令的
+`control.command_rejected` 事件。按原参数和 `IdempotencyKey` 重试会得到
+`duplicate` 回执，仍须核对原命令的执行结果。用同一个键更改决定会返回 HTTP 409。
+
+| Python Host 提供的数据 | Web 客户端的处理 |
+| --- | --- |
+| Responses 的 `mcp_approval_request` | 保留标准 `id`、`name` 和 JSON 字符串 `arguments`。KsADK 扩展 `run_id` 关联原运行，`risk` 和 `previewTruncated` 提示风险和预览不完整。缺少扩展字段时仍可读取原格式。 |
+| 需要审批时的前台响应 | 流式请求收到审批条目后以 `response.incomplete` 暂停。非流式请求在 `status=incomplete` 时从 `output` 读取审批条目。等候决定期间不要将该状态记为失败。 |
+| `conversation.item.plan/v1` | 文本计划按 `operation` 追加或替换。可选的 `payload.steps` 是当前回合的完整步骤列表，元素为 `step` 与 `status`，状态为 `pending`、`inProgress` 或 `completed`。空列表清除该计划。计划条目完成不会结束运行。 |
+
+本地 Responses 兼容入口用 `previous_response_id` 关联原响应，提交
+`mcp_approval_response` 时传入 `approval_request_id` 和布尔值 `approve`。
+找不到请求、身份冲突、审批已失效或决定无效时，重新读取会话和待处理项。
+无效决定会返回校验错误，流式失败会产生 `response.failed`。
+沿用原有鉴权和会话权限，运行 ID 不能代替授权。演示程序自行设置本地会话和 checkpoint，
+不需要修改用户环境变量。
+
 ## 云端 AG-UI 与 MCP OAuth
 
 云端 Gateway 将 AG-UI 请求交给现有 Server 任务准入，SDK 只投影该任务的事件。
