@@ -404,6 +404,7 @@ PUBLIC_TEST_TARGETS += tests/test_prepare_ksadk_python_export.py
 PUBLIC_TEST_TARGETS += tests/packaging/test_alias_distribution.py
 # Public protocol contracts must remain in the local release gate as well as CI.
 PUBLIC_TEST_TARGETS += tests/acp
+PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_explicit_answer_contract.py
 PUBLIC_TEST_TARGETS += tests/a2ui/test_official_wire.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_public_run_cancellation.py
 PUBLIC_TEST_TARGETS += tests/agui/test_protocol_contract.py

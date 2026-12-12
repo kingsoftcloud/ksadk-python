@@ -15,8 +15,8 @@ from ksadk.runners._langgraph_answer_contract import (
     has_explicit_answer_field,
     internal_model_event,
 )
-from ksadk.runners._langgraph_model_budget import model_budget_scope
 from ksadk.runners._langgraph_fresh_turn import fresh_memory_input, fresh_user_checkpoint
+from ksadk.runners._langgraph_model_budget import model_budget_scope
 from ksadk.runtime.skill_eval_result import skill_eval_response_fields
 from ksadk.runtime.timing import extract_timing
 
@@ -341,9 +341,9 @@ class _LangGraphCanonicalStreamMixin:
             prior_usage_origins=prior_usage_origins,
         )
         reducer = StreamReducer()
-        from ksadk.runners._langgraph_final_answer import answer_update_fields
+        from ksadk.runners._langgraph_final_answer import AnswerWrites
 
-        updated_answer_fields: set[str] = set()
+        answer_writes = AnswerWrites()
         explicit_snapshot_answer = has_explicit_answer_field(self._agent)
         final_result_fields: dict[str, Any] = {}
 
@@ -363,7 +363,7 @@ class _LangGraphCanonicalStreamMixin:
         try:
             run_stream = await self._agent.astream_events(stream_input, **stream_kwargs)
             async for event in adapter.stream_run(run_stream, adapter_context):
-                updated_answer_fields.update(answer_update_fields(event))
+                answer_writes.observe(event)
                 if (
                     explicit_snapshot_answer
                     and event.source.metadata.get("message_delivery") == "snapshot"
@@ -585,7 +585,7 @@ class _LangGraphCanonicalStreamMixin:
 
         answer_events = final_answer_events(
             final_state, reducer.snapshot(), adapter_context, run_scope_id, run_source,
-            updated_fields=updated_answer_fields,
+            writes=answer_writes,
             needs_recovery=model_tasks.needs_recovery_answer(),
         )
         for event in answer_events:

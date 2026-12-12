@@ -9,32 +9,58 @@ from ksadk.events.identity import stable_event_id, stable_item_id
 from ksadk.runners._langgraph_output import extract_output
 
 
-def answer_update_fields(event) -> set[str]:
-    """Observe root writes, including writes equal to the checkpoint's value.
+class AnswerWrites:
+    """Track ownership before whole-message snapshots are made internal."""
 
-    Values snapshots include inherited state; nested updates can describe a
-    child's private output. Only root node updates establish answer ownership.
-    """
-    if not (
-        isinstance(event, ItemCompleted)
-        and event.item_kind == "data"
-        and event.source.metadata.get("channel") == "updates"
-        and event.source.metadata.get("namespace") == []
-    ):
-        return set()
-    return {
-        field
-        for part in event.snapshot.parts
-        if isinstance(part, DataContent) and isinstance(part.data, Mapping)
-        for node, update in part.data.items()
-        if node != "__metadata__" and isinstance(update, Mapping)
-        for field in ("output", "answer", "messages")
-        if field in update
-    }
+    def __init__(self) -> None:
+        self.fields: set[str] = set()
+        self.has_root_updates = False
+        self.private_ids: set[str | None] = set()
+
+    def observe(self, event) -> None:
+        metadata = event.source.metadata
+        if isinstance(event, ItemStarted) and event.item_kind == "message":
+            visibility = metadata.get("conversation_visibility", metadata.get("visibility"))
+            if visibility in {"internal", "hidden"}:
+                self.private_ids.add(event.source.native_item_id)
+        if not (
+            isinstance(event, ItemCompleted)
+            and event.item_kind == "data"
+            and metadata.get("channel") == "updates"
+            and metadata.get("namespace") == []
+        ):
+            return
+        # A node returning {} also emits an update. Values snapshots alone
+        # cannot distinguish an inherited answer from an intentional repeat.
+        self.has_root_updates = True
+        self.fields.update(
+            field
+            for part in event.snapshot.parts
+            if isinstance(part, DataContent) and isinstance(part.data, Mapping)
+            for node, update in part.data.items()
+            if node != "__metadata__" and isinstance(update, Mapping)
+            for field in ("output", "answer", "messages")
+            if field in update
+        )
+
+    def visible_state(self, state, *, needs_recovery: bool):
+        if not isinstance(state, Mapping):
+            return {} if needs_recovery else state
+        # Keep output-only graph wrappers that provide no updates channel.
+        fields = self.fields if self.has_root_updates or needs_recovery else state
+        current = {key: state[key] for key in ("output", "answer", "messages")
+                   if key in fields and key in state}
+        messages = current.get("messages")
+        if self.private_ids and isinstance(messages, (list, tuple)) and messages:
+            last = messages[-1]
+            message_id = last.get("id") if isinstance(last, Mapping) else getattr(last, "id", None)
+            if not isinstance(message_id, str) or message_id in self.private_ids:
+                del current["messages"]
+        return current
 
 
 def final_answer_events(
-    state, projection, context, scope_id, source, *, updated_fields, needs_recovery,
+    state, projection, context, scope_id, source, *, writes, needs_recovery,
 ):
     completed_answer = any(
         item.item_kind == "message"
@@ -42,20 +68,19 @@ def final_answer_events(
         and item.status == "completed"
         for item in projection.items
     )
+    if completed_answer and not needs_recovery:
+        return ()
+    current = writes.visible_state(state, needs_recovery=needs_recovery)
     if needs_recovery:
         # A canceled internal model may coexist with a valid current answer.
         # The final state alone cannot tell an inherited output from a recovery
         # write (and an explicit write may legitimately repeat the old value).
-        explicit = {key: state[key] for key in ("output", "answer")
-                    if key in updated_fields and isinstance(state, Mapping) and key in state}
+        explicit = {key: current[key] for key in ("output", "answer") if key in current}
         text = extract_output(explicit)
-        if (not text and not completed_answer and "messages" in updated_fields
-                and isinstance(state, Mapping)):
-            text = extract_output({"messages": state.get("messages")})
-    elif completed_answer:
-        return ()
+        if not text and not completed_answer:
+            text = extract_output({"messages": current.get("messages")})
     else:
-        text = extract_output(state)
+        text = extract_output(current)
     if not text:
         return ()
     item_id = stable_item_id(
