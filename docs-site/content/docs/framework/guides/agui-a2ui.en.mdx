@@ -119,6 +119,29 @@ than assuming AG-UI is enabled for every Agent. Submit interactions with server-
 `InteractionId`, `ExpectedRevision`, and an idempotency key. Do not resend input JSON as a chat message
 or re-enqueue the original task when its admission outcome is uncertain.
 
+## Verify two approvals and a reconnect locally
+
+Install dependencies in the KsADK-Web checkout and run `npm run build:ksadk`. From
+the Python SDK checkout, pass that build directory to the demo. It runs a local
+KsADK Host on a random loopback port with a deterministic LangGraph and temporary
+storage. No model or cloud credentials are required.
+
+```sh
+uv run --extra langgraph --extra agui python -m scripts.demo_session_recovery \
+  --web-dist /path/to/ksadk-web/dist-ksadk --long
+```
+
+1. Open the printed URL, start a conversation and send sample text. Approve the temporary write.
+2. Refresh after `save_review` finishes. Long mode replaces one progress entry 72 times before requesting a summary.
+3. Refresh at the second approval. Only that request should be actionable. Reject the summary and verify the reply confirms the saved receipt.
+4. Reopen the conversation and load older messages. Check for one write, one final reply and one user input. Rejecting the first approval in a fresh conversation should produce zero writes. Ctrl+C removes the temporary storage.
+
+During an approval wait the interaction owns its companion `run.interrupted` event
+with an `interaction_id`. Reuse the same request identity and idempotency key when
+retrying a decision. A rejection may result in a final answer. Confirm cancellation
+from the run's cancellation event. This demo covers browser reconnects. Recovery
+across process restarts requires separate session and checkpoint verification.
+
 ## Hosted AG-UI and MCP OAuth
 
 The hosted Gateway admits AG-UI requests through the existing Server task Actions;
