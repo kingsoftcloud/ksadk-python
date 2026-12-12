@@ -17,6 +17,7 @@ from acp.schema import (
 )
 
 from ksadk.acp.text import ReplyText
+from ksadk.acp.tools import ToolExecutions
 from ksadk.interaction.contracts import InteractionRecord
 from ksadk.kernel import ingress
 
@@ -228,6 +229,7 @@ class Turn:
         owner = str(receipt.command_id)
         self.command_ids.add(owner)
         reply = ReplyText()
+        tools = ToolExecutions()
         failed = False
         async for _, event in ingress.subscribe_projected(
             self.sid, trusted=trusted, after_seq=receipt.accepted_seq
@@ -247,6 +249,8 @@ class Turn:
                 continue
             if kind in ("run.completed", "run.canceled", "run.failed"):
                 self.done = True
+                for update in tools.finish():
+                    await self.conn.session_update(session_id=self.sid, update=update)
                 for iid in list(self.decisions):
                     await self._finish_permission(iid, "cancelled")
                 if failed or kind == "run.failed":
@@ -260,6 +264,8 @@ class Turn:
                 await self._finish_permission(
                     data.get("interaction_id"), data.get("outcome", "cancelled")
                 )
+            elif update := tools.update(event):
+                await self.conn.session_update(session_id=self.sid, update=update)
             elif self.stopping:
                 continue
             elif kind == "control.interaction_wait_ready":

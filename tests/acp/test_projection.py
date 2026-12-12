@@ -90,3 +90,81 @@ def test_invisible_item_remains_private_and_replace_streams_commit_only_once():
         )
     assert reply.append(item("updated", item_id="progress", op="append", update=part("!"))) == ""
     assert reply.append(item(item_id="progress", snapshot={"parts": [part("ready")]})) == "ready"
+
+
+def execution(event="started", *, call="private-id", metadata=None, **fields):
+    return item(
+        event,
+        item_kind="tool_result",
+        source={
+            "framework": "langgraph",
+            "native_item_id": call,
+            "metadata": {"channel": "tools", "tool_name": "save", **(metadata or {})},
+        },
+        **fields,
+    )
+
+
+def test_tool_outcomes_match_an_execution_even_when_the_provider_reuses_call_ids():
+    pytest.importorskip("acp")
+    from ksadk.acp.tools import ToolExecutions
+
+    tools = ToolExecutions()
+    result = {
+        "parts": [
+            {
+                "content_type": "tool_result",
+                "part_id": "part",
+                "call_id": "private-id",
+                "result": "private-output",
+                "is_error": False,
+            }
+        ]
+    }
+    started = tools.update(execution())
+    assert started.title == "save" and "private" not in started.model_dump_json()
+    assert tools.update(execution()) is None
+    assert tools.update(execution("completed", scope_id="other", snapshot=result)) is None
+    assert tools.update(execution("completed", call="different", snapshot=result)) is None
+    assert tools.update(execution("completed", snapshot={"parts": []})) is None
+    assert (
+        tools.update(execution("completed", metadata={"visibility": "internal"}, snapshot=result))
+        is None
+    )
+    other = tools.update(execution(item_id="other"))
+    assert other.tool_call_id != started.tool_call_id
+    done = tools.update(execution("completed", snapshot=result))
+    assert done.tool_call_id == started.tool_call_id and done.status == "completed"
+    assert "private" not in done.model_dump_json()
+    assert tools.update(execution("completed", snapshot=result)) is None
+    assert tools.update(execution()) is None
+    failed = tools.update(
+        execution(
+            "failed",
+            item_id="other",
+            error={
+                "code": "test",
+                "source": "langgraph",
+                "scope_id": "scope",
+                "message": "private-failure",
+            },
+        )
+    )
+    assert failed.tool_call_id == other.tool_call_id and failed.status == "failed"
+    assert "private" not in failed.model_dump_json()
+    assert not list(tools.finish())
+
+
+def test_tool_visibility_rejects_graph_messages_child_scopes_and_hidden_executions():
+    pytest.importorskip("acp")
+    from ksadk.acp.tools import ToolExecutions
+
+    tools = ToolExecutions()
+    assert tools.update(item("started", item_kind="tool_call")) is None
+    assert tools.update(execution(metadata={"channel": "messages"})) is None
+    assert tools.update(execution(parent_scope_id="outer")) is None
+    assert tools.update(execution(metadata={"namespace": ["private"]})) is None
+    assert tools.update(execution(run_id="other")) is None
+    assert tools.update(execution(metadata={"conversation_visibility": "internal"})) is None
+    assert tools.update(execution()) is None
+    assert not list(tools.finish())

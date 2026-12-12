@@ -64,8 +64,8 @@ class Peer:
             request_id=request_id,
         )
 
-    async def permission(self, sid):
-        await self.prompt(sid, "write")
+    async def permission(self, sid, action="write"):
+        await self.prompt(sid, action)
         while (request := await self.read()).get("method") == "session/update":
             pass
         assert request["method"] == "session/request_permission"
@@ -73,7 +73,8 @@ class Peer:
         assert params["sessionId"] == sid
         assert [opt["kind"] for opt in params["options"]] == ["allow_once", "reject_once"]
         assert "save_preview" in params["toolCall"]["title"]
-        assert params["toolCall"]["rawInput"] == {"rows": 12, "token": "[REDACTED]"}
+        args = {"rows": 12} if action == "write" else {"mode": action}
+        assert params["toolCall"]["rawInput"] == {**args, "token": "[REDACTED]"}
         return request
 
     def text(self, sid):
@@ -172,6 +173,62 @@ async def test_reject_then_approve_and_verify_one_native_write(peer):
             "completed" if choice == "approve" else "failed",
         ]
     assert receipts.read_text() == "approved\n"
+
+
+async def test_native_tool_execution_is_separate_from_the_approval(peer):
+    for mode, choice in [("execute", "reject"), ("execute", "approve"), ("error", "approve")]:
+        sid = await peer.new()
+        peer.updates.clear()
+        request = await peer.permission(sid, mode)
+        approval = request["params"]["toolCall"]["toolCallId"]
+        await peer.send(
+            request_id=request["id"],
+            result={"outcome": {"outcome": "selected", "optionId": choice}},
+        )
+        assert (await peer.reply(3))["result"]["stopReason"] == "end_turn"
+        updates = [row["update"] for row in peer.updates if "toolCallId" in row["update"]]
+        decisions = [u for u in updates if u["toolCallId"] == approval]
+        runs = [u for u in updates if u["toolCallId"] != approval]
+        assert decisions[-1]["rawOutput"]["decision"] == (
+            "approved" if choice == "approve" else "rejected"
+        )
+        receipt = peer.project / "executions"
+        if choice == "reject":
+            assert not runs and not receipt.exists()
+            continue
+        assert receipt.read_text() == "saved\n"
+        assert [u["status"] for u in runs] == [
+            "in_progress",
+            "completed" if mode == "execute" else "failed",
+        ]
+        assert runs[0]["title"] == "save_preview"
+        assert runs[0]["toolCallId"] == runs[1]["toolCallId"]
+        assert all("rawInput" not in u and "rawOutput" not in u for u in runs)
+
+
+async def test_cancel_during_a_tool_reports_unknown_outcome_without_claiming_success(peer):
+    sid = await peer.new()
+    request = await peer.permission(sid, "slow")
+    approval = request["params"]["toolCall"]["toolCallId"]
+    await peer.send(
+        request_id=request["id"],
+        result={"outcome": {"outcome": "selected", "optionId": "approve"}},
+    )
+    async with asyncio.timeout(10):
+        while not (peer.project / "running").exists():
+            await asyncio.sleep(0.02)
+        while not any(u["update"].get("status") == "in_progress" for u in peer.updates):
+            assert (await peer.read())["method"] == "session/update"
+    await peer.send("session/cancel", {"sessionId": sid})
+    assert (await peer.reply(3))["result"]["stopReason"] == "cancelled"
+    runs = [
+        row["update"]
+        for row in peer.updates
+        if row["update"].get("toolCallId") not in (None, approval)
+    ]
+    assert [u["status"] for u in runs] == ["in_progress", "failed"]
+    assert "outcome unconfirmed" in runs[-1]["title"]
+    assert not (peer.project / "executions").exists()
 
 
 async def test_cancel_interrupts_native_execution_and_releases_the_session(peer):
