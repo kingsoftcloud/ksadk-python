@@ -1,0 +1,81 @@
+---
+title: "本地 ACP stdio Agent"
+description: "用支持 ACP 的客户端运行一个明确指定的本地 LangGraph 项目"
+---
+
+KsADK 可以在本地作为 [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/initialization) 的 Agent。客户端启动一个进程，通过标准输入和输出交换 ACP v1 消息。这个可选入口不监听网络端口。使用包含此入口的源码或构建产物。
+
+## 启动
+
+在可信 SDK 源码目录中创建隔离环境。以下示例适用于 macOS 或 Linux 上的 Python 3.12 至 3.15。
+
+```bash
+uv sync --extra acp
+uv run --no-sync python -P -m ksadk.acp --help
+```
+
+在客户端的自定义 stdio Agent 配置中，将命令设为该环境中 Python 的绝对路径，逐项传入以下参数。把两个路径换成实际绝对目录。先确认项目代码和依赖可信，项目导入及其工具会使用启动账号的本机权限。
+
+```text
+-P
+-m
+ksadk.acp
+/path/to/trusted-agent
+--workspace
+/path/to/workspace
+```
+
+客户端的 `session/new.cwd` 必须对应指定工作区。省略 `--workspace` 时使用项目目录。项目选择和进程工作目录始终由启动参数中的项目决定。工作区校验只限制客户端选择会话的目录，无法隔离项目代码的文件或网络访问。
+
+## 无模型示例
+
+在项目目录保存以下 `agent.py`，然后从客户端发一条文本。示例只处理固定样例，无文件写入或模型调用。
+
+```python title="agent.py"
+from langchain_core.messages import AIMessage
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.types import interrupt
+
+
+def begin(state):
+    get_stream_writer()("Checking the sample…")
+    return {}
+
+
+def summarize(state):
+    result = interrupt({
+        "action_requests": [{"name": "summarize_rows", "args": {"rows": 12}}],
+        "review_configs": [{
+            "action_name": "summarize_rows",
+            "allowed_decisions": ["approve", "reject"],
+        }],
+    })
+    approved = result["decisions"][0]["type"] == "approve"
+    reply = "12 sample rows." if approved else "Skipped the summary."
+    return {"messages": [AIMessage(content=reply)]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("begin", begin)
+builder.add_node("summarize", summarize)
+builder.add_edge(START, "begin")
+builder.add_edge("begin", "summarize")
+builder.add_edge("summarize", END)
+root_agent = builder.compile()
+```
+
+同意一次应看到 `12 sample rows.`，拒绝一次应看到 `Skipped the summary.`。应用必须正确处理拒绝结果。客户端取消当前决定或发送 `session/cancel` 后，运行停止，已经发生的副作用不会自动撤销。
+
+## 能力边界
+
+| 方法 | 行为 |
+| --- | --- |
+| `initialize`、`session/new` | 每个进程一次握手，可创建多个隔离会话。仅支持带原生检查点的本地 LangGraph 项目。 |
+| `session/prompt`、`session/update` | 仅文本。同一会话一次只运行一个请求，公开答复按块发送。可替换的进度以完成快照为准。 |
+| `session/request_permission` | 仅处理完整、可预览并允许同意和拒绝的 LangChain HITL 请求。一次决定覆盖同一请求的所有动作。每次必须重新选择。审批结果仅说明框架已消费该决定。 |
+| `session/cancel` | 向当前会话发送中断，等待原生终态。无法确认时返回错误，避免继续使用状态未知的会话。 |
+
+不支持客户端传入 MCP 服务、文件读写、终端、多媒体、结构化表单、远程托管或 `session/load`。未识别的审批不能自动通过。请检查客户端能否展示操作名和参数。项目日志写入标准错误，请自行脱敏。标准输出仅承载协议消息。
+
+进程使用临时本地会话数据和 SDK 自动检查点。进程退出后请新建会话。自带持久化的项目仍须自行管理其数据。强制结束进程后，临时数据可能需要手动清理。

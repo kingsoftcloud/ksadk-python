@@ -403,6 +403,7 @@ PUBLIC_TEST_TARGETS += tests/runners/test_adk_composite_tunnel.py tests/runners/
 PUBLIC_TEST_TARGETS += tests/test_prepare_ksadk_python_export.py
 PUBLIC_TEST_TARGETS += tests/packaging/test_alias_distribution.py
 # Public protocol contracts must remain in the local release gate as well as CI.
+PUBLIC_TEST_TARGETS += tests/acp
 PUBLIC_TEST_TARGETS += tests/a2ui/test_official_wire.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_public_run_cancellation.py
 PUBLIC_TEST_TARGETS += tests/agui/test_protocol_contract.py
@@ -528,7 +529,7 @@ public-test: sync-ksadk-web-static build-studio-static
 	@echo "==> test"
 	@# The SDK compatibility tests explicitly exercise the optional Managed engine.
 	@# Native cold-install tests separately reject all agent-framework imports.
-	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a
+	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a --extra acp
 	@uv run --no-sync pytest $(PUBLIC_TEST_TARGETS)
 
 public-sync-ksadk-web-static: sync-ksadk-web-static

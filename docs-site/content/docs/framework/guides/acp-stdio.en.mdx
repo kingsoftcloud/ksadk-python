@@ -1,0 +1,81 @@
+---
+title: "Local ACP stdio agent"
+description: "Run a selected local LangGraph project from an ACP client"
+---
+
+KsADK can act as an [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/initialization) agent. A local client starts the process and exchanges ACP v1 messages over standard input and output. This optional entry point opens no network listener. Use a source tree or build that includes it.
+
+## Start the agent
+
+Create an isolated environment in a trusted SDK checkout. The example targets Python 3.12 through 3.15 on macOS or Linux.
+
+```bash
+uv sync --extra acp
+uv run --no-sync python -P -m ksadk.acp --help
+```
+
+In the client's custom stdio agent configuration, use the absolute path to Python in this environment as the command. Pass the following arguments individually, substituting absolute directories. Review the project and its dependencies first. Imports and tools run with the local account's permissions.
+
+```text
+-P
+-m
+ksadk.acp
+/path/to/trusted-agent
+--workspace
+/path/to/workspace
+```
+
+The client's `session/new.cwd` must match the selected workspace. It defaults to the project directory when you omit `--workspace`. The startup project determines which code runs and the process working directory. Checking the workspace limits the client's session directory selection. Project code retains its own filesystem and network access.
+
+## Model-free example
+
+Save this `agent.py` in the project directory and send a text prompt from the client. This example uses a fixed sample without file writes or model calls.
+
+```python title="agent.py"
+from langchain_core.messages import AIMessage
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.types import interrupt
+
+
+def begin(state):
+    get_stream_writer()("Checking the sample…")
+    return {}
+
+
+def summarize(state):
+    result = interrupt({
+        "action_requests": [{"name": "summarize_rows", "args": {"rows": 12}}],
+        "review_configs": [{
+            "action_name": "summarize_rows",
+            "allowed_decisions": ["approve", "reject"],
+        }],
+    })
+    approved = result["decisions"][0]["type"] == "approve"
+    reply = "12 sample rows." if approved else "Skipped the summary."
+    return {"messages": [AIMessage(content=reply)]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("begin", begin)
+builder.add_node("summarize", summarize)
+builder.add_edge(START, "begin")
+builder.add_edge("begin", "summarize")
+builder.add_edge("summarize", END)
+root_agent = builder.compile()
+```
+
+Allow once to see `12 sample rows.` or reject once to see `Skipped the summary.`. Applications must honor rejections. Dismissing the permission request or sending `session/cancel` stops the turn. Side effects that already occurred remain in place.
+
+## Capabilities and limits
+
+| Method | Behavior |
+| --- | --- |
+| `initialize`, `session/new` | One handshake per process. Multiple isolated sessions are available for a local LangGraph project with native checkpoints. |
+| `session/prompt`, `session/update` | Text only. One active prompt per session. Public replies stream in chunks. Replaceable progress uses the completed snapshot. |
+| `session/request_permission` | Only complete, reviewable LangChain HITL requests offering approval and rejection are supported. One decision covers all actions in a request. Each request requires a fresh choice. A permission result indicates that the framework consumed the decision. |
+| `session/cancel` | Interrupts the current session and waits for the native terminal event. An unconfirmed stop returns an error to avoid continuing with uncertain state. |
+
+Client-supplied MCP servers, file operations, terminals, multimedia, structured forms, hosted execution and `session/load` are unsupported. Unknown approvals cannot pass automatically. Check that your client can show action names and arguments. Redact project logs before writing them to standard error. Standard output carries protocol messages only.
+
+The process uses temporary local session storage and SDK-managed automatic checkpoints. Start a new session after exit. Projects providing their own storage still manage that data. A forced termination can leave temporary data behind.

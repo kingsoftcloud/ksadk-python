@@ -101,6 +101,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Opt-in local Agent Client Protocol stdio agent. No HTTP or WebSocket extras.
+acp = [
+    "agent-client-protocol==1.1.0; python_version < '3.16'",
+]
 # Google ADK 扩展 (基础安装已包含 google-adk；本 extra 增加生成/修复依赖)
 adk = [
     "litellm>=1.0.0; platform_system != 'Windows' or python_version < '3.13'",
@@ -199,7 +203,7 @@ dev = [
 ]
 # 全部依赖
 all = [
-    "ksadk[a2a,adk,agui,codex,langchain,langgraph,deepagents,kb,skills,tracing,judge,dev]",
+    "ksadk[a2a,acp,adk,agui,codex,langchain,langgraph,deepagents,kb,skills,tracing,judge,dev]",
 ]
 
 [project.scripts]
