@@ -2,7 +2,7 @@
 title: "Upgrade to 0.8.10"
 ---
 
-0.8.10 requires Python 3.12+ and upgrades to published Web companion 0.3.24. Use candidate wheels in an isolated test environment; GitHub Release/PyPI determine publication status.
+0.8.10 requires Python 3.12+ and upgrades to published Web companion 0.3.25. Use candidate wheels in an isolated test environment; GitHub Release/PyPI determine publication status.
 
 ## Installation and data preservation
 
@@ -34,7 +34,15 @@ The RuntimeAdapter TUI consumes canonical runtime events, tool results, and canc
 
 ## History and deferred reasoning
 
-The SDK adds negotiated `timeline-v1` history reads: reasoning content is paged separately, adjacent text appends are combined, and tool ordering is retained. Existing events and `items-v1` remain available; no data migration is required. PostgreSQL supports the new mode, while unsupported or degraded stores fall back to the existing view. Web 0.3.24 negotiates this protocol and loads reasoning when expanded; unsupported backends retain the existing history path. See the [API reference](/en/docs/references/agent-web-api).
+The SDK adds negotiated `timeline-v1` history reads: reasoning content is paged separately, adjacent text appends are combined, and tool ordering is retained. Existing events and `items-v1` remain available; no data migration is required. PostgreSQL supports the new mode, while unsupported or degraded stores fall back to the existing view. Web 0.3.25 negotiates this protocol and loads reasoning when expanded; unsupported backends retain the existing history path. See the [API reference](/en/docs/references/agent-web-api).
+
+## Restore conversations and check the transport
+
+After a refresh or session switch, the UI continues through pages that only contain internal records. It restores visible replies, tool results and A2A cards without displaying private LangGraph state. Check that approval resumes the same turn and that copying a download link preserves the URL.
+
+In an AG-UI conversation, the composer indicates when a file, image, plan or goal will use RunAgent for that turn. This keeps attachments available. The shared Hosted UI requires its own deployment of the corresponding Web package.
+
+PostgreSQL stores less duplicate data for internal snapshots. The default write and lock timeouts are unchanged.
 
 ## Upgrade acceptance
 
