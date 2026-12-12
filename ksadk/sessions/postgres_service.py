@@ -264,23 +264,33 @@ def _message_projection_filter(clauses: list[str], prefix: str = "") -> None:
 
 def _model_history_content() -> str:
     """Keep event positions for compaction without transferring display-only frames."""
-    frame = "(content_json->'runtime_event')"
-    source = f"({frame}->'source')"
-    metadata = f"({source}->'metadata')"
-    return f"""
-        CASE WHEN event_type IN ('item.started', 'item.updated', 'item.snapshot_replaced', 'item.completed')
-          AND {frame}->>'event_type'=event_type AND {frame}->>'schema_version'='2'
-          AND NOT content_json ?| ARRAY['parts', 'text', 'role']
-          AND NOT coalesce(metadata_json, '{{}}'::jsonb) ? 'agent_input'
-          AND (
-            (event_type<>'item.completed' AND {frame}->>'item_kind' IN ('message', 'reasoning'))
-            OR ({frame}->>'item_kind'='data' AND {source}->>'framework'='langgraph'
-                AND {metadata}->>'channel'='values'
-                AND coalesce({metadata}->>'conversation_visibility', {metadata}->>'visibility') IN ('hidden','internal')
-                AND coalesce({source}->>'protocol','')='' AND coalesce({metadata}->>'protocol','')='')
-          )
-        THEN (content_json - 'runtime_event'::text) - 'session_event'::text
-        ELSE content_json END
+    # A single graph state can be megabytes of TOASTed JSONB. Project the
+    # root once per row and keep the subquery from being flattened. Direct
+    # paths avoid copying the entire runtime_event for each predicate.
+    return """
+        (SELECT CASE
+          WHEN event_type IN ('item.started', 'item.updated', 'item.snapshot_replaced', 'item.completed')
+            AND body#>>'{runtime_event,event_type}'=event_type
+            AND body#>>'{runtime_event,schema_version}'='2'
+            AND NOT body ?| ARRAY['parts', 'text', 'role']
+            AND NOT coalesce(metadata_json, '{}'::jsonb) ? 'agent_input'
+            AND (
+              (event_type<>'item.completed' AND body#>>'{runtime_event,item_kind}' IN ('message', 'reasoning'))
+              OR (body#>>'{runtime_event,item_kind}'='data'
+                  AND body#>>'{runtime_event,source,framework}'='langgraph'
+                  AND body#>>'{runtime_event,source,metadata,channel}' IN ('values', 'updates')
+                  AND coalesce(body#>>'{runtime_event,source,metadata,conversation_visibility}',
+                               body#>>'{runtime_event,source,metadata,visibility}') IN ('hidden','internal')
+                  AND coalesce(body#>>'{runtime_event,source,protocol}','')=''
+                  AND coalesce(body#>>'{runtime_event,source,metadata,protocol}','')='')
+            )
+          THEN CASE WHEN EXISTS (
+            SELECT 1 FROM jsonb_object_keys(body) AS key
+            WHERE key NOT IN ('runtime_event', 'session_event')
+          ) THEN (body - 'runtime_event'::text) - 'session_event'::text
+          ELSE '{}'::jsonb END
+          ELSE body END
+         FROM (SELECT content_json #> '{}' AS body OFFSET 0) AS replay_row)
     """
 
 

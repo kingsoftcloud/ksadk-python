@@ -481,6 +481,7 @@ async def test_model_replay_keeps_positions_without_loading_stream_deltas_or_int
         dsn=os.environ["KSADK_TEST_POSTGRES_DSN"], namespace=f"model_sparse_{uuid.uuid4().hex}",
     )
     session = "ongoing-chat"
+    updates = {"framework": "langgraph", "metadata": {"channel": "updates", "visibility": "internal"}}
     source = {"framework": "langgraph", "metadata": {"channel": "values", "visibility": "internal"}}
     try:
         await service.create_session("agent", "user", session)
@@ -489,7 +490,17 @@ async def test_model_replay_keeps_positions_without_loading_stream_deltas_or_int
             ("item.updated", "reasoning", {}, {}),
             ("item.updated", "message", {}, {}),
             ("item.completed", "data", {}, source),
+            ("item.completed", "data", {}, updates),
+            ("item.completed", "data", {"audit": "preserved"}, updates),
             ("item.completed", "data", {}, {**source, "protocol": "a2ui"}),
+            ("item.completed", "data", {}, {**updates, "protocol": "a2ui"}),
+            ("item.completed", "data", {}, {
+                **updates, "metadata": {**updates["metadata"], "protocol": "a2ui"},
+            }),
+            ("item.completed", "data", {}, {
+                **updates, "metadata": {**updates["metadata"], "conversation_visibility": "public"},
+            }),
+            ("item.completed", "data", {}, {**updates, "framework": "custom"}),
             ("item.completed", "message", {}, {}),
             ("item.updated", "message", {"parts": [{"text": "legacy text"}]}, {}),
             ("assistant_message", "", {"parts": [{"text": "answer"}]}, {}),
@@ -503,8 +514,11 @@ async def test_model_replay_keeps_positions_without_loading_stream_deltas_or_int
         full = await service.get_events(session)
         sparse = await read_model_history(service, session)
         assert [e.seq_id for e in sparse] == [e.seq_id for e in full]
-        assert [e.content for e in sparse[1:4]] == [{}, {}, {}]
-        assert [e.content for e in sparse[4:]] == [e.content for e in full[4:]]
+        assert [e.content for e in sparse[1:5]] == [{}, {}, {}, {}]
+        assert sparse[5].content == {"audit": "preserved"}
+        assert [e.content for e in sparse[6:]] == [e.content for e in full[6:]]
+        assert (await read_model_history(service, session, after_seq_id=full[3].seq_id))[0].content == {}
+        assert (await service.get_events(session))[4].content == full[4].content
         for project in (build_history_from_events, project_responses_history):
             assert project(sparse) == project(full)
         assert (await service.get_events(session))[3].content == full[3].content
