@@ -8,8 +8,73 @@ import pytest
 
 from ksadk.server.composition import configure_runtime_app
 from ksadk.server.factory import RuntimeAppConfig, create_runtime_app
-from ksadk.sessions.base import SessionEvent
-from ksadk.sessions.postgres_service import PostgresSessionService
+from ksadk.sessions.base import SessionEvent, SessionEventQuery
+from ksadk.sessions.postgres_service import PostgresSessionService, _TimedConnection
+
+
+@pytest.mark.asyncio
+async def test_timeline_probe_respects_page_and_original_scan_boundary(monkeypatch):
+    service = PostgresSessionService(
+        dsn=os.environ["KSADK_TEST_POSTGRES_DSN"],
+        namespace=f"probe_{uuid.uuid4().hex}",
+    )
+    sid = "history"
+    await service.create_session("agent", "user", sid)
+    try:
+        # A dense text run longer than the original scan cap, then discrete items.
+        async with service._connection(write=True) as conn:
+            await conn.execute(
+                """
+                INSERT INTO ksadk_events
+                    (namespace, session_id, id, author, event_type, content_json,
+                     timestamp, seq_id, invocation_id)
+                SELECT $1,$2,'row-'||n,'agent',
+                    CASE WHEN n<=12801 THEN 'item.updated' ELSE 'user_message' END,
+                    CASE WHEN n<=12801 THEN
+                      '{"runtime_event":{"item_kind":"message","item_id":"item","op":"append",
+                      "update":{"part_id":"part","content_type":"text","text":"x"}}}'::jsonb
+                      ELSE '{}'::jsonb END, 0, n, 'run'
+                FROM generate_series(1,17000) n
+                """,
+                service.namespace, sid,
+            )
+            await conn.execute("ANALYZE ksadk_events")
+        scans = []
+        fetch = _TimedConnection.fetch
+
+        async def record(self, sql, *args, **kwargs):
+            if len(args) == 8 and args[:2] == (service.namespace, sid):
+                scans.append(args[6:])
+            return await fetch(self, sql, *args, **kwargs)
+
+        monkeypatch.setattr(_TimedConnection, "fetch", record)
+
+        async def page(before, limit):
+            scans.clear()
+            return await service.get_history_item_manifest_window(
+                SessionEventQuery(
+                    session_ids=[sid], limit=limit, before_seq_id=before,
+                    history_timeline=True, history_snapshot_seq_id=17000,
+                ),
+                byte_limit=512 * 1024,
+            )
+
+        latest = await page(17001, 100)
+        assert [event.seq_id for event, _ in latest] == list(range(16901, 17001))
+        assert len(scans) == 1 and scans[0][0] <= 4096
+        previous = await page(16901, 32)
+        assert [event.seq_id for event, _ in previous] == list(range(16869, 16901))
+        assert len(scans) == 1 and scans[0][0] < 4096
+
+        [(text, _)] = await page(12802, 100)
+        assert len(scans) == 2 and scans[-1] == (12800, 17000)
+        assert text.seq_id == 2
+        assert text.content["runtime_event"]["update"]["text"] == "x" * 12800
+        [(oldest, _)] = await page(text.seq_id, 100)
+        assert oldest.seq_id == 1 and len(scans) == 1
+    finally:
+        await service.delete_session(sid)
+        await service.aclose()
 
 
 @pytest.mark.asyncio

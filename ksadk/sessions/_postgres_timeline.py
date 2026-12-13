@@ -36,6 +36,20 @@ def timeline_visible(table: str) -> str:
         ))
     )"""
 
+
+def timeline_scan_limits(limit: int) -> tuple[int, int]:
+    """Probe a smaller suffix, keeping the legacy scan cap as the exact fallback."""
+    return max(2048, limit * 32), min(16384, max(2048, limit * 128))
+
+
+# Extending a suffix can only change its oldest segment. Even when the byte
+# budget trims the page, require a whole spare segment before accepting a
+# full scan. A shorter scan already reached the beginning of visible history.
+TIMELINE_PROBE_COLUMN = """
+    , (SELECT count(*) <= $5 AND sum(size) = $7::bigint FROM spans) AS needs_wider_scan
+"""
+
+
 # Only adjacent, plain canonical text appends are associative. Keep tool,
 # snapshot and other item boundaries even when they belong to the same turn.
 def timeline_candidates(table: str) -> str:
@@ -99,27 +113,33 @@ def timeline_candidates(table: str) -> str:
     ), numbered AS (
         SELECT *, sum(cut) OVER (ORDER BY seq_id) AS segment
         FROM cuts
-    ), spans AS (
+    ), merged AS (
         SELECT segment, min(seq_id) AS first_seq, count(*) AS size,
                string_agg(content_json#>>'{{runtime_event,update,text}}', '' ORDER BY seq_id)
                    FILTER (WHERE append_key IS NOT NULL) AS body
         FROM numbered GROUP BY segment
+    ), spans AS (
+        -- An oversize span keeps its original rows. Do not carry the entire
+        -- concatenated body through the join and sort once per fragment.
+        SELECT segment, first_seq, size, octet_length(body)>=131072 AS oversized,
+               CASE WHEN octet_length(body)<131072 THEN body END AS body
+        FROM merged
     ), candidates AS (
         SELECT n.id, n.session_id, n.author, n.event_type, n.timestamp, n.seq_id, n.invocation_id,
                CASE WHEN {reasoning} THEN
                    CASE WHEN {empty_reasoning} THEN '{{}}'::jsonb
                         ELSE '{{"runtime_event":{{"item_kind":"reasoning"}}}}'::jsonb END
-                   WHEN s.size>1 AND octet_length(s.body)<131072
+                   WHEN s.size>1 AND s.body IS NOT NULL
                    THEN jsonb_set(n.content_json, '{{runtime_event,update,text}}', to_jsonb(s.body))
                    ELSE n.content_json END AS content_json,
                CASE WHEN {reasoning} THEN '{{}}'::jsonb ELSE n.metadata_json END AS metadata_json,
                CASE WHEN {reasoning} THEN 128
-                    WHEN s.size>1 AND octet_length(s.body)<131072
+                    WHEN s.size>1 AND s.body IS NOT NULL
                     THEN coalesce(n.history_body_bytes, 4096)+octet_length(s.body)
                     ELSE n.history_body_bytes END AS history_body_bytes,
                n.history_tool_facts
         FROM numbered n JOIN spans s USING (segment)
-        WHERE n.seq_id=s.first_seq OR octet_length(s.body)>=131072
+        WHERE n.seq_id=s.first_seq OR s.oversized
         ORDER BY n.seq_id DESC LIMIT $5
     )
     """

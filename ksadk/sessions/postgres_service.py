@@ -28,8 +28,10 @@ from ksadk.sessions._postgres_tables import (
 )
 from ksadk.sessions._postgres_timeline import (
     DETAIL_TYPES,
+    TIMELINE_PROBE_COLUMN,
     reasoning_events_sql,
     timeline_candidates,
+    timeline_scan_limits,
     timeline_visible,
 )
 from ksadk.sessions._postgres_tool_receipts import _PostgresToolReceiptMixin
@@ -1179,6 +1181,7 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                    CASE WHEN body_bytes <= $6 THEN coalesce(state_content, content_json) END AS content_json,
                    CASE WHEN body_bytes <= $6 AND state_content IS NULL THEN metadata_json END AS metadata_json,
                    NULL AS state_delta_json
+                   {TIMELINE_PROBE_COLUMN if query.history_timeline else ""}
             FROM windowed WHERE inline_bytes <= $6
             ORDER BY seq_id ASC
         """
@@ -1188,11 +1191,19 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         lower = min(query.after_seq_id or 0, end)
         upper = end if query.before_seq_id is None else min(query.before_seq_id, end)
         parameters = (self.namespace, query.session_ids[0], lower, upper, query.limit, byte_limit)
-        if query.history_timeline:
-            snapshot = query.history_snapshot_seq_id
-            parameters += (min(16384, max(2048, query.limit * 128)), upper - 1 if snapshot is None else snapshot)
         async with self._connection() as connection:
-            rows = await connection.fetch(sql, *parameters)
+            if query.history_timeline:
+                probe, cap = timeline_scan_limits(query.limit)
+                snapshot = query.history_snapshot_seq_id
+                if snapshot is None:
+                    snapshot = upper - 1
+                rows = await connection.fetch(sql, *parameters, probe, snapshot)
+                if probe < cap and rows and rows[0]["needs_wider_scan"]:
+                    # Replace the entire probe at the same cursor and watermark.
+                    # A partial append must never escape as a separate item.
+                    rows = await connection.fetch(sql, *parameters, cap, snapshot)
+            else:
+                rows = await connection.fetch(sql, *parameters)
         return [(with_tool_ref(self._event_from_row(row), self._json_to_dict(row["tool_facts"])),
                  row["deferred"]) for row in rows]
 
