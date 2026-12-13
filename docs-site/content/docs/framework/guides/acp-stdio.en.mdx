@@ -84,12 +84,26 @@ Use an absolute path with an existing parent. On first use, the agent creates a 
 
 Only one process can own a session at a time. An active owner causes error `-32600`. Unknown sessions, missing checkpoints and unfinished, cancelled or failed turns return `-32002` on resume. This includes a process lost while waiting for consent. Check any external effects before repeating an action. Each approval requires a fresh decision.
 
+### Reopen in a client with no transcript
+
+To replay earlier messages, enable recording from the first launch in a new private directory.
+
+```bash
+python -P -m ksadk.acp /path/to/project \
+  --state-dir /path/to/private/acp-with-history --save-history
+```
+
+Reconnect with the same project, workspace, directory and flags. Check that `agentCapabilities.loadSession` is `true`, then call `session/load` with the same parameters as `session/resume`. Start with an empty view and consume the ordered `session/update` notifications. Wait for a successful response `{}` before prompting. Discard partial replay on failure. Clients with a complete transcript can still use `session/resume` to avoid duplicate messages.
+
+This directory also stores plaintext user messages, public replies, permission previews, decisions and tool status updates shown to the client. It grows with the conversation. Fragments of an interrupted turn can remain on disk even when recovery is refused. Keep the directory private and out of version control. A directory containing only native checkpoints lacks these records. Use a new directory when changing the history setting.
+
 ## Capabilities and limits
 
 | Method | Behavior |
 | --- | --- |
 | `initialize`, `session/new` | One handshake per process. Multiple isolated sessions are available for a local LangGraph project with native checkpoints. |
 | `session/resume` | Advertised and supported only with `--state-dir`. No prior messages are replayed. |
+| `session/load` | Requires both `--state-dir` and `--save-history`. Verifies the entire transcript and native checkpoint before replay. Never reissues permission requests, reuses consent or executes tools. |
 | `session/close` | Cancels outstanding work and releases the specified session. Other sessions remain available. Repeated closes return `{}`. Saved checkpoints are retained. If the stop cannot be confirmed, the request fails. Check the actual tool outcome before retrying. |
 | `session/prompt`, `session/update` | Text prompts only. One active prompt per session. Public model tokens stream with a stable `messageId`. Replaceable progress uses the completed snapshot. If a model fails after sending text, the agent marks the partial reply with `[Response interrupted.]`. A recovery answer gets a new ID. |
 | `session/request_permission` | Only complete, reviewable LangChain HITL requests offering approval and rejection are supported. One decision covers all actions in a request. Each request requires a fresh choice. A permission result indicates that the framework consumed the decision. |
@@ -99,6 +113,6 @@ The agent holds back subgraph deltas. If the root graph selects a public child a
 
 Approvals and tool executions have separate records. Only public executions on the root LangGraph `tools` channel report a tool name and status. Execution arguments, output and exception details stay local. The example above returns text directly, so it produces only a permission record. If the run ends without a tool result, the client sees `failed` with `outcome unconfirmed`. Check for side effects before retrying.
 
-Client-supplied MCP servers, file operations, terminals, multimedia, structured forms, hosted execution and `session/load` are unsupported. Unknown approvals cannot pass automatically. Check that your client can show action names and arguments. Redact project logs before writing them to standard error. Standard output carries protocol messages only.
+Client-supplied MCP servers, file operations, terminals, multimedia, structured forms, hosted execution and `session/list` are unsupported. Unknown approvals cannot pass automatically. Check that your client can show action names and arguments. Redact project logs before writing them to standard error. Standard output carries protocol messages only.
 
-Runtime commands and approval records use temporary process storage. Resume keeps native graph checkpoints, ownership and completion markers. Projects remain responsible for their own data. A forced termination can leave temporary data behind.
+Runtime commands and pending approvals use temporary process storage. With `--state-dir` alone, the agent retains native graph checkpoints, ownership and completion markers. Projects remain responsible for their own data. A forced termination can leave temporary data behind.

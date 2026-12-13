@@ -116,7 +116,7 @@ async def test_close_waits_for_in_flight_resume_before_releasing_ownership(tmp_p
         reading.set()
         await finish.wait()
 
-    storage = SimpleNamespace(resume=resume, release=released.append)
+    storage = SimpleNamespace(resume=resume, release=released.append, save_history=False)
     agent = LocalAgent(tmp_path.resolve(), None, None, storage)
     await agent.initialize(1)
     async with asyncio.timeout(2):

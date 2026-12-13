@@ -37,8 +37,8 @@ class Peer:
         self.child.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
         await self.child.stdin.drain()
 
-    async def read(self):
-        line = await asyncio.wait_for(self.child.stdout.readline(), 15)
+    async def read(self, *, timeout=15):
+        line = await asyncio.wait_for(self.child.stdout.readline(), timeout)
         assert line, "ACP process closed stdout"
         assert b"private-" not in line
         message = json.loads(line)
@@ -74,6 +74,11 @@ class Peer:
         assert len(self.updates) == before
         return response
 
+    async def load(self, sid, **overrides):
+        params = {"sessionId": sid, "cwd": str(self.project), "mcpServers": [], **overrides}
+        await self.send("session/load", params, request_id=7)
+        return await self.reply(7)
+
     async def prompt(self, sid, text, request_id=3):
         await self.send(
             "session/prompt",
@@ -102,7 +107,9 @@ class Peer:
         )
 
 
-async def start_agent(project, home, *, state=None, diagnostics=asyncio.subprocess.PIPE, **options):
+async def start_agent(
+    project, home, *, state=None, history=False, diagnostics=asyncio.subprocess.PIPE, **options
+):
     acp = pytest.importorskip("acp")
     paths = (Path(pkg.__file__).resolve().parents[1] for pkg in [ksadk, acp])
     env = {
@@ -126,6 +133,7 @@ async def start_agent(project, home, *, state=None, diagnostics=asyncio.subproce
         "ksadk.acp",
         str(project),
         *(["--state-dir", str(state)] if state else []),
+        *(["--save-history"] if history else []),
         cwd=home,
         env=env,
         stdin=asyncio.subprocess.PIPE,
@@ -135,7 +143,7 @@ async def start_agent(project, home, *, state=None, diagnostics=asyncio.subproce
 
 
 @asynccontextmanager
-async def open_peer(tmp_path, *, persistent=False, killed=False):
+async def open_peer(tmp_path, *, persistent=False, history=False, killed=False):
     project = tmp_path / "example"
     if not project.exists():
         project.mkdir()
@@ -143,13 +151,20 @@ async def open_peer(tmp_path, *, persistent=False, killed=False):
     state = tmp_path / "state" if persistent else None
     home = Path(mkdtemp(dir=tmp_path))
     with (home / "diagnostics").open("wb") as diagnostics:
-        child = await start_agent(project, home, state=state, diagnostics=diagnostics)
+        child = await start_agent(
+            project, home, state=state, history=history, diagnostics=diagnostics
+        )
         try:
             client = Peer(child, project)
             await client.send("initialize", {"protocolVersion": 1}, request_id=1)
-            hello = (await client.reply(1))["result"]
+            # Before advertising capabilities the process imports the project
+            # and validates its actual checkpointer. Budget cold startup only
+            # on this first frame. Never skip unsolicited updates at startup.
+            first = await client.read(timeout=45)
+            assert first.get("id") == 1 and "method" not in first, first
+            hello = first["result"]
             assert hello["protocolVersion"] == 1
-            assert not hello["agentCapabilities"].get("loadSession")
+            assert bool(hello["agentCapabilities"].get("loadSession")) is history
             capabilities = hello["agentCapabilities"].get("sessionCapabilities", {})
             assert ("resume" in capabilities) == persistent
             client.capabilities = capabilities
@@ -185,7 +200,95 @@ async def peer(tmp_path):
 
 async def test_session_resume_requires_explicit_storage(peer, tmp_path):
     assert (await peer.resume(await peer.new()))["error"]["code"] == -32601
+    # The SDK should not parse even malformed payloads for disabled routes.
+    for method in ("session/resume", "session/load"):
+        await peer.send(method, {}, request_id=5)
+        assert (await peer.reply(5))["error"]["code"] == -32601
     assert not (tmp_path / "state").exists()
+
+
+async def test_load_history_replays_only_public_updates_without_reexecuting_tools(tmp_path):
+    expected = []
+    async with open_peer(tmp_path, persistent=True, history=True) as first:
+        sid, other = await first.new(), await first.new()
+        await first.send("session/load", {}, request_id=5)
+        assert (await first.reply(5))["error"]["code"] == -32602
+        await first.prompt(other, "isolated")
+        assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+        for text in ("hello 🌏", "execute"):
+            first.updates.clear()
+            if text == "execute":
+                request = await first.permission(sid, text)
+                await first.send(
+                    request_id=request["id"],
+                    result={"outcome": {"outcome": "selected", "optionId": "approve"}},
+                )
+            else:
+                await first.prompt(sid, text)
+            assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+            expected.append(
+                {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": text},
+                    },
+                }
+            )
+            expected.extend(first.updates)
+        receipt = first.project / "executions"
+        assert receipt.read_text() == "saved\n"
+        saved = tmp_path / "state" / f"{sid}.session"
+        assert saved.stat().st_mode & 0o077 == 0
+        assert b"private-" not in saved.read_bytes()
+        assert b"session/request_permission" not in saved.read_bytes()
+
+    async with open_peer(tmp_path, persistent=True, history=True) as second:
+        assert (await second.load(sid, cwd=str(tmp_path)))["error"]["code"] == -32602
+        assert not second.updates
+        assert (await second.load(sid))["result"] == {}
+        assert second.updates == expected
+        assert (await second.load(sid))["error"]["code"] == -32600
+        assert second.updates == expected
+        await second.close(sid)
+        assert (await second.resume(sid))["result"] == {}
+        assert second.updates == expected
+        request = await second.permission(sid, "execute")
+        await second.send(
+            request_id=request["id"],
+            result={"outcome": {"outcome": "selected", "optionId": "reject"}},
+        )
+        assert (await second.reply(3))["result"]["stopReason"] == "end_turn"
+        assert receipt.read_text() == "saved\n"
+        second.updates.clear()
+        assert (await second.load(other))["result"] == {}
+        assert second.text(other).endswith("Seen isolated")
+        assert all(u["sessionId"] == other for u in second.updates)
+
+
+async def test_load_history_rejects_corruption_before_sending_a_prefix(tmp_path):
+    async with open_peer(tmp_path, persistent=True, history=True) as first:
+        sid = await first.new()
+        await first.prompt(sid, "example")
+        assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
+    path = tmp_path / "state" / f"{sid}.session"
+    with path.open("ab") as output:
+        output.write(b"truncated")
+    async with open_peer(tmp_path, persistent=True, history=True) as second:
+        assert (await second.load(sid))["error"]["code"] == -32002
+        assert (await second.resume(sid))["error"]["code"] == -32002
+        assert not second.updates
+
+
+async def test_load_history_is_separate_from_native_resume(tmp_path):
+    async with open_peer(tmp_path, persistent=True) as first:
+        assert (await first.load(await first.new()))["error"]["code"] == -32601
+        await first.send("session/load", {}, request_id=5)
+        assert (await first.reply(5))["error"]["code"] == -32601
+    child = await start_agent(first.project, tmp_path, history=True)
+    out, err = await child.communicate()
+    assert child.returncode and not out and b"--state-dir" in err
+    assert b"project diagnostic" not in err
 
 
 async def test_close_is_idempotent_and_scoped_to_the_requested_session(peer):
@@ -303,8 +406,9 @@ async def test_resume_never_replays_an_approval_or_reuses_consent(tmp_path):
 
 
 @pytest.mark.parametrize("after_write", [False, True])
-async def test_lost_process_cannot_resume_unsettled_work(tmp_path, after_write):
-    async with open_peer(tmp_path, persistent=True, killed=True) as first:
+@pytest.mark.parametrize("history", [False, True])
+async def test_lost_process_cannot_resume_unsettled_work(tmp_path, after_write, history):
+    async with open_peer(tmp_path, persistent=True, history=history, killed=True) as first:
         sid = await first.new()
         await first.prompt(sid, "clean")
         assert (await first.reply(3))["result"]["stopReason"] == "end_turn"
@@ -319,8 +423,11 @@ async def test_lost_process_cannot_resume_unsettled_work(tmp_path, after_write):
                     await asyncio.sleep(0.02)
         first.child.kill()
         await first.child.wait()
-    async with open_peer(tmp_path, persistent=True) as second:
+    async with open_peer(tmp_path, persistent=True, history=history) as second:
         assert (await second.resume(sid))["error"]["code"] == -32002
+        if history:
+            assert (await second.load(sid))["error"]["code"] == -32002
+            assert not second.updates
         await second.prompt(sid, "write")
         assert "error" in await second.reply(3)
         assert not (second.project / "receipts").exists()

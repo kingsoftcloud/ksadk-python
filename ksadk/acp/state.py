@@ -13,6 +13,8 @@ from typing import BinaryIO
 
 from acp import RequestError
 
+from ksadk.acp.history import Transcript
+
 
 def _private_file(path: Path, *, create: bool = False) -> BinaryIO:
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -47,7 +49,9 @@ def _scope(path: Path) -> bytes:
     return os.fsencode(path) + f":{info.st_dev}:{info.st_ino}".encode()
 
 
-def prepare_directory(directory: Path, project: Path, workspace: Path) -> Path:
+def prepare_directory(
+    directory: Path, project: Path, workspace: Path, *, save_history: bool = False
+) -> Path:
     """Claim an empty private directory, or verify its original project and cwd."""
     import fcntl
 
@@ -63,7 +67,9 @@ def prepare_directory(directory: Path, project: Path, workspace: Path) -> Path:
         root = directory.resolve(strict=True)
         database = root / "checkpoints.sqlite"
         scope = root / ".ksadk-acp-v1"
-        binding = hashlib.sha256(_scope(project) + b"\0" + _scope(workspace)).digest()
+        # A plain resume directory cannot supply a complete ACP transcript.
+        scope_key = _scope(project) + b"\0" + _scope(workspace)
+        binding = hashlib.sha256(scope_key + (b"\0history-v1" if save_history else b"")).digest()
         with os.scandir(fd) as entries:
             empty = next(entries, None) is None
         if empty:
@@ -89,15 +95,20 @@ def prepare_directory(directory: Path, project: Path, workspace: Path) -> Path:
 
 
 class NativeSessions:
-    """A locked marker records only the last confirmed root checkpoint identity.
+    """Bind an optional ACP transcript to a confirmed root checkpoint.
 
     The graph owns the conversation. Kernel commands, approvals and decisions
     stay in the ephemeral process store and are never replayed on attachment.
     """
 
-    def __init__(self, database: Path) -> None:
+    def __init__(self, database: Path, *, save_history: bool = False) -> None:
         self.database = database
+        self.save_history = save_history
         self._leases: dict[str, BinaryIO] = {}
+        self._history: dict[str, Transcript] = {}
+
+    def transcript(self, sid: str) -> Transcript | None:
+        return self._history.get(sid)
 
     async def bind(self, runner) -> None:
         from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -125,15 +136,21 @@ class NativeSessions:
             except BlockingIOError:
                 raise RequestError.invalid_request() from None
             self._leases[sid] = file
+            if self.save_history:
+                self._history[sid] = Transcript(file, sid)
             yield file
         except BaseException:
             self._leases.pop(sid, None)
+            self._history.pop(sid, None)
             file.close()
             raise
 
     def create(self, sid: str) -> None:
         with self._attach(sid, create=True) as file:
-            _replace(file, b"empty")
+            if history := self.transcript(sid):
+                history.complete(b"empty")
+            else:
+                _replace(file, b"empty")
 
     async def _head(self, sid: str) -> bytes:
         state, error = await self._runner._read_graph_state({"configurable": {"thread_id": sid}})
@@ -149,6 +166,9 @@ class NativeSessions:
     async def resume(self, sid: str) -> None:
         try:
             with self._attach(sid) as file:
+                if history := self.transcript(sid):
+                    await history.verify(await self._head(sid))
+                    return
                 saved = file.read(33)
                 if not saved or saved != await self._head(sid):
                     raise ValueError("No verified checkpoint")
@@ -160,6 +180,8 @@ class NativeSessions:
     def begin(self, sid: str) -> bytes:
         # Invalidate before submitting even the first command. EOF, a crash
         # or an unsettled approval must never fall back to an earlier seal.
+        if history := self.transcript(sid):
+            return history.begin()
         file = self._leases[sid]
         file.seek(0)
         previous = file.read(33)
@@ -170,13 +192,16 @@ class NativeSessions:
         head = await self._head(sid)
         if head == b"empty" or head == previous:
             raise ValueError("Missing fresh checkpoint")
-        _replace(self._leases[sid], head)
+        if history := self.transcript(sid):
+            history.complete(head)
+        else:
+            _replace(self._leases[sid], head)
 
     def release(self, sid: str) -> None:
+        self._history.pop(sid, None)
         if file := self._leases.pop(sid, None):
             file.close()
 
     def close(self) -> None:
-        for file in self._leases.values():
-            file.close()
-        self._leases.clear()
+        for sid in list(self._leases):
+            self.release(sid)

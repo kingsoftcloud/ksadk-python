@@ -12,6 +12,7 @@ from acp.schema import (
     AgentCapabilities,
     CloseSessionResponse,
     Implementation,
+    LoadSessionResponse,
     ResumeSessionResponse,
     SessionCapabilities,
     SessionCloseCapabilities,
@@ -42,6 +43,10 @@ class LocalAgent:
         self.storage = storage
         self.initialized = False
         self.sessions: dict[str, _Session] = {}
+        # The SDK binds handlers once at connection time, before validating
+        # each request. Keep disabled methods out of that dispatch table.
+        self.resume_session = self._resume_session if storage else None
+        self.load_session = self._load_session if storage and storage.save_history else None
 
     def on_connect(self, conn) -> None:
         self.conn = conn
@@ -51,10 +56,10 @@ class LocalAgent:
             raise RequestError.invalid_request()
         self.initialized = True
         capabilities = AgentCapabilities(
-            load_session=False,
+            load_session=self.load_session is not None,
             session_capabilities=SessionCapabilities(
                 close=SessionCloseCapabilities(),
-                resume=SessionResumeCapabilities() if self.storage else None,
+                resume=SessionResumeCapabilities() if self.resume_session else None,
             ),
         )
         return InitializeResponse(
@@ -95,10 +100,18 @@ class LocalAgent:
         self.sessions[session_id] = _Session()
         return NewSessionResponse(session_id=session_id)
 
-    async def resume_session(self, session_id: str, cwd: str, **kwargs) -> ResumeSessionResponse:
-        if not self.storage:
-            raise RequestError.method_not_found("session/resume")
+    async def _resume_session(self, session_id: str, cwd: str, **kwargs) -> ResumeSessionResponse:
         self._validate_session(cwd, **kwargs)
+        await self._attach(session_id, replay=False)
+        return ResumeSessionResponse()
+
+    async def _load_session(self, session_id: str, cwd: str, **kwargs) -> LoadSessionResponse:
+        self._validate_session(cwd, **kwargs)
+        await self._attach(session_id, replay=True)
+        return LoadSessionResponse()
+
+    async def _attach(self, session_id: str, *, replay: bool) -> None:
+        assert self.storage is not None
         if session_id in self.sessions:
             raise RequestError.invalid_request()
         # Reserve the id before reading the checkpoint. A concurrent close
@@ -107,14 +120,24 @@ class LocalAgent:
         session.idle.clear()
         try:
             await self.storage.resume(session_id)
+            if replay:
+                history = self.storage.transcript(session_id)
+                if history is None:
+                    raise RequestError.resource_not_found()
+                async for update in history.updates():
+                    if session.closing:
+                        raise RequestError.resource_not_found()
+                    await self.conn.session_update(session_id=session_id, update=update)
             if session.closing:
                 raise RequestError.resource_not_found()
-        except BaseException:
+        except (asyncio.CancelledError, RequestError):
             session.closing = True
             raise
+        except Exception:
+            session.closing = True
+            raise RequestError.internal_error() from None
         finally:
             self._finish(session_id, session)
-        return ResumeSessionResponse()
 
     def _finish(self, session_id: str, session: _Session) -> None:
         session.turn = None
@@ -166,7 +189,8 @@ class LocalAgent:
             raise RequestError.invalid_params()
         if not session.idle.is_set():
             raise RequestError.invalid_request()
-        turn = Turn(session_id, self.launch, self.store, self.conn)
+        history = self.storage.transcript(session_id) if self.storage else None
+        turn = Turn(session_id, self.launch, self.store, self.conn, history=history)
         session.idle.clear()
         session.turn = turn
         try:

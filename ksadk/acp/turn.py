@@ -14,8 +14,10 @@ from acp.schema import (
     ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
+    UserMessageChunk,
 )
 
+from ksadk.acp.history import Transcript
 from ksadk.acp.text import ReplyText
 from ksadk.acp.tools import ToolExecutions
 from ksadk.interaction.contracts import InteractionRecord
@@ -80,11 +82,12 @@ class Turn:
     # cancelled, a broken subscription must not leave the peer waiting forever.
     cancel_timeout = 10.0
 
-    def __init__(self, session_id, launch, store, conn):
+    def __init__(self, session_id, launch, store, conn, *, history: Transcript | None = None):
         self.sid = session_id
         self.launch = launch
         self.store = store
         self.conn = conn
+        self.history = history
         self.run_id = None
         self.stopping = False
         self.done = False
@@ -94,6 +97,11 @@ class Turn:
         self.decisions: dict[str, str] = {}
         self.reviewed: set[str] = set()
         self.command_ids: set[str] = set()
+
+    async def _publish(self, update) -> None:
+        await self.conn.session_update(session_id=self.sid, update=update)
+        if self.history:
+            self.history.append(update)
 
     def _trust(self, *operations):
         return ingress.trusted_context(
@@ -140,7 +148,7 @@ class Turn:
             tool_call_id=iid, title=title, status="pending", kind="other", raw_input=arguments
         )
         self.decisions[iid] = "pending"
-        await self.conn.session_update(session_id=self.sid, update=ToolCallStart(**tool))
+        await self._publish(ToolCallStart(**tool))
         if self.stopping:
             return
         self.permission = asyncio.create_task(
@@ -180,9 +188,8 @@ class Turn:
             return
         decision = self.decisions.pop(iid)
         approved = outcome == "approved" and decision == "approve"
-        await self.conn.session_update(
-            session_id=self.sid,
-            update=ToolCallProgress(
+        await self._publish(
+            ToolCallProgress(
                 tool_call_id=iid,
                 status="completed" if approved else "failed",
                 raw_output={"decision": outcome},
@@ -226,6 +233,8 @@ class Turn:
         receipt = await ingress.submit_command(command, permit=trusted.permit)
         if receipt.status != "accepted" or not receipt.accepted_seq:
             raise RuntimeError("Prompt rejected")
+        if self.history:
+            self.history.append(UserMessageChunk(content=TextContentBlock(text=content)))
         owner = str(receipt.command_id)
         self.command_ids.add(owner)
         reply = ReplyText()
@@ -249,15 +258,14 @@ class Turn:
                 continue
             self.done = kind in ("run.completed", "run.canceled", "run.failed")
             if not failed and not self.stopping and (text := reply.append(event)):
-                await self.conn.session_update(
-                    session_id=self.sid,
-                    update=AgentMessageChunk(
+                await self._publish(
+                    AgentMessageChunk(
                         message_id=reply.message_id, content=TextContentBlock(text=text)
                     ),
                 )
             if self.done:
                 for update in tools.finish():
-                    await self.conn.session_update(session_id=self.sid, update=update)
+                    await self._publish(update)
                 for iid in list(self.decisions):
                     await self._finish_permission(iid, "cancelled")
                 if failed or kind == "run.failed":
@@ -272,7 +280,7 @@ class Turn:
                     data.get("interaction_id"), data.get("outcome", "cancelled")
                 )
             elif update := tools.update(event):
-                await self.conn.session_update(session_id=self.sid, update=update)
+                await self._publish(update)
             elif self.stopping:
                 continue
             elif kind == "control.interaction_wait_ready":

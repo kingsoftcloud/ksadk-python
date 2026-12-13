@@ -11,7 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-async def _serve(project: Path, workspace: Path, protocol_out, state_dir: Path | None) -> None:
+async def _serve(
+    project: Path, workspace: Path, protocol_out, state_dir: Path | None, save_history: bool
+) -> None:
     from acp import run_agent
     from acp.stdio import stdio_streams
 
@@ -48,11 +50,15 @@ async def _serve(project: Path, workspace: Path, protocol_out, state_dir: Path |
         sessions = None
         if state_dir is not None:
             try:
-                sessions = NativeSessions(prepare_directory(state_dir, project, workspace))
+                database = prepare_directory(
+                    state_dir, project, workspace, save_history=save_history
+                )
+                sessions = NativeSessions(database, save_history=save_history)
                 cleanup.callback(sessions.close)
             except (OSError, ValueError):
                 raise SystemExit(
-                    "ACP requires a private absolute --state-dir for this project and workspace"
+                    "ACP requires a private absolute --state-dir for this project, workspace "
+                    "and history setting"
                 ) from None
         # Framework DSNs take precedence over the local checkpoint backend.
         # This process owns its SDK storage; never select an inherited DB.
@@ -117,7 +123,14 @@ def main() -> None:
         type=Path,
         help="resume settled sessions using a private absolute directory (default: temporary)",
     )
+    parser.add_argument(
+        "--save-history",
+        action="store_true",
+        help="store plaintext ACP updates for session/load (requires --state-dir)",
+    )
     args = parser.parse_args()
+    if args.save_history and args.state_dir is None:
+        parser.error("--save-history requires --state-dir")
     if os.name != "posix":
         parser.error("ACP stdio currently requires POSIX pipes")
     if not args.project.is_dir() or (args.workspace and not args.workspace.is_dir()):
@@ -131,7 +144,7 @@ def main() -> None:
     with os.fdopen(os.dup(1), "wb", buffering=0) as protocol_out:
         os.dup2(2, 1)
         try:
-            asyncio.run(_serve(project, workspace, protocol_out, args.state_dir))
+            asyncio.run(_serve(project, workspace, protocol_out, args.state_dir, args.save_history))
         except ModuleNotFoundError as exc:
             if exc.name != "acp":
                 raise
