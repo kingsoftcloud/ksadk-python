@@ -148,6 +148,21 @@ def _package_provenance(package_name: str, package_root: Path) -> dict:
         dist = importlib_metadata.distribution(package_name)
     except Exception:
         dist = None
+    if dist is None:
+        # A distribution can contain multiple top-level import packages.  For
+        # example, ksadk ships both ksadk and ksadk_runtime_common, but only
+        # the former is the distribution name.
+        try:
+            # Repeated egg-info/dist-info records can name the same owner.
+            dist_names = set(
+                importlib_metadata.packages_distributions().get(package_name) or []
+            )
+            if len(dist_names) == 1:
+                dist = importlib_metadata.distribution(next(iter(dist_names)))
+        except Exception:
+            # Provenance is diagnostic-only; malformed or missing metadata
+            # must not prevent the archive from being built.
+            dist = None
     if dist is not None:
         info["dist_version"] = dist.version
         installer = (dist.read_text("INSTALLER") or "").strip()
