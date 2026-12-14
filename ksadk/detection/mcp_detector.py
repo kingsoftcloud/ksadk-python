@@ -80,6 +80,15 @@ class MCPDetector:
         # 1. 检查配置文件中的显式声明
         config_result = self._check_config()
         if config_result:
+            # Keep explicit entry selection and avoid importing user code during dry runs.
+            try:
+                entry = (self.project_dir / config_result.entry_point).resolve()
+                if entry.is_relative_to(self.project_dir) and entry.is_file():
+                    config_result.tools = self._extract_tools(
+                        entry.read_text(encoding="utf-8-sig"), filename=str(entry)
+                    )
+            except (OSError, RuntimeError, TypeError, ValueError):
+                pass  # Tool names are optional. Keep the configured entry.
             return config_result
 
         # 2. 查找 Python 文件
@@ -292,7 +301,7 @@ class MCPDetector:
         try:
             tree = ast.parse(content, filename=filename)
             for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     for decorator in node.decorator_list:
                         # @mcp.tool
                         if isinstance(decorator, ast.Attribute):

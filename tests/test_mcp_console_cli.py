@@ -63,7 +63,7 @@ def backend(monkeypatch, tmp_path):
             if backend.create_error:
                 raise backend.create_error
             backend.rows[DEPLOYED_ID] = _service(
-                DEPLOYED_ID, data["name"], status=backend.status_after_create
+                DEPLOYED_ID, data["name"], status=backend.status_after_create, tools=["remote"]
             )
             return {"mcp_id": DEPLOYED_ID, "status": backend.create_status}
 
@@ -160,6 +160,8 @@ def test_deploy_list_status_and_delete_reuse_console_id(backend, tmp_path, monke
     result = _success("deploy", "--region", "pre-online")
     assert result["result"]["mcp_id"] == DEPLOYED_ID
     assert result["result"]["mcp_url"] == MCP_URL
+    assert result["result"]["tools"] == ["remote"]
+    assert load_state(tmp_path)["tools"] == ["remote"]
     assert backend.calls[1][2]["environment_variables"] == {"EMPTY": ""}
     assert backend.calls[1][2]["name_en"] == "my-tools-en"
     assert load_state(tmp_path)["mcp_source"] == "console"
@@ -558,3 +560,11 @@ def test_batch_delete_dry_run_includes_all_redacted_requests(tmp_path, monkeypat
     assert text.output.index(OLD_ID) < text.output.index(CONSOLE_ID)
     assert "fake-access" not in text.output
     assert load_state(tmp_path)["mcp_id"] == CONSOLE_ID
+
+
+def test_build_reports_probed_tool_names(backend, monkeypatch):
+    async def build(**kwargs):
+        return SimpleNamespace(artifact_path=None, metadata={"tools": ["dynamic"]}), "demo.zip"
+
+    monkeypatch.setattr(cmd_mcp, "_build_code_artifact", build)
+    assert _success("build")["result"]["tools"] == ["dynamic"]

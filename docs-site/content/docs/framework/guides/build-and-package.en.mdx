@@ -37,6 +37,8 @@ ksadk mcp list --page 1 --size 20
 
 The first Code deployment creates a console resource. A dry run only previews the request. A matching uploaded artifact can be reused. Pass `--no-cache` to rebuild. Set runtime variables as string pairs in the project YAML under `env_vars`. The archive excludes project configuration and `.env`.
 
+The build reports tools found by the runtime probe. When the project dependencies are unavailable locally, static detection can identify decorated functions in the configured entry file. After deployment, check the service tool names with `ksadk mcp status`. Use a client with the service’s MCP API key for tool calls.
+
 - In the project directory, `status` reads the local record. Elsewhere, pass an ID or name to `ksadk mcp status`. Use the ID for duplicate names. Wait for `CREATE_SUCCESS` and use the MCP URL from the service details to call tools.
 - `list` defaults to code services in the console. Use `ksadk mcp list --source engine` for older deployments. Containers still use Engine. Console code services do not support in-place updates or `--enable-auth`.
 - `--management-endpoint` overrides console management requests for one command. Repeat the option for later operations that need the same endpoint. Tool calls use the service URL.

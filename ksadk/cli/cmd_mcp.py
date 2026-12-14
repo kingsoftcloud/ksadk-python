@@ -576,7 +576,7 @@ async def _build_mcp_async(
         "push": bool(push),
         "region": region,
         "mcp_name": mcp_name,
-        "tools": list(detection_result.tools or []),
+        "tools": list(build_result.metadata.get("tools", detection_result.tools) or []),
     }
 
 
@@ -773,6 +773,7 @@ async def _deploy_mcp_async(
         elif resolved_artifact_plan.source == "planned_build":
             print_info("Dry Run: 仅生成本地构建计划，不执行真实构建/上传")
 
+    tool_names = list(detection_result.tools or [])
     if resolved_artifact_plan.will_build:
         print_rule("Step 1/2 构建与发布")
         if normalized_artifact_type == "Code":
@@ -798,6 +799,10 @@ async def _deploy_mcp_async(
             artifact_type=normalized_artifact_type,
             artifact_reference=artifact_reference,
         )
+
+        if use_console:
+            metadata = getattr(build_result, "metadata", None) or {}
+            tool_names = list(metadata.get("tools", tool_names) or [])
 
     local_plan = build_workflow_local_plan(
         project_dir=mcp_path,
@@ -876,7 +881,7 @@ async def _deploy_mcp_async(
             "artifact_type": normalized_artifact_type,
             "endpoint": endpoint,
             "mcp_endpoint": mcp_url,
-            "tools": list(detection_result.tools or []),
+            "tools": tool_names,
         }
         if use_console:
             state_data["mcp_source"] = source
@@ -906,14 +911,19 @@ async def _deploy_mcp_async(
                         deployment_status = detail["status"]
                     if detail.get("status_message"):
                         res["status_message"] = detail["status_message"]
+                    updates = {}
+                    if detail.get("tools") and detail["tools"] != tool_names:
+                        updates["tools"] = detail["tools"]
                     if detail.get("mcp_endpoint") and detail["mcp_endpoint"] != mcp_url:
                         endpoint = detail.get("endpoint") or endpoint
                         mcp_url = detail["mcp_endpoint"]
-                        state_data.update(endpoint=endpoint, mcp_endpoint=mcp_url)
+                        updates.update(endpoint=endpoint, mcp_endpoint=mcp_url)
+                    if updates:
+                        state_data.update(updates)
                         try:
                             save_state(mcp_path, state_data)
                         except OSError:
-                            print_warn(f"本地调用地址更新失败，请运行 `{status_command}` 查询。")
+                            print_warn(f"本地服务详情更新失败，请运行 `{status_command}` 查询。")
 
     print_kv("MCP ID", mcp_id)
     if use_console and "FAIL" in deployment_status.upper():
@@ -951,7 +961,7 @@ async def _deploy_mcp_async(
         "api_key_present": bool(res.get("api_key")),
         "status": deployment_status,
         "region": region,
-        "tools": list(detection_result.tools or []),
+        "tools": state_data["tools"],
     }
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 from collections.abc import Mapping
@@ -196,6 +197,24 @@ def validate_console_mcp_create(data: Mapping[str, Any], *, require_artifact: bo
     _build_create_payload(data, require_artifact=require_artifact)
 
 
+def _tool_names(raw: Any) -> list[str]:
+    """Console detail can encode MCP tool descriptors as a JSON string."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            return []
+    if not isinstance(raw, list):
+        return []
+    names = []
+    for tool in raw:
+        if isinstance(tool, dict):
+            tool = tool.get("name") or tool.get("Name")
+        if isinstance(tool, str) and tool.strip():
+            names.append(tool)
+    return names
+
+
 def _normalize_mcp(server: Mapping[str, Any], region: str) -> dict:
     # Optional URLs must not prevent saving a newly allocated McpServerId.
     endpoint = url = None
@@ -213,7 +232,6 @@ def _normalize_mcp(server: Mapping[str, Any], region: str) -> dict:
         url = urlunsplit(parts._replace(path=endpoint_path + "/mcp"))
         break
 
-    tools = server.get("Tools")
     return {
         "mcp_id": server["McpServerId"],
         "name": server.get("McpServerName") or server.get("McpServerNameEn"),
@@ -226,12 +244,7 @@ def _normalize_mcp(server: Mapping[str, Any], region: str) -> dict:
         "enable_auth": server.get("EnableAuth"),
         "created_at": server.get("CreateTime"),
         "updated_at": server.get("UpdateTime"),
-        "tools": [
-            tool["Name"] if isinstance(tool, dict) else tool
-            for tool in (tools if isinstance(tools, list) else [])
-            if isinstance(tool, str)
-            or (isinstance(tool, dict) and isinstance(tool.get("Name"), str))
-        ],
+        "tools": _tool_names(server.get("Tools")),
     }
 
 

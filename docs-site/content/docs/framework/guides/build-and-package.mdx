@@ -36,6 +36,8 @@ ksadk mcp list --page 1 --size 20
 
 首次 Code 部署会在控制台创建资源。`--dry-run` 仅预览请求。已有匹配的上传制品时可复用，传 `--no-cache` 强制重新构建。运行变量放在项目 YAML 的 `env_vars`，键值均使用字符串。代码包排除项目配置和 `.env`。
 
+构建结果优先显示运行时探测到的工具名。本地缺少项目依赖时，可从配置的入口文件静态识别带装饰器的工具。部署后用 `ksadk mcp status` 查看服务返回的工具名，调用工具时使用服务所需的 MCP API Key。
+
 - 项目内的 `status` 使用本地记录，在其他目录执行 `ksadk mcp status ID` 或传名称。重名时用 ID。等待 `CREATE_SUCCESS` 后用详情返回的 MCP URL 调用工具。
 - `list` 默认查询控制台代码服务。查询历史部署用 `ksadk mcp list --source engine`。Container 仍使用 Engine。控制台代码服务暂不支持原地更新或 `--enable-auth`。
 - `--management-endpoint` 只覆盖当前命令的控制台管理请求。后续查询和删除需要相同入口时再次传入。工具调用使用服务详情中的地址。

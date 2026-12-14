@@ -501,3 +501,25 @@ def test_invalid_console_options(overrides, error):
     data = {"name": "sample", "artifact_path": "ks3://test-bucket/path.zip"}
     with pytest.raises(ValueError, match=error):
         validate_console_mcp_create({**data, **overrides})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ('[{"name":"subtotal","inputSchema":{}},{"name":"tax"}]', ["subtotal", "tax"]),
+        ([{"Name": "old"}, {"name": "new"}, "string", None, {"name": 3}], ["old", "new", "string"]),
+        ('["legacy",{"Name":"mixed"}]', ["legacy", "mixed"]),
+        ('{"name":"invalid"}', []),
+        ("not JSON", []),
+        ("null", []),
+    ],
+)
+async def test_console_tools_from_json_and_legacy_lists(transport, raw, expected):
+    _, responses = transport
+    server = _server("code", Tools=raw)
+    responses["DescribeMcpServers"] = (200, {"McpServers": [server]})
+    responses["GetMcpServerDetail"] = (200, {"McpServer": server})
+    async with ConsoleMCPClient(region="pre-online") as client:
+        assert (await client.list_mcps())["mcps"][0]["tools"] == expected
+        assert (await client.get_mcp_by_name("code-mcp"))["tools"] == expected
