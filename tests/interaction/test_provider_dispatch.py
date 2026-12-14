@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 
+import pytest
+
 from ksadk.interaction.contracts import InteractionRecord
 from ksadk.kernel.contracts import ActivationWriteGuard
 from ksadk.kernel.errors import AgentKernelError
@@ -157,6 +159,10 @@ class BlockingCodexAdapter(CodexLikeAdapter):
 class InterruptingApprovalCodexAdapter(BlockingCodexAdapter):
     """Mirror Codex's real approval sequence: request, interrupted, resume."""
 
+    def __init__(self, *, reason_only: bool = False) -> None:
+        super().__init__()
+        self.reason_only = reason_only
+
     def stream(self, handle: RunHandle):
         from ksadk.events.canonical import (
             ApprovalRequest,
@@ -193,8 +199,8 @@ class InterruptingApprovalCodexAdapter(BlockingCodexAdapter):
                 scope_id=f"run:{handle.run_id}",
                 source=source,
                 status="interrupted",
-                reason="Codex requires user interaction",
-                interaction_id="approval-interrupt-1",
+                reason="input_required" if self.reason_only else "Codex requires user interaction",
+                interaction_id=None if self.reason_only else "approval-interrupt-1",
                 continuation_id="thread-continuation-1",
             )
             self.interaction_seen.set()
@@ -692,7 +698,8 @@ async def test_structured_interaction_uses_native_jsonrpc_request_id():
     assert adapter.submits[-1][1].call_id == "native-jsonrpc-request-1"
 
 
-async def test_interaction_interruption_keeps_waiting_run_and_live_execution():
+@pytest.mark.parametrize("reason_only", [False, True])
+async def test_interaction_interruption_keeps_waiting_run_and_live_execution(reason_only):
     """A native approval interruption is a wait marker, not a terminal run.
 
     Codex emits ``InteractionRequested`` immediately followed by
@@ -702,7 +709,7 @@ async def test_interaction_interruption_keeps_waiting_run_and_live_execution():
     the same process-local adapter/handle for the later response.
     """
 
-    stack = await kernel_stack(adapter=InterruptingApprovalCodexAdapter())
+    stack = await kernel_stack(adapter=InterruptingApprovalCodexAdapter(reason_only=reason_only))
     adapter = stack.adapter
     lease = await stack.lease()
     from ksadk.kernel.worker import AgentKernelWorker
@@ -755,3 +762,85 @@ async def test_interaction_interruption_keeps_waiting_run_and_live_execution():
             break
         await asyncio.sleep(0)
     assert run is not None and run.state == RunState.COMPLETED
+    assert len(adapter.submits) == 1
+    events = await stack.events.read("s1", 0, 100)
+    kinds = [event.event_type for event in events]
+    assert kinds.count("interaction.requested") == 1
+    assert kinds.count("control.interaction_wait_ready") == 1
+    assert kinds.count("interaction.resolved") == 1
+    assert kinds.count("run.completed") == 1
+    assert "run.interrupted" not in kinds
+
+
+@pytest.mark.parametrize("reason_only", [False, True])
+async def test_companion_and_eof_publish_one_wait_for_the_pending_request(reason_only):
+    from ksadk.events.canonical import RunInterrupted
+    from ksadk.kernel.worker import AgentKernelWorker
+
+    class FiniteAdapter(InterruptingApprovalCodexAdapter):
+        async def stream(self, handle):
+            async for event in super().stream(handle):
+                yield event
+                if isinstance(event, RunInterrupted):
+                    return
+
+    adapter = FiniteAdapter(reason_only=reason_only)
+    stack = await kernel_stack(adapter=adapter)
+    worker = AgentKernelWorker(
+        stack.store, adapter_factory=lambda: adapter, session_events=stack.events
+    )
+    lease = await stack.lease()
+    await stack.kernel.submit(command(), permit=stack.permit("enqueue"))
+    started = await worker.run_once(AGENT, lease)
+    assert started.run_id is not None
+    run = await stack.store.load_run(started.run_id)
+    assert run is not None and run.state == RunState.WAITING
+    events = await stack.events.read("s1", 0, 100)
+    waits = [event for event in events if event.event_type == "control.interaction_wait_ready"]
+    assert [event.payload["interaction_ids"] for event in waits] == [["approval-interrupt-1"]]
+
+
+@pytest.mark.parametrize(
+    ("requested", "reason", "available"),
+    [
+        (False, "input_required", True),
+        (True, "runtime_backend_timeout", True),
+        (True, "input_required", False),
+    ],
+)
+async def test_terminal_interruption_does_not_advertise_a_wait(requested, reason, available):
+    from ksadk.events.canonical import InteractionRequested, RunInterrupted
+    from ksadk.kernel.worker import AgentKernelWorker
+
+    class TerminalAdapter(InterruptingApprovalCodexAdapter):
+        async def stream(self, handle):
+            async for event in super().stream(handle):
+                if isinstance(event, InteractionRequested) and requested:
+                    yield event
+                if isinstance(event, RunInterrupted):
+                    yield event.model_copy(update={"interaction_id": None, "reason": reason})
+                    return
+
+    adapter = TerminalAdapter()
+    stack = await kernel_stack(adapter=adapter)
+    worker = AgentKernelWorker(
+        stack.store,
+        adapter_factory=lambda: adapter,
+        session_events=stack.events,
+        interaction_providers=None if available else {},
+    )
+    lease = await stack.lease()
+    await stack.kernel.submit(command(), permit=stack.permit("enqueue"))
+    started = await worker.run_once(AGENT, lease)
+    assert started.run_id is not None
+    run = await stack.store.load_run(started.run_id)
+    assert run is not None and run.state == RunState.INTERRUPTED
+    assert worker.execution_for(started.run_id) is None
+    assert adapter.calls.count(("close", "s1")) == 1
+    assert not adapter.submits
+    events = await stack.events.read("s1", 0, 100)
+    kinds = [event.event_type for event in events]
+    assert kinds.count("run.interrupted") == 1
+    assert "control.interaction_wait_ready" not in kinds
+    assert "interaction.resolved" not in kinds
+    assert "run.completed" not in kinds

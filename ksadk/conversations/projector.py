@@ -136,11 +136,13 @@ def project_conversation_item(
     elif _is_codex_plan_item(event):
         kind = "plan"
         schema = "conversation.item.plan/v1"
-        payload = {"text": _text_from_item_event(event)}
+        payload = _plan_payload(event)
         capability_ref = "plan"
-        if isinstance(event, ItemSnapshotReplaced):
+        if isinstance(event, ItemUpdated):
+            operation = event.op
+        elif isinstance(event, ItemSnapshotReplaced):
             operation = "replace"
-        if isinstance(event, ItemCompleted):
+        elif isinstance(event, ItemCompleted):
             operation = "completed"
             lifecycle = "completed"
     elif _is_codex_goal_item(event):
@@ -248,6 +250,11 @@ def project_conversation_item(
                 "progress": event.progress,
                 "message": event.message,
             }
+        elif isinstance(event, RunInterrupted) and event.interaction_id:
+            # Interaction/v1 owns the pending card. Its companion notification
+            # must not end a run which can still resume after a decision.
+            payload = {"status": "waiting_input"}
+            operation, lifecycle = "replace", "pending"
         elif isinstance(event, RunInterrupted):
             payload = {"status": "interrupted", "reason": event.reason or ""}
             operation = "completed"
@@ -569,12 +576,26 @@ def _text_from_update(event: ItemUpdated) -> str:
     return event.update.text if isinstance(event.update, TextContent) else ""
 
 
-def _text_from_item_event(
+def _plan_payload(
     event: ItemStarted | ItemUpdated | ItemSnapshotReplaced | ItemCompleted,
-) -> str:
-    if isinstance(event, ItemUpdated):
-        return _text_from_update(event)
-    return _text_from_snapshot(_item_snapshot(event))
+) -> dict[str, Any]:
+    snapshot = _item_snapshot(event)
+    payload: dict[str, Any] = {"text": _text_from_snapshot(snapshot)}
+    if event.source.metadata.get("method") != "turn/plan/updated":
+        return payload
+    value = _data_payload(snapshot).get("data")
+    steps = value.get("plan") if isinstance(value, Mapping) else None
+    # Each typed notification replaces the plan, including an explicit clear.
+    # Do not forward arbitrary notification properties or malformed entries.
+    if isinstance(steps, (list, tuple)) and all(
+        isinstance(entry, Mapping)
+        and isinstance(entry.get("step"), str)
+        and entry["step"].strip()
+        and entry.get("status") in ("pending", "inProgress", "completed")
+        for entry in steps
+    ):
+        payload["steps"] = [{"step": step["step"], "status": step["status"]} for step in steps]
+    return payload
 
 
 def _text_from_snapshot(snapshot: ContentSnapshot | None) -> str:

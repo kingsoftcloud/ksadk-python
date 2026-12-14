@@ -831,6 +831,9 @@ def create_studio_app(
                     status_code=422,
                     field="previous_response_id",
                 )
+            shared_web.validate_response_owner(
+                previous_response_id, session_id=session_id, agent_id=agent_id
+            )
             if bool(payload.get("stream")):
                 return StreamingResponse(
                     shared_web.stream_response_resume(

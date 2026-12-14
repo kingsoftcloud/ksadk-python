@@ -407,6 +407,16 @@ PUBLIC_TEST_TARGETS += tests/packaging/test_alias_distribution.py
 # Public protocol contracts must remain in the local release gate as well as CI.
 PUBLIC_TEST_TARGETS += tests/a2ui/test_official_wire.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_public_run_cancellation.py
+PUBLIC_TEST_TARGETS += tests/agui/test_interaction_rejection_subscription.py
+PUBLIC_TEST_TARGETS += tests/agui/test_local_approval_recovery.py
+PUBLIC_TEST_TARGETS += tests/agui/test_terminal_outcomes.py
+PUBLIC_TEST_TARGETS += tests/agui/test_text_snapshot_projection.py
+PUBLIC_TEST_TARGETS += tests/conversations/test_plan_projection.py
+PUBLIC_TEST_TARGETS += tests/interaction/test_provider_dispatch.py
+PUBLIC_TEST_TARGETS += tests/kernel/test_approval_continuation.py
+PUBLIC_TEST_TARGETS += tests/kernel/test_contracts.py
+PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_explicit_answer_contract.py
+PUBLIC_TEST_TARGETS += tests/test_shared_web_resume.py
 PUBLIC_TEST_TARGETS += tests/agui/test_protocol_contract.py
 PUBLIC_TEST_TARGETS += tests/agui/test_agent_block_projection.py
 PUBLIC_TEST_TARGETS += tests/agui/test_reasoning_snapshot_projection.py

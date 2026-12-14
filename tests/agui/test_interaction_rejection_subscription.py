@@ -52,6 +52,19 @@ async def test_rejected_answer_reaches_original_run_and_correction_preserves_ide
             for e in history.json()["Data"]["Events"]
             if e["EventType"] == "control.command_rejected"
         )
+        admission = next(
+            e["Content"]["session_event"]["payload"]
+            for e in history.json()["Data"]["Events"]
+            if e["EventType"] == "control.command_accepted"
+            and e["Content"]["session_event"]["payload"]["command_id"]
+            == accepted.json()["Data"]["command_id"]
+        )
+        assert admission["interaction_submission"] == {
+            "run_id": record.run_id,
+            "interaction_id": record.interaction_id,
+            "expected_revision": record.revision,
+        }
+        assert "invalid-private-input" not in json.dumps(admission)
         assert event["InvocationId"] == record.run_id
         assert event["Content"]["command_id"] == accepted.json()["Data"]["command_id"]
         assert event["Content"]["status"] == "rejected"

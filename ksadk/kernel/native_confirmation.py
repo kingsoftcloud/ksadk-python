@@ -72,6 +72,7 @@ class NativeConfirmationMixin:
                 await self._store.append_event(
                     control_event(
                         session_id=run.session_id,
+                        run_id=run.run_id,
                         event_type="control.command_rejected",
                         payload={
                             "command_id": attempt["command_id"],
