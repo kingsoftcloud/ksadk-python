@@ -32,6 +32,8 @@ Branch protection and publish environment must be verified against `.github/BRAN
 
 本轮公开候选仅在 [PR #132](https://github.com/kingsoftcloud/ksadk-python/pull/132) 准备。源码以当前内部候选为准，保留 GitHub main 的 RuntimeAdapter TUI 和 Sandbox 修复，纳入 mem0 后端、Harness provider 配置、普通 Runtime 召回/轮次保存及有界流收尾。新增 `timeline-v1` 稀疏历史、思考独立读取和旧视图回退；Web 0.3.25 按能力协商启用时间线和思考按需读取，保留旧模式回退。旧 Session/checkpoint、Memory namespace、云端用户 ID 编码及既有聊天/Tunnel/AG-UI/A2UI/A2A/OAuth/API key MCP 能力均在回归范围内；不复制旧版本测试数字作为当前验收。
 
+补充评审范围包括 [#131](https://github.com/kingsoftcloud/ksadk-python/pull/131) 的发行包来源识别、代码 MCP 控制台部署和管理、传统 Engine 路由、制品复用及失败恢复。历史查询缩小初始读取范围时，需核对完整文本、固定快照、工具调用与结果及卡片顺序。
+
 当前签核状态全部为 Pending。最终 `make public-preflight` 完整预检、文档构建、两份发行包构建与冷安装、源码/制品一致性、真实数据库和预发结果记录在同一个 PR 及其 CI/artifact；源码中的本节是审核范围，不能代替真实执行记录。真实预发验收必须使用最终 wheel，OAuth 与 A2A 分阶段，复用实例并保留旧 Session/checkpoint，不操作生产。尚缺真实服务条件的场景必须单独列明，不能用本地 fixture 充当云端验收。
 
 ## Known Limitations and Required Decisions

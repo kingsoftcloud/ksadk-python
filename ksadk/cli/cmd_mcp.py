@@ -1,41 +1,45 @@
 """agentengine mcp - MCP 资源管理。"""
 
 import os
-from dataclasses import asdict, is_dataclass, replace
-from datetime import datetime
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import click
 
-from ksadk.api.client import DryRunExit
+from ksadk.api.client import AgentEngineAPIError, DryRunExit
 from ksadk.builders.container_builder import (
     registry_kind_label,
     resolve_registry_credentials,
 )
-from ksadk.cli.agent_ref import resolve_mcp_ref
 from ksadk.cli.dry_run import dry_run_option, effective_dry_run, run_async_with_dry_run
 from ksadk.cli.error_utils import (
-    abort_with_cli_error,
+    cli_error_from_exception,
+    ensure_dry_run_supported,
     remote_error,
-    resolution_error,
     validation_error,
 )
-from ksadk.cli.network_options import build_network_payload, network_cli_kwargs, network_options
-from ksadk.cli.resource_common import (
-    CONTEXT_SETTINGS,
-    ResourceActionSet,
-    ResourceDescriptor,
-    ResourceListSchema,
-    ResourceStatusSchema,
-    build_resource_group_help,
-    confirm_destructive,
-    confirm_options,
-    pagination_options,
-    region_option,
-    render_descriptor_list,
-    render_descriptor_status,
+from ksadk.cli.mcp_artifacts import (
+    _build_code_artifact,
+    _normalize_upload_region,
+    _persist_mcp_build_metadata,
+    cached_mcp_code,
+    mcp_object_prefix,
 )
+from ksadk.cli.mcp_resources import (
+    CONSOLE_SOURCE,
+    ENGINE_SOURCE,
+    MCP_RESOURCE,
+    _abort_mcp_error,
+    delete,
+    destroy,
+    list_mcps,
+    mcp_client,
+    mcp_management_endpoint_option,
+    status,
+)
+from ksadk.cli.network_options import build_network_payload, network_cli_kwargs, network_options
+from ksadk.cli.resource_common import CONTEXT_SETTINGS, build_resource_group_help
 from ksadk.cli.ui import (
     capture_standard_output,
     get_console,
@@ -45,7 +49,6 @@ from ksadk.cli.ui import (
     print_rule,
     print_success,
     print_warn,
-    status_rich_style,
 )
 from ksadk.cli.ui import (
     output_option as cli_output_option,
@@ -63,57 +66,6 @@ from ksadk.cli.workflow_common import (
 )
 
 console = get_console()
-
-MCP_RESOURCE = ResourceDescriptor(
-    name="MCP",
-    summary="MCP 资源管理。",
-    resource_key="mcp",
-    actions=ResourceActionSet(
-        list="agentengine mcp list",
-        status="agentengine mcp status [mcp_ref]",
-        delete="agentengine mcp delete [mcp_ref...]",
-        deploy="agentengine mcp deploy",
-        extra=("agentengine mcp build",),
-    ),
-    list_schema=ResourceListSchema(
-        title="MCP 列表",
-        noun="MCP",
-        columns=(
-            {"header": "ID", "key": "id", "style": "#58a6ff", "no_wrap": True},
-            {"header": "名称", "key": "name", "style": "white"},
-            {"header": "状态", "key": "status", "no_wrap": True, "justify": "center"},
-            {"header": "MCP URL", "key": "mcp_url", "style": "#8b949e", "overflow": "ellipsis"},
-        ),
-        empty_message="没有找到已部署的 MCP",
-        summary_lines=("使用 `agentengine mcp status <mcp_ref>` 查看详情。",),
-    ),
-    status_schema=ResourceStatusSchema(
-        title="MCP 状态",
-        next_steps=("agentengine mcp list",),
-    ),
-    examples=(
-        "agentengine mcp deploy .",
-        "agentengine mcp list",
-        "KSYUN_REGION=cn-beijing-6 agentengine mcp status <id>",
-    ),
-    missing_ref_message="请指定 MCP ID/名称，或在 MCP 项目目录下运行",
-    resolution_commands=("agentengine mcp list",),
-    list_action_help="列出已部署的 MCP",
-    status_action_help="查看单个 MCP 状态",
-    delete_action_help="删除一个或多个 MCP",
-    deploy_action_help="部署 MCP 到云端",
-    extra_action_help=(("build", "构建 MCP 制品"),),
-)
-
-
-def _abort_mcp_error(
-    err: Exception,
-    *,
-    context: str | None = None,
-    argv: list[str] | None = None,
-    show_help: bool = False,
-) -> None:
-    abort_with_cli_error(err, context=context, argv=argv, show_help=show_help)
 
 
 @click.group("mcp", context_settings=CONTEXT_SETTINGS, help=build_resource_group_help(MCP_RESOURCE))
@@ -162,6 +114,7 @@ def build(
 ):
     """构建 MCP Server 制品。"""
     _ = output_mode
+    ensure_dry_run_supported("mcp build", suggestion="使用 ksadk mcp deploy --dry-run 预览。")
     try:
         result = run_async_with_dry_run(
             _build_mcp_async(
@@ -193,8 +146,11 @@ def build(
     envvar="KSYUN_REGION",
     help="部署区域 (default: cn-beijing-6)",
 )
-@click.option("--ks3-bucket", help="KS3 存储桶名称 (默认: agentengine-{region})")
-@click.option("--enable-auth", is_flag=True, default=False, help="启用 API Key 保护 (可选)")
+@click.option("--ks3-bucket", help="代码包的 KS3 存储桶，默认使用 KS3_BUCKET 或按主账号和地域推断")
+@click.option(
+    "--enable-auth", is_flag=True, default=False, help="仅 Engine 部署可启用 API Key 保护"
+)
+@mcp_management_endpoint_option
 @dry_run_option("仅显示请求内容，不实际部署")
 @click.option(
     "--artifact-type",
@@ -226,6 +182,7 @@ def deploy(
     security_group_id: str | None,
     availability_zone: str | None,
     output_mode: str | None,
+    management_endpoint: str | None = None,
 ):
     """部署 MCP Server 到云端
 
@@ -271,6 +228,7 @@ def deploy(
                 dry_run=dry_run,
                 artifact_type=artifact_type,
                 no_cache=no_cache,
+                management_endpoint=management_endpoint,
                 **network_cli_kwargs(
                     enable_public_access=enable_public_access,
                     enable_vpc_access=enable_vpc_access,
@@ -302,8 +260,18 @@ def _load_mcp_config(mcp_path: Path) -> dict:
     if not config_path.exists():
         return {}
 
-    with open(config_path, encoding="utf-8-sig") as f:
-        return yaml.safe_load(f) or {}
+    try:
+        with open(config_path, encoding="utf-8-sig") as f:
+            config = yaml.safe_load(f)
+    except yaml.YAMLError as exc:
+        raise validation_error(f"{config_path.name} 的 YAML 格式有误。") from exc
+    if config is None:
+        return {}
+    if not isinstance(config, dict):
+        raise validation_error(f"{config_path.name} 的顶层必须为键值映射。")
+    if config.get("name") is not None and not isinstance(config["name"], str):
+        raise validation_error(f"{config_path.name} 的 name 必须是字符串。")
+    return config
 
 
 def _normalize_mcp_name(name: str | None, mcp_path: Path, config: dict | None = None) -> str:
@@ -313,10 +281,6 @@ def _normalize_mcp_name(name: str | None, mcp_path: Path, config: dict | None = 
 
 def _normalize_artifact_type(artifact_type: str | None) -> str:
     return "Container" if str(artifact_type or "").strip().lower() == "container" else "Code"
-
-
-def _normalize_upload_region(region: str) -> str:
-    return "cn-beijing-6" if str(region or "").strip().lower() == "pre-online" else region
 
 
 def _default_container_tag(config: dict, tag: str | None) -> str:
@@ -358,14 +322,14 @@ def _predict_mcp_artifact_reference(
     account_id: str | None,
 ) -> str:
     if artifact_type == "Code":
-        bucket = str(ks3_bucket or "").strip()
+        bucket = str(ks3_bucket or os.getenv("KS3_BUCKET") or "").strip()
         if not bucket:
             normalized_region = _normalize_upload_region(region)
             if account_id and normalized_region:
                 bucket = f"agentengine-{account_id}-{normalized_region}"
         if not bucket:
             bucket = "<ks3-bucket>"
-        return f"ks3://{bucket}/mcps/{mcp_name}/code_<dry-run>.zip"
+        return f"ks3://{bucket}/{mcp_object_prefix(mcp_name)}/code_<dry-run>.zip"
 
     normalized_registry = str(registry or "").strip().rstrip("/") or "<registry>"
     return f"{normalized_registry}/{mcp_name}:dry-run"
@@ -400,84 +364,6 @@ def _print_mcp_build_summary(
         print_kv("MCP 变量", str(build_result.metadata["mcp_variable"]))
     if build_result.metadata.get("tools"):
         print_kv("工具", ", ".join(build_result.metadata["tools"]))
-
-
-def _persist_mcp_build_metadata(
-    mcp_path: Path, build_result, *, artifact_type: str, artifact_reference: str
-) -> None:
-    metadata_file = mcp_path / ".agentengine" / "build-metadata.json"
-    if is_dataclass(build_result) and not isinstance(build_result, type):
-        payload = asdict(build_result)
-    else:
-        payload = {
-            "success": bool(getattr(build_result, "success", False)),
-            "artifact_path": getattr(build_result, "artifact_path", None),
-            "artifact_size": int(getattr(build_result, "artifact_size", 0) or 0),
-            "metadata": dict(getattr(build_result, "metadata", {}) or {}),
-            "error_message": getattr(build_result, "error_message", None),
-        }
-    payload["metadata"] = dict(payload.get("metadata") or {})
-
-    if artifact_type == "Code":
-        payload["metadata"]["ks3_path"] = artifact_reference
-    else:
-        payload["metadata"]["image"] = artifact_reference
-        payload["image"] = artifact_reference
-
-    def _serialize(obj):
-        if isinstance(obj, Path):
-            return str(obj)
-        raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
-
-    metadata_file.parent.mkdir(parents=True, exist_ok=True)
-    import json
-
-    with open(metadata_file, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, default=_serialize)
-
-
-async def _build_code_artifact(
-    *,
-    mcp_path: Path,
-    mcp_name: str,
-    region: str,
-    ks3_bucket: str | None,
-    no_cache: bool,
-    push: bool,
-):
-    from ksadk.builders.ks3_uploader import KS3Uploader
-    from ksadk.builders.mcp_builder import MCPCodeBuilder
-
-    print_rule(f"构建代码包: {mcp_name}")
-    builder = MCPCodeBuilder(mcp_path, config={"no_cache": no_cache})
-    with capture_standard_output():
-        build_result = builder.build()
-
-    if not build_result.success:
-        raise validation_error(build_result.error_message or "构建失败")
-
-    artifact_reference = str(build_result.artifact_path or "")
-    if push:
-        print_rule("上传到 KS3")
-        upload_region = _normalize_upload_region(region)
-        uploader = KS3Uploader(region=upload_region, bucket=ks3_bucket)
-        timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-        object_key = f"mcps/{mcp_name}/code_{timestamp}.zip"
-        artifact_path = build_result.artifact_path
-        if artifact_path is None:
-            raise validation_error("构建成功但未生成 artifact_path")
-        with capture_standard_output():
-            ks3_path = await uploader.upload(artifact_path, object_key)
-        if not ks3_path:
-            raise remote_error("KS3 上传失败")
-        artifact_reference = ks3_path
-        build_result.metadata["ks3_path"] = ks3_path
-        build_result.metadata["ks3_bucket"] = uploader.bucket_name
-        print_success(f"上传成功: {ks3_path}")
-    else:
-        print_info("跳过上传 (使用 --push 上传到 KS3)")
-
-    return build_result, artifact_reference
 
 
 def _build_container_artifact(
@@ -678,7 +564,9 @@ async def _build_mcp_async(
         "artifact_source": (
             "built_and_uploaded"
             if normalized_artifact_type == "Code" and push
-            else "built_and_pushed" if normalized_artifact_type == "Container" and push else "built"
+            else "built_and_pushed"
+            if normalized_artifact_type == "Container" and push
+            else "built"
         ),
         "artifact_reused": bool(build_result.metadata.get("reused", False)),
         "artifact_built": True,
@@ -690,6 +578,32 @@ async def _build_mcp_async(
         "mcp_name": mcp_name,
         "tools": list(detection_result.tools or []),
     }
+
+
+def _console_create_data(
+    *, name: str, config: dict, enable_auth: bool, network: dict | None, region: str
+) -> dict:
+    from ksadk.api.mcp_console import validate_console_mcp_create
+
+    if enable_auth:
+        raise validation_error("控制台代码 MCP 暂不支持 --enable-auth。")
+    if config.get("scaling"):
+        raise validation_error("控制台代码 MCP 暂不支持项目配置中的 scaling。")
+    data = {
+        "name": name,
+        "name_en": config.get("name_en"),
+        "description": config.get("description"),
+        "artifact_type": "Code",
+        "region": region,
+        "resources": config.get("resources") or {},
+        "environment_variables": config.get("env_vars"),
+        "network": {"enable_public_access": True, **(network or {})},
+    }
+    try:
+        validate_console_mcp_create(data, require_artifact=False)
+    except ValueError as exc:
+        raise validation_error(str(exc)) from exc
+    return data
 
 
 async def _deploy_mcp_async(
@@ -708,16 +622,66 @@ async def _deploy_mcp_async(
     security_group_id: str | None = None,
     availability_zone: str | None = None,
     dry_run_context: dict[str, object] | None = None,
+    management_endpoint: str | None = None,
 ):
     """异步 MCP 部署流程。"""
-    from ksadk.api import AgentEngineClient
     from ksadk.deployment.state import load_state, save_state
     from ksadk.detection.mcp_detector import MCPDetector
 
     mcp_path = Path(mcp_dir).resolve()
     config = _load_mcp_config(mcp_path)
     normalized_artifact_type = _normalize_artifact_type(artifact_type)
-    mcp_name = _normalize_mcp_name(name, mcp_path, config)
+    state = load_state(mcp_path)
+    existing_mcp_id = state.get("mcp_id") if state.get("type") == "mcp" else None
+    management_option = (
+        " --management-endpoint <URL>" if (management_endpoint or "").strip() else ""
+    )
+    if existing_mcp_id and state.get("mcp_source") == CONSOLE_SOURCE:
+        raise validation_error(
+            "控制台代码 MCP 暂不支持更新。",
+            hints=[
+                f"ksadk mcp status {existing_mcp_id} --region {state.get('region') or region}"
+                f"{management_option}"
+            ],
+        )
+    use_console = not existing_mcp_id and normalized_artifact_type == "Code"
+    source = CONSOLE_SOURCE if use_console else ENGINE_SOURCE
+    explicit_client = (
+        mcp_client(
+            source,
+            region=region,
+            dry_run=dry_run,
+            management_endpoint=management_endpoint,
+        )
+        if management_endpoint and management_endpoint.strip()
+        else None
+    )
+    mcp_name = (
+        (name or config.get("name") or mcp_path.name).strip()
+        if use_console
+        else _normalize_mcp_name(name, mcp_path, config)
+    )
+    network_payload = build_network_payload(
+        enable_public_access=enable_public_access,
+        enable_vpc_access=enable_vpc_access,
+        vpc_id=vpc_id,
+        subnet_id=subnet_id,
+        security_group_id=security_group_id,
+        availability_zone=availability_zone,
+        region=region,
+        dry_run=dry_run,
+    )
+    console_data = (
+        _console_create_data(
+            name=mcp_name,
+            config=config,
+            enable_auth=enable_auth,
+            network=network_payload,
+            region=region,
+        )
+        if use_console
+        else None
+    )
     account_id = os.getenv("KSYUN_ACCOUNT_ID", "")
     predicted_registry = _default_container_registry(config, None)
 
@@ -750,7 +714,7 @@ async def _deploy_mcp_async(
         image=None,
         no_cache=no_cache,
     )
-    if artifact_plan.should_clear_metadata:
+    if artifact_plan.should_clear_metadata and not dry_run:
         try:
             if clear_build_metadata(mcp_path):
                 print_warn("已清除旧构建元数据 (--no-cache)")
@@ -760,9 +724,14 @@ async def _deploy_mcp_async(
 
     cached_artifact_reference = None
     if not artifact_plan.should_clear_metadata:
-        cached_artifact_reference = load_cached_artifact_reference(
-            mcp_path, normalized_artifact_type
-        )
+        if normalized_artifact_type == "Code":
+            cached_artifact_reference = cached_mcp_code(
+                mcp_path, detection_result, region=region, bucket=ks3_bucket
+            )
+        else:
+            cached_artifact_reference = load_cached_artifact_reference(
+                mcp_path, normalized_artifact_type
+            )
 
     resolved_artifact_plan = resolve_artifact_build_plan(
         plan=artifact_plan,
@@ -789,9 +758,6 @@ async def _deploy_mcp_async(
                 account_id=account_id,
             ),
         )
-
-    state = load_state(mcp_path)
-    existing_mcp_id = state.get("mcp_id") if state.get("type") == "mcp" else None
 
     print_rule("Step 1/2 准备制品")
     artifact_reference = str(resolved_artifact_plan.reference or "")
@@ -849,29 +815,25 @@ async def _deploy_mcp_async(
         dry_run_context["plan"] = local_plan
 
     print_rule("Step 2/2 部署 MCP Server")
-    request_data = _build_mcp_request_data(
-        mcp_name=mcp_name,
-        config=config,
-        artifact_type=normalized_artifact_type,
-        artifact_reference=artifact_reference,
-        region=region,
-        enable_auth=enable_auth,
-        detection_result=detection_result,
+    request_data = (
+        {**console_data, "artifact_path": artifact_reference}
+        if console_data is not None
+        else _build_mcp_request_data(
+            mcp_name=mcp_name,
+            config=config,
+            artifact_type=normalized_artifact_type,
+            artifact_reference=artifact_reference,
+            region=region,
+            enable_auth=enable_auth,
+            detection_result=detection_result,
+        )
     )
-    network_payload = build_network_payload(
-        enable_public_access=enable_public_access,
-        enable_vpc_access=enable_vpc_access,
-        vpc_id=vpc_id,
-        subnet_id=subnet_id,
-        security_group_id=security_group_id,
-        availability_zone=availability_zone,
-        region=region,
-        dry_run=dry_run,
-    )
-    if network_payload:
+    if network_payload and not use_console:
         request_data["network"] = network_payload
 
-    async with AgentEngineClient(region=region, dry_run=dry_run) as client:
+    list_command = f"ksadk mcp list --region {region}{management_option}"
+    client = explicit_client or mcp_client(source, region=region, dry_run=dry_run)
+    async with client:
         if existing_mcp_id:
             print_info(f"检测到本地状态: {existing_mcp_id}")
             print_info("执行热更新...")
@@ -883,38 +845,97 @@ async def _deploy_mcp_async(
             if "enable_public_access" not in create_network:
                 create_network["enable_public_access"] = True
             create_request = {**request_data, "network": create_network}
-            res = await client.create_mcp(create_request)
-            if not res:
-                raise remote_error("Server 返回空响应，请检查 MCP 名称是否冲突或服务端日志。")
-            mcp_id = res.get("mcp_id")
+            try:
+                res = await client.create_mcp(create_request)
+            except AgentEngineAPIError as exc:
+                if use_console and (
+                    exc.raw_code in ("TransportError", "InvalidResponse")
+                    or (exc.code or 0) >= 500
+                    or exc.details.get("http_status", 0) >= 500
+                ):
+                    err = cli_error_from_exception(exc, argv=["mcp", "deploy"])
+                    err.hints.append(f"请先运行 `{list_command}` 核对服务记录。")
+                    raise err from exc
+                raise
+            mcp_id = res.get("mcp_id") if res else None
+            if not mcp_id:
+                raise remote_error(
+                    "创建响应缺少 MCP ID，请先查询列表核对服务记录。",
+                    hints=[list_command],
+                )
 
-    endpoint = res.get("endpoint")
+        endpoint = res.get("endpoint")
+        mcp_url = res.get("mcp_endpoint") if use_console else None
+        if not use_console and endpoint:
+            mcp_url = f"{endpoint}/mcp"
+        state_data = {
+            "type": "mcp",
+            "mcp_id": mcp_id,
+            "name": mcp_name,
+            "region": region,
+            "artifact_type": normalized_artifact_type,
+            "endpoint": endpoint,
+            "mcp_endpoint": mcp_url,
+            "tools": list(detection_result.tools or []),
+        }
+        if use_console:
+            state_data["mcp_source"] = source
+        elif res.get("api_key"):
+            state_data["api_key"] = res["api_key"]
 
-    state_data = {
-        "type": "mcp",
-        "mcp_id": mcp_id,
-        "name": mcp_name,
-        "region": region,
-        "artifact_type": normalized_artifact_type,
-        "endpoint": endpoint,
-        "mcp_endpoint": f"{endpoint}/mcp" if endpoint else None,
-        "tools": list(detection_result.tools or []),
-    }
-    if res.get("api_key"):
-        state_data["api_key"] = res.get("api_key")
+        status_command = f"ksadk mcp status {mcp_id} --region {region}{management_option}"
+        try:
+            save_state(mcp_path, state_data)
+        except OSError as exc:
+            raise remote_error(
+                f"服务端已返回 MCP ID {mcp_id}，本地状态保存失败。",
+                hints=[f"请先运行 `{status_command}` 核对服务，避免重复部署。"],
+                details={"mcp_id": mcp_id, "region": region, "source": source},
+            ) from exc
+        print_info("已保存状态到 .agentengine.state")
+        deployment_status = "DEPLOYED"
+        if use_console:
+            deployment_status = res.get("status") or "UNKNOWN"
+            try:
+                detail = await client.get_mcp(mcp_id)
+            except Exception as exc:
+                print_warn(f"暂时无法查询 MCP 部署状态: {exc}")
+            else:
+                if detail:
+                    if detail.get("status") and detail["status"] != "UNKNOWN":
+                        deployment_status = detail["status"]
+                    if detail.get("status_message"):
+                        res["status_message"] = detail["status_message"]
+                    if detail.get("mcp_endpoint") and detail["mcp_endpoint"] != mcp_url:
+                        endpoint = detail.get("endpoint") or endpoint
+                        mcp_url = detail["mcp_endpoint"]
+                        state_data.update(endpoint=endpoint, mcp_endpoint=mcp_url)
+                        try:
+                            save_state(mcp_path, state_data)
+                        except OSError:
+                            print_warn(f"本地调用地址更新失败，请运行 `{status_command}` 查询。")
 
-    save_state(mcp_path, state_data)
-    print_info("已保存状态到 .agentengine.state")
-
-    print_success("MCP 部署成功")
     print_kv("MCP ID", mcp_id)
+    if use_console and "FAIL" in deployment_status.upper():
+        raise remote_error(
+            res.get("status_message") or "代码 MCP 部署失败。",
+            hints=[status_command],
+            details={"mcp_id": mcp_id, "status": deployment_status},
+        )
+    if use_console and deployment_status != "CREATE_SUCCESS":
+        print_info(f"已提交 MCP 部署，当前状态: {deployment_status}")
+        print_info(status_command)
+    else:
+        print_success("MCP 部署成功")
     if endpoint:
         print_kv("Endpoint", endpoint, value_style="#58a6ff")
-        print_kv("MCP URL", f"{endpoint}/mcp", value_style="#58a6ff")
-    print_rule("调用方式")
-    print_info('# Cursor/Claude: {"url": "<endpoint>/mcp"}')
-    print_info('LangChain/LangGraph: MCPClientToolkit(url="<endpoint>/mcp")')
-    print_info('ADK: MCPToolset.from_server(connection_params={"url": "<endpoint>/mcp"})')
+    if mcp_url:
+        print_kv("MCP URL", mcp_url, value_style="#58a6ff")
+    if mcp_url:
+        print_rule("调用方式")
+        print_info('# Cursor/Claude: {"url": "<endpoint>/mcp"}')
+        print_info('LangChain/LangGraph: MCPClientToolkit(url="<endpoint>/mcp")')
+        print_info('ADK: MCPToolset.from_server(connection_params={"url": "<endpoint>/mcp"})')
 
     return {
         "framework": "mcp",
@@ -926,288 +947,13 @@ async def _deploy_mcp_async(
         "mcp_id": str(mcp_id or ""),
         "mcp_name": str(mcp_name),
         "endpoint": str(endpoint or ""),
-        "mcp_url": str(f"{endpoint}/mcp" if endpoint else ""),
+        "mcp_url": str(mcp_url or ""),
         "api_key_present": bool(res.get("api_key")),
-        "status": "DEPLOYED",
+        "status": deployment_status,
         "region": region,
         "tools": list(detection_result.tools or []),
     }
 
 
-@mcp.command("list", context_settings=CONTEXT_SETTINGS)
-@region_option()
-@pagination_options(default_page=1, default_size=20)
-@dry_run_option()
-@cli_output_option()
-def list_mcps(region: str, page: int, size: int, dry_run: bool, output_mode: str | None):
-    """列出已部署的 MCP"""
-    _ = output_mode
-    dry_run = effective_dry_run(dry_run)
-    from ksadk.api import AgentEngineClient
-
-    async def _list():
-        async with AgentEngineClient(region=region, dry_run=dry_run) as client:
-            resp = await client.list_mcps(region=region, page=page, page_size=size)
-            mcps = resp.get("mcps", [])
-            total = int(resp.get("total", len(mcps)) or 0)
-
-            rows = []
-            items = []
-            for m in mcps:
-                status = (m.get("status") or "UNKNOWN").upper()
-                rows.append(
-                    (
-                        str(m.get("mcp_id", "-")),
-                        str(m.get("name", "-")),
-                        f"[{status_rich_style(status)}]{status}[/]",
-                        str(m.get("mcp_endpoint", "N/A")),
-                    )
-                )
-                items.append(
-                    {
-                        "id": str(m.get("mcp_id", "-")),
-                        "name": str(m.get("name", "-")),
-                        "status": status,
-                        "mcp_url": str(m.get("mcp_endpoint", "N/A")),
-                    }
-                )
-
-            if not render_descriptor_list(
-                MCP_RESOURCE,
-                rows=rows,
-                total=total,
-                page=page,
-                size=size,
-                items=items,
-            ):
-                return
-
-    try:
-        run_async_with_dry_run(
-            _list(),
-            dry_run=dry_run,
-            dry_run_resource="mcp",
-            dry_run_action="list",
-        )
-    except Exception as e:
-        _abort_mcp_error(e, context="获取列表失败", argv=["mcp", "list"])
-
-
-@mcp.command("status", context_settings=CONTEXT_SETTINGS, short_help="查看 MCP 状态")
-@click.argument("mcp_ref", required=False)
-@region_option(default=None, envvar=None, help_text="区域 (默认优先读取 .agentengine.state)")
-@dry_run_option()
-@cli_output_option()
-def status(mcp_ref: str | None, region: str | None, dry_run: bool, output_mode: str | None):
-    """查看 MCP 状态
-
-    MCP_ID: MCP 的 ID
-    """
-    _ = output_mode
-    dry_run = effective_dry_run(dry_run)
-    from ksadk.api import AgentEngineClient
-    from ksadk.deployment.state import load_state
-
-    cwd = Path(".").resolve()
-    state = load_state(cwd)
-    region = region or state.get("region") or os.getenv("KSYUN_REGION") or "cn-beijing-6"
-    resolved = resolve_mcp_ref(mcp_ref, cwd=cwd, include_state=True)
-    if not resolved:
-        _abort_mcp_error(
-            resolution_error(
-                MCP_RESOURCE.missing_ref_message or "请指定 MCP。",
-                hints=list(MCP_RESOURCE.resolution_commands),
-            ),
-            argv=["mcp", "status"],
-        )
-        return
-    target_ref = resolved.value
-    if resolved.source != "cli":
-        print_info(f"未显式指定 MCP，使用 {resolved.source_text}: {target_ref}")
-
-    async def _get():
-        async with AgentEngineClient(region=region, dry_run=dry_run) as client:
-            mcp = None
-            try:
-                mcp = await client.get_mcp(target_ref)
-            except DryRunExit:
-                raise
-            except Exception:
-                mcp = await client.get_mcp_by_name(target_ref, region=region)
-            if not mcp:
-                raise resolution_error(f"未找到 MCP: {target_ref}", hints=["agentengine mcp list"])
-
-            status_text = (mcp.get("status") or "UNKNOWN").upper()
-            fields = [
-                ("ID", str(mcp.get("mcp_id", "-")), None),
-                ("状态", status_text, status_rich_style(status_text)),
-                ("区域", str(mcp.get("region", region)), None),
-                ("Endpoint", str(mcp.get("endpoint", "N/A")), "#58a6ff"),
-                ("MCP URL", str(mcp.get("mcp_endpoint", "N/A")), "#58a6ff"),
-                ("认证", "已开启" if mcp.get("enable_auth") else "未开启", None),
-            ]
-            if mcp.get("tools"):
-                fields.append(("工具", ", ".join(mcp["tools"]), None))
-            fields.extend(
-                [
-                    ("创建时间", str(mcp.get("created_at")), None),
-                    ("更新时间", str(mcp.get("updated_at")), None),
-                ]
-            )
-            render_descriptor_status(
-                MCP_RESOURCE,
-                subtitle=str(mcp.get("name", target_ref)),
-                fields=fields,
-                item={
-                    "id": str(mcp.get("mcp_id", "-")),
-                    "name": str(mcp.get("name", target_ref)),
-                    "status": status_text,
-                    "region": str(mcp.get("region", region)),
-                    "endpoint": str(mcp.get("endpoint", "N/A")),
-                    "mcp_url": str(mcp.get("mcp_endpoint", "N/A")),
-                    "auth_enabled": bool(mcp.get("enable_auth")),
-                    "tools": list(mcp.get("tools") or []),
-                    "created_at": str(mcp.get("created_at")),
-                    "updated_at": str(mcp.get("updated_at")),
-                },
-            )
-
-    try:
-        run_async_with_dry_run(
-            _get(),
-            dry_run=dry_run,
-            dry_run_resource="mcp",
-            dry_run_action="status",
-        )
-    except Exception as e:
-        _abort_mcp_error(e, context="获取状态失败", argv=["mcp", "status"])
-
-
-def _delete_impl(mcp_ids: tuple[str, ...], region: str, assume_yes: bool, dry_run: bool):
-    """删除 MCP。
-
-    MCP_ID: 要删除的 MCP ID
-    """
-    dry_run = effective_dry_run(dry_run)
-    from ksadk.api import AgentEngineClient
-
-    if not confirm_destructive(
-        assume_yes=assume_yes,
-        dry_run=dry_run,
-        prompt=f"确定要删除这 {len(mcp_ids)} 个 MCP 吗?",
-    ):
-        return
-
-    async def _delete():
-        async with AgentEngineClient(region=region, dry_run=dry_run) as client:
-            failed_ids: list[str] = []
-            deleted_ids: list[str] = []
-            failure_reasons: dict[str, str] = {}
-            for mcp_id in mcp_ids:
-                try:
-                    success = await client.delete_mcp(mcp_id)
-                except DryRunExit:
-                    raise
-                except Exception as exc:
-                    failed_ids.append(mcp_id)
-                    reason = str(exc)
-                    request_id = str(getattr(exc, "details", {}).get("request_id") or "")
-                    if request_id:
-                        reason = f"{reason} (RequestId: {request_id})"
-                    failure_reasons[mcp_id] = reason
-                    continue
-                if success:
-                    deleted_ids.append(mcp_id)
-                    print_success(f"MCP 已删除: {mcp_id}")
-
-                    # 尝试清理本地状态文件 (如果在项目目录中)
-                    from ksadk.deployment.state import clear_state
-
-                    try:
-                        removed = clear_state(Path("."), key=mcp_id)
-                        if removed:
-                            print_info("本地状态文件已清理")
-                        else:
-                            print_warn("未清理本地状态文件: 当前目录状态与目标 ID 不匹配")
-                    except Exception:
-                        pass
-                else:
-                    failed_ids.append(mcp_id)
-                    failure_reasons[mcp_id] = "服务端未确认删除"
-
-            if failed_ids:
-                reason_text = "; ".join(
-                    f"{mcp_id}: {failure_reasons[mcp_id]}" for mcp_id in failed_ids
-                )
-                raise remote_error(
-                    f"以下 MCP 删除失败: {', '.join(failed_ids)}。原因: {reason_text}",
-                    details={
-                        "deleted": deleted_ids,
-                        "failed": failed_ids,
-                        "errors": failure_reasons,
-                    },
-                )
-            return {
-                "targets": list(mcp_ids),
-                "deleted": deleted_ids,
-                "failed": failed_ids,
-            }
-
-    dry_run_kwargs: dict[str, Any] = {"dry_run": dry_run}
-    if is_json_output():
-        dry_run_kwargs.update(
-            dry_run_resource="mcp",
-            dry_run_action="delete",
-        )
-    try:
-        result = run_async_with_dry_run(_delete(), **dry_run_kwargs)
-    except Exception as e:
-        _abort_mcp_error(e, context="删除失败", argv=["mcp", "delete"])
-        return
-    if result is not None:
-        deleted_text = ", ".join(result["deleted"]) or "-"
-        failed_text = ", ".join(result["failed"]) or "-"
-        render_descriptor_status(
-            MCP_RESOURCE,
-            title="MCP 删除结果",
-            subtitle=", ".join(result["targets"]) if result["targets"] else "-",
-            fields=[
-                ("目标数量", str(len(result["targets"])), None),
-                ("已删除", deleted_text, "ok" if result["deleted"] else "muted"),
-                ("失败", failed_text, "err" if result["failed"] else "muted"),
-            ],
-            next_steps=(
-                "agentengine mcp list",
-                "agentengine mcp deploy",
-            ),
-            action="delete",
-            item=result,
-        )
-
-
-@mcp.command("delete", context_settings=CONTEXT_SETTINGS)
-@click.argument("mcp_ids", nargs=-1, required=True)
-@region_option()
-@confirm_options()
-@dry_run_option()
-@cli_output_option()
-def delete(
-    mcp_ids: tuple[str, ...], region: str, assume_yes: bool, dry_run: bool, output_mode: str | None
-):
-    """删除 MCP。"""
-    _ = output_mode
-    _delete_impl(mcp_ids=mcp_ids, region=region, assume_yes=assume_yes, dry_run=dry_run)
-
-
-@mcp.command("destroy", context_settings=CONTEXT_SETTINGS, hidden=True)
-@click.argument("mcp_ids", nargs=-1, required=True)
-@region_option()
-@confirm_options()
-@dry_run_option()
-@cli_output_option()
-def destroy(
-    mcp_ids: tuple[str, ...], region: str, assume_yes: bool, dry_run: bool, output_mode: str | None
-):
-    """删除 MCP。"""
-    _ = output_mode
-    _delete_impl(mcp_ids=mcp_ids, region=region, assume_yes=assume_yes, dry_run=dry_run)
+for command in (list_mcps, status, delete, destroy):
+    mcp.add_command(command)

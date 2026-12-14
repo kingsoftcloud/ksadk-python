@@ -12,6 +12,40 @@ uv run --extra dev python -m twine check dist/*
 make public-review
 ```
 
+## Deploy and manage a code MCP service
+
+Create `server.py` in a separate directory. Configure cloud credentials and a region, then build, preview and deploy. Public access is enabled by default. For private access only, disable public access and specify a VPC, subnet and security group.
+
+```python
+from fastmcp import FastMCP
+
+mcp = FastMCP("store-tools")
+
+@mcp.tool
+def subtotal(quantity: int, unit_price: int) -> int:
+    """Return the line total in cents."""
+    return quantity * unit_price
+```
+
+```bash
+ksadk mcp build .
+ksadk mcp deploy . --name store-tools --dry-run
+ksadk mcp deploy . --name store-tools
+ksadk mcp status
+ksadk mcp list --page 1 --size 20
+```
+
+The first Code deployment creates a console resource. A dry run only previews the request. A matching uploaded artifact can be reused. Pass `--no-cache` to rebuild. Set runtime variables as string pairs in the project YAML under `env_vars`. The archive excludes project configuration and `.env`.
+
+- In the project directory, `status` reads the local record. Elsewhere, pass an ID or name to `ksadk mcp status`. Use the ID for duplicate names. Wait for `CREATE_SUCCESS` and use the MCP URL from the service details to call tools.
+- `list` defaults to code services in the console. Use `ksadk mcp list --source engine` for older deployments. Containers still use Engine. Console code services do not support in-place updates or `--enable-auth`.
+- `--management-endpoint` overrides console management requests for one command. Repeat the option for later operations that need the same endpoint. Tool calls use the service URL.
+- Preview a deletion with `ksadk mcp delete ID --dry-run`. Check the ID before confirming `ksadk mcp delete ID`. A real deletion with JSON output requires `--yes`.
+
+## Verify the source of a Code deployment
+
+Check `ksadk/BUILD-INFO.json` in the ZIP. When the import name differs from the distribution name, the builder looks for a unique owning distribution. This covers `ksadk_runtime_common` and installations of `agentengine-sdk-python`. Missing or ambiguous ownership leaves the source unknown and allows the build to continue.
+
 ## Web UI Artifacts
 
 The `ksadk-python` wheel ships `ksadk/server/static` and

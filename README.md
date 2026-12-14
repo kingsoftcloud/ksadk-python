@@ -50,6 +50,7 @@ agentengine web . --no-open
 | mem0 / KSmem | 按[记忆与知识库](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/memory-knowledge/)配置 backend、资源及用户身份；保留原 backend 与存储路径继续读取旧记忆。 |
 | 本地交互式 TUI | 对 RuntimeAdapter 项目执行 `agentengine run . --interactive`；支持 `--show-thinking`、`--no-stream` 和原生运行取消。 |
 | AG-UI / A2UI | 安装 `agui` extra，在自有图中接入结构化输入、业务 Schema 与持久化 checkpoint。 |
+| 代码 MCP | 用 `ksadk mcp deploy` [创建控制台服务](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/build-and-package/)，通过 `list`、`status`、`delete` 管理。查询旧服务可指定 `--source engine`。 |
 | OAuth MCP / API Key MCP | OAuth 使用 `McpOAuthTools` 与本地 Web/托管 Broker；原 API Key 客户端继续使用。 |
 | A2A | 绑定 Space、注册 callee，再通过发现工具调用；注册与 Gateway 属于配套平台。 |
 | 会话与恢复 | 分别配置 Session 和框架 checkpoint；托管模式显式请求 Kernel 准入。 |

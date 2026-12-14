@@ -8,10 +8,12 @@ MCP Builders - FastMCP 代码打包 / 容器构建
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
@@ -27,6 +29,10 @@ from ksadk.detection.mcp_detector import MCPDetectionResult, MCPDetector
 
 class MCPCodeBuilder(CodeBuilder):
     """MCP 代码构建器"""
+
+    # 入口信息已经写入 entrypoint.py，env_vars 由部署请求传递。
+    # 这些文件仍参与输入指纹，但不能原样上传到 KS3。
+    _DEPLOYMENT_CONFIGS = {"agentengine.yaml", "ksadk.yaml"}
 
     def __init__(self, project_dir: Path, config: Optional[dict] = None):
         super().__init__(project_dir, config)
@@ -53,10 +59,11 @@ class MCPCodeBuilder(CodeBuilder):
             if len(detection_result.tools) > 5:
                 click.echo(f"   ... 及其他 {len(detection_result.tools) - 5} 个")
 
-        mcp_name = config.get("name", self.project_dir.name).replace("-", "_").replace(".", "_")
-
         # 创建构建目录
         self.build_dir.mkdir(parents=True, exist_ok=True)
+        # 显示名称可能含路径分隔符或盘符，制品和指纹文件必须留在构建目录中。
+        display_name = str(config.get("name") or self.project_dir.name)
+        mcp_name = re.sub(r'[-./\\:*?"<>|\x00-\x1f]', "_", display_name)
         zip_path = self.build_dir / f"{mcp_name}.zip"
 
         # 检查是否需要重新构建
@@ -66,11 +73,9 @@ class MCPCodeBuilder(CodeBuilder):
             and not no_cache
             and not self._need_rebuild(zip_path, detection_result)
         ):
-            incompatibles = self._scan_incompatible_binaries_in_zip(zip_path)
+            incompatibles = self._cached_zip_issues(zip_path)
             if incompatibles:
-                click.secho(
-                    "\n⚠️ 检测到缓存 MCP 构建包含非 Linux 兼容关键二进制，自动重建...", fg="yellow"
-                )
+                click.secho("\n⚠️ 缓存 MCP 制品不可复用，自动重建...", fg="yellow")
                 for item in incompatibles[:5]:
                     click.echo(f"   - {item}")
             else:
@@ -205,7 +210,7 @@ class MCPCodeBuilder(CodeBuilder):
                 "out, root, module, variable = sys.argv[1:5]\n"
                 "sys.path.insert(0, root)\n"
                 "import importlib\n"
-                f"mcp = getattr(importlib.import_module(module), variable)\n"
+                "mcp = getattr(importlib.import_module(module), variable)\n"
                 "def _names():\n"
                 "    lister = getattr(mcp, 'list_tools', None)\n"
                 "    if lister is not None:\n"
@@ -214,14 +219,22 @@ class MCPCodeBuilder(CodeBuilder):
                 "    if getter is None:\n"
                 "        raise AttributeError('MCP 实例既没有 list_tools 也没有 get_tools')\n"
                 "    found = asyncio.run(getter())\n"
-                "    return list(found) if isinstance(found, dict) else [getattr(t, 'name', None) for t in found]\n"
+                "    return list(found) if isinstance(found, dict) else "
+                "[getattr(t, 'name', None) for t in found]\n"
                 "json.dump([n for n in _names() if n], open(out, 'w', encoding='utf-8'))\n"
             )
             env = {**os.environ, "PYTHONPATH": str(self.project_dir)}
             try:
                 completed = subprocess.run(
-                    [str(python), "-c", script, str(out_file), str(self.project_dir),
-                     module, variable],
+                    [
+                        str(python),
+                        "-c",
+                        script,
+                        str(out_file),
+                        str(self.project_dir),
+                        module,
+                        variable,
+                    ],
                     cwd=str(self.project_dir),
                     capture_output=True,
                     text=True,
@@ -230,7 +243,9 @@ class MCPCodeBuilder(CodeBuilder):
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:
-                click.secho(f"   ⚠️ 工具探测失败（{type(exc).__name__}），回退 AST 结果", fg="yellow")
+                click.secho(
+                    f"   ⚠️ 工具探测失败（{type(exc).__name__}），回退 AST 结果", fg="yellow"
+                )
                 return None
 
             if completed.returncode != 0 or not out_file.is_file():
@@ -257,8 +272,11 @@ class MCPCodeBuilder(CodeBuilder):
             return detection_result
         click.echo(
             f"   工具: 运行时探测到 {len(probed)} 个"
-            + (f"（AST 只扫到 {len(detection_result.tools)} 个）" if detection_result.tools else
-               "（AST 扫不到动态注册的工具）")
+            + (
+                f"（AST 只扫到 {len(detection_result.tools)} 个）"
+                if detection_result.tools
+                else "（AST 扫不到动态注册的工具）"
+            )
         )
         return replace(detection_result, tools=probed)
 
@@ -298,16 +316,27 @@ class MCPCodeBuilder(CodeBuilder):
             "pydantic>=2.0.0",
         ]
 
+    def _cached_zip_issues(self, zip_path: Path) -> list[str]:
+        """旧版 ZIP 可能包含部署配置，即使源码指纹未变也要重建。"""
+        try:
+            with zipfile.ZipFile(zip_path) as archive:
+                names = archive.namelist()
+        except (OSError, ValueError, zipfile.BadZipFile):
+            return ["zip-read-failed"]
+        if any(name.casefold() in self._DEPLOYMENT_CONFIGS for name in names):
+            return ["包含项目部署配置"]
+        return self._detect_critical_binary_issues(names)
+
     def _package_mcp_zip(self, zip_path: Path, detection_result: MCPDetectionResult) -> None:
         """打包 MCP zip"""
-        import zipfile
-
         file_count = 0
 
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             # 添加项目文件
             for file_path in self._iter_project_files():
                 arcname = file_path.relative_to(self.project_dir).as_posix()
+                if arcname.casefold() in self._DEPLOYMENT_CONFIGS:
+                    continue
                 zf.write(file_path, arcname)
                 file_count += 1
 
@@ -523,7 +552,9 @@ class MCPContainerBuilder(ContainerBuilder):
                 if dest.exists():
                     shutil.rmtree(dest)
                 shutil.copytree(
-                    item, dest, ignore=shutil.ignore_patterns(".agentengine", "__pycache__", "*.pyc")
+                    item,
+                    dest,
+                    ignore=shutil.ignore_patterns(".agentengine", "__pycache__", "*.pyc"),
                 )
             else:
                 shutil.copy2(item, dest)

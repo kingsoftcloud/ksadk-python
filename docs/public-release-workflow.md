@@ -37,6 +37,8 @@
 
 本轮主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 均准备为 `0.8.10`；最低 Python 保持 `3.12`，Web 固定使用已发布的 `0.3.25`（配套修复经 Web 仓库独立 PR、main 和可信 workflow 发布），Python workflow 不重复发布 npm 包。内部候选补回 GitHub main 的 RuntimeAdapter TUI 与 Sandbox 默认值修复，再通过 clean export 纳入内部 mem0/Harness/普通 Runtime 记忆增强；不以整文件覆盖丢掉任一侧功能。
 
+本轮同时覆盖代码 MCP 的控制台管理和 [Code 构建来源修复](https://github.com/kingsoftcloud/ksadk-python/pull/131)。核对两个发行包的模块归属、控制台代码服务生命周期、旧 Engine 资源选择和历史分页。签核前核实最新 main 是候选的祖先，合入预览与待审提交的文件树一致。
+
 本轮升级到 [Web 0.3.25](https://github.com/kingsoftcloud/ksadk-web/releases/tag/v0.3.25) 后，需重新核对 registry 完整性和静态文件摘要，在最终提交执行 `make public-preflight`，用生成的 wheel 复验原有会话和交互。
 
 本轮验收与人工签核只以当前 `docs/maintainer-approval-record.md`、同一 GitHub PR 的最终 head、实际 CI/预发记录为准，不复用 0.8.9 的批准或测试数字。发布材料、文档、环境变量、制品、测试和门禁均在候选合并前完成。现有三个角色通过真实 PR 评论签核，随后独立审核、合入 main，最后通过既有可信 PyPI workflow 与环境审批发布；不为保存签核或发布日期补发源码 PR，不绕过审批门禁。
@@ -163,7 +165,7 @@ git diff --check
 
 如果本次需要绑定新的 UI 版本，确认 `KSADK_WEB_VERSION` 默认值、README、docs-site、approval record 都引用同一个 npm 版本。
 
-以下 Phase 2 是历史跨仓联合交付流程，适用于同时交付 SDK、Web、Hosted UI 和 Studio 的发布单元，不是本次复用已发布 Web 0.3.22 的 SDK 0.8.9 发布前置。当前 SDK 本地证据为 schema v3，Studio 浏览器验收已迁入独立仓库；本次必须完成完整 `make public-preflight`、实际签核、最终 PR 审核及可信 PyPI 工作流门禁，不能以历史工具或空浏览器测试声明代替。
+以下 Phase 2 是历史跨仓联合交付流程，适用于同时交付 SDK、Web、Hosted UI 和 Studio 的发布单元，本次 SDK 0.8.10 复用已发布的 Web 0.3.25，单独执行 SDK 发布门禁。当前 SDK 本地证据为 schema v3，Studio 浏览器验收已迁入独立仓库；本次必须完成完整 `make public-preflight`、实际签核、最终 PR 审核及可信 PyPI 工作流门禁，不能以历史工具或空浏览器测试声明代替。
 
 若另行进行这种跨仓联合交付，Phase 2 要求在最终内部 `master` 提交上重新生成本地制品证据，并在 npm 包发布、Hosted UI 以 digest 部署、发布候选环境浏览器矩阵完成后运行：
 
@@ -313,7 +315,7 @@ git push github v<version>
 正式发布只走 `.github/workflows/publish-pypi.yml`：
 
 - 触发条件：GitHub Release `published` 或手动 `workflow_dispatch`。
-- 输入：`ksadk_web_version`、`approved_source_commit` 和 `publish_target`。0.8.9 的评论签核策略自动从已签核合并 PR 解析实际发布来源，`approved_source_commit` 和旧仓库来源变量不作为该策略的放行依据；该输入仅保留给历史文件签核策略。
+- 输入：`ksadk_web_version`、`approved_source_commit` 和 `publish_target`。0.8.10 的评论签核策略自动从已签核合并 PR 解析实际发布来源，`approved_source_commit` 和旧仓库来源变量不作为该策略的放行依据；该输入仅保留给历史文件签核策略。
 - 正常发版使用 `publish_target=full`：公开候选须先通过完整本地 `make public-preflight`；workflow 再运行 `make public-preflight-publish` 和审批门禁，在首次上传前完成主包、`agentengine-sdk-python` 别名包的构建审计，然后发布两个发行包；文档独立部署。
 - 补发别名包使用 `publish_target=alias-only`：workflow 只跑公开审计、公开测试、别名包构建审计和 approval gate，只发布 `agentengine-sdk-python`，不重发 `ksadk`，也不部署 GitHub Pages。
 - workflow 先同步 npm registry 中的 UI 静态资源。

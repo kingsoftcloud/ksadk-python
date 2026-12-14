@@ -11,6 +11,40 @@ uv run --extra dev python -m twine check dist/*
 make public-review
 ```
 
+## 创建和管理代码 MCP
+
+在独立目录创建 `server.py`。配置云端凭证和地域后，先构建、预览，再执行实际部署。默认开启公网访问。仅需私网时，关闭公网并配置 VPC、子网和安全组。
+
+```python
+from fastmcp import FastMCP
+
+mcp = FastMCP("store-tools")
+
+@mcp.tool
+def subtotal(quantity: int, unit_price: int) -> int:
+    """Return the line total in cents."""
+    return quantity * unit_price
+```
+
+```bash
+ksadk mcp build .
+ksadk mcp deploy . --name store-tools --dry-run
+ksadk mcp deploy . --name store-tools
+ksadk mcp status
+ksadk mcp list --page 1 --size 20
+```
+
+首次 Code 部署会在控制台创建资源。`--dry-run` 仅预览请求。已有匹配的上传制品时可复用，传 `--no-cache` 强制重新构建。运行变量放在项目 YAML 的 `env_vars`，键值均使用字符串。代码包排除项目配置和 `.env`。
+
+- 项目内的 `status` 使用本地记录，在其他目录执行 `ksadk mcp status ID` 或传名称。重名时用 ID。等待 `CREATE_SUCCESS` 后用详情返回的 MCP URL 调用工具。
+- `list` 默认查询控制台代码服务。查询历史部署用 `ksadk mcp list --source engine`。Container 仍使用 Engine。控制台代码服务暂不支持原地更新或 `--enable-auth`。
+- `--management-endpoint` 只覆盖当前命令的控制台管理请求。后续查询和删除需要相同入口时再次传入。工具调用使用服务详情中的地址。
+- 清理前用 `ksadk mcp delete ID --dry-run` 核对目标，再执行 `ksadk mcp delete ID` 并确认。实际删除使用 JSON 输出时需显式加 `--yes`。
+
+## 核对 Code 部署来源
+
+查看 ZIP 中的 `ksadk/BUILD-INFO.json`。当导入名与发行名不同，构建器会查找唯一所属发行包，适用于 `ksadk_runtime_common` 及安装 `agentengine-sdk-python` 的环境。无法唯一确定来源时记录为未知，构建可继续。
+
 ## Web UI 产物
 
 `ksadk-python` wheel 包含 `ksadk/server/static` 和 `ksadk/studio/static`，保证用户安装后无需 Node 也能打开两类本地 UI。

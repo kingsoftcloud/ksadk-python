@@ -48,6 +48,7 @@ This version adds a mem0 gateway memory backend and Harness memory provider sele
 | mem0 / KSmem | Configure the backend, resource, and user identity in [Memory and Knowledge](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/memory-knowledge/). Retain the original backend and storage path to read existing memories. |
 | Interactive TUI | Run `agentengine run . --interactive` for RuntimeAdapter projects; `--show-thinking`, `--no-stream`, and native cancellation are supported. |
 | AG-UI / A2UI | Install the `agui` extra and integrate structured input, business schemas, and a persistent checkpoint. |
+| Code MCP | [Deploy and manage code services](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/build-and-package/) with `ksadk mcp deploy`, `list`, `status` and `delete`. Use `--source engine` for older Engine resources. |
 | OAuth MCP / API Key MCP | Use `McpOAuthTools` with local Web or the hosted Broker; existing API Key clients remain supported. |
 | A2A | Bind a Space, register the callee, and invoke it through discovery tools. Registration and Gateway are platform services. |
 | Sessions and recovery | Configure Session storage and the framework checkpoint separately; explicitly request Kernel admission in managed deployments. |

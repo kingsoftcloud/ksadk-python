@@ -32,9 +32,15 @@ The RuntimeAdapter TUI consumes canonical runtime events, tool results, and canc
 
 `KSADK_SANDBOX_TIMEOUT` is the session timeout and defaults to 900 seconds. Registry `KSADK_SANDBOX_TTL_SECONDS` inherits an explicitly configured timeout; when neither is set it defaults to 600 seconds. Workspace synchronization defaults to 2,000 files, 2 MiB per file, and 25 MiB total. See [Tools and Skill Runtime](/en/docs/framework/guides/tools-and-skill-runtime) and [Environment Variables](/en/docs/references/environment-variables).
 
+## Code MCP and build provenance
+
+New Code deployments and default list queries use the console API. Review resource selection in scripts and use `--source engine` for existing Engine services. Console deployments do not support in-place updates. Build provenance now handles multiple imports from a single distribution. See [Build and package](/en/docs/framework/guides/build-and-package).
+
 ## History and deferred reasoning
 
 The SDK adds negotiated `timeline-v1` history reads: reasoning content is paged separately, adjacent text appends are combined, and tool ordering is retained. Existing events and `items-v1` remain available; no data migration is required. PostgreSQL supports the new mode, while unsupported or degraded stores fall back to the existing view. Web 0.3.25 negotiates this protocol and loads reasoning when expanded; unsupported backends retain the existing history path. See the [API reference](/en/docs/references/agent-web-api).
+
+PostgreSQL starts with a smaller event window. If the boundary could split a text group, the SDK reads a wider window at the same snapshot to preserve the full text and tool card order.
 
 ## Restore conversations and check the transport
 
