@@ -22,6 +22,12 @@ MCP_URL = "https://tools.example.com/mcp"
 MANAGEMENT_URL = "https://control.example.com:8443/aicp/v1"
 
 
+class _EngineStub(ConsoleMCPClient):
+    def __init__(self, *, mcp_source, **kwargs):
+        assert mcp_source == "engine"
+        super().__init__(**kwargs)
+
+
 def _service(mcp_id, name, **extra):
     return {
         "mcp_id": mcp_id,
@@ -394,7 +400,8 @@ def test_explicit_legacy_id_with_console_state_routes_to_engine(
     )
 
     class FakeEngineClient:
-        def __init__(self, *, region, dry_run):
+        def __init__(self, *, region, dry_run, mcp_source):
+            assert mcp_source == "engine"
             backend.calls.append(("engine", region, dry_run))
 
         async def __aenter__(self):
@@ -420,7 +427,7 @@ def test_status_by_project_name_uses_saved_id_and_route(backend, tmp_path, monke
         state.update(mcp_id=CONSOLE_ID, mcp_source="console")
     save_state(tmp_path, state)
 
-    class EngineClient(ConsoleMCPClient):
+    class EngineClient(_EngineStub):
         async def get_mcp(self, mcp_id):
             backend.calls.append(("engine", self.logical_region, mcp_id))
             return _service(mcp_id, "demo")
@@ -439,7 +446,7 @@ def test_status_by_project_name_uses_saved_id_and_route(backend, tmp_path, monke
 
 
 def test_status_never_replaces_forbidden_engine_id_with_namesake(backend, monkeypatch):
-    class EngineClient(ConsoleMCPClient):
+    class EngineClient(_EngineStub):
         async def get_mcp(self, mcp_id):
             raise AgentEngineAPIError(403, "Forbidden")
 
@@ -507,7 +514,7 @@ def test_batch_delete_validates_all_routes_before_use(backend, targets, flag):
 
 
 def test_mixed_delete_keeps_partial_remote_failure_details(backend, tmp_path, monkeypatch):
-    class EngineClient(ConsoleMCPClient):
+    class EngineClient(_EngineStub):
         async def delete_mcp(self, mcp_id):
             backend.calls.append(("engine", self.logical_region, mcp_id))
             return True

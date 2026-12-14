@@ -23,6 +23,7 @@ import urllib3
 from pydantic import JsonValue
 
 from ksadk.api.environment import environment_variables_payload
+from ksadk.api.mcp_actions import MCPActions
 from ksadk.common.auth import AWSV4Auth
 from ksadk.common.cloud_headers import build_cloud_headers
 
@@ -168,7 +169,7 @@ class AgentEngineAPIError(Exception):
         return f"Server API Error (Code: {code_text}): {self.message}"
 
 
-class AgentEngineClient:
+class AgentEngineClient(MCPActions):
     """AgentEngine Server API 客户端
 
     使用 AWS V4 签名认证访问 KOP 网关后的 AgentEngine Server。
@@ -197,6 +198,9 @@ class AgentEngineClient:
         extra_headers: Optional[Dict[str, str]] = None,
         allow_env_fallback: bool = True,
         api_version: Optional[str] = None,
+        *,
+        mcp_source: str = "auto",
+        mcp_management_endpoint: Optional[str] = None,
     ):
         if type(allow_env_fallback) is not bool:
             raise ValueError("allow_env_fallback must be a boolean")
@@ -206,11 +210,17 @@ class AgentEngineClient:
             parsed = urlsplit(base_url or "")
             parsed.port  # validate malformed or out-of-range ports before any transport
             if (
-                parsed.scheme not in {"http", "https"} or not parsed.hostname
-                or parsed.username is not None or parsed.password is not None
-                or parsed.query or parsed.fragment or "\\" in (base_url or "")
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.query
+                or parsed.fragment
+                or "\\" in (base_url or "")
                 or any(char.isspace() for char in (base_url or ""))
-                or not access_key or not secret_key or not region
+                or not access_key
+                or not secret_key
+                or not region
                 or region.strip().lower() == "pre-online"
             ):
                 raise ValueError(
@@ -219,6 +229,7 @@ class AgentEngineClient:
         resolved_base_url = base_url or (
             os.getenv("AGENTENGINE_SERVER_URL") if allow_env_fallback else None
         )
+        self._configure_mcp(mcp_source, mcp_management_endpoint, base_url)
         self.base_url: str = resolved_base_url or self._detect_default_base_url()
 
         # 本地调试覆盖 (如果需要)
@@ -230,9 +241,11 @@ class AgentEngineClient:
         self.dry_run = bool(dry_run or (allow_env_fallback and self._is_global_dry_run_enabled()))
         self.extra_headers = extra_headers or {}
         # 签名 service 可通过环境变量覆盖（例如 aicp）
-        self.service: str = service or (
-            os.getenv("AGENTENGINE_SIGN_SERVICE") if allow_env_fallback else None
-        ) or "aicp"
+        self.service: str = (
+            service
+            or (os.getenv("AGENTENGINE_SIGN_SERVICE") if allow_env_fallback else None)
+            or "aicp"
+        )
 
         # AWS V4 签名
         self._auth = AWSV4Auth(
@@ -277,7 +290,8 @@ class AgentEngineClient:
     def _request_api_version(self) -> str:
         return self._explicit_api_version or (
             os.getenv("AGENTENGINE_API_VERSION", "2024-06-12")
-            if self._allow_env_fallback else "2024-06-12"
+            if self._allow_env_fallback
+            else "2024-06-12"
         )
 
     @staticmethod
@@ -676,9 +690,7 @@ class AgentEngineClient:
             if key.lower() == "x-ksc-account-id" and str(value or "").strip():
                 return str(value).strip()
         # 2. env KSYUN_ACCOUNT_ID
-        account_id = (
-            os.getenv("KSYUN_ACCOUNT_ID", "").strip() if self._allow_env_fallback else ""
-        )
+        account_id = os.getenv("KSYUN_ACCOUNT_ID", "").strip() if self._allow_env_fallback else ""
         if account_id:
             return account_id
         # 3. 反查主账号 ID（复用 _get_resolved_identity 的反查，不重复调）
@@ -767,6 +779,7 @@ class AgentEngineClient:
         if self.dry_run and not ignore_dry_run:
             # The protected MCP write field must never appear in CLI previews.
             from ksadk.deployment.mcp import redact_mcp_secrets
+
             body = redact_mcp_secrets(body)
             body_str = json.dumps(body, ensure_ascii=False) if body else ""
             signed_headers = headers
@@ -859,6 +872,10 @@ class AgentEngineClient:
 
     # Async 包装 (保持兼容性)
     async def close(self):
+        if self._console_mcp is not None:
+            await self._console_mcp.close()
+            self._mcp_regions.clear()
+            self._console_mcp = None
         if self._session:
             self._session.close()
             self._session = None
@@ -2152,11 +2169,22 @@ class AgentEngineClient:
             "ListSessionEvents", params, **({"preserve_case": True} if preserve_case else {})
         )
 
-    async def mcp_authorization(self, action: str, *, wait_id: str,
-                                expected_revision: int | None = None, agent_id: str | None = None) -> Dict[str, Any]:
+    async def mcp_authorization(
+        self,
+        action: str,
+        *,
+        wait_id: str,
+        expected_revision: int | None = None,
+        agent_id: str | None = None,
+    ) -> Dict[str, Any]:
         """Preserve revision, domain extensions and original JSON casing."""
-        if action not in {"GetMcpAuthorizationWait", "OpenMcpAuthorization", "RetryMcpAuthorization",
-                          "RetryMcpConnection", "CancelMcpAuthorizationWait"}:
+        if action not in {
+            "GetMcpAuthorizationWait",
+            "OpenMcpAuthorization",
+            "RetryMcpAuthorization",
+            "RetryMcpConnection",
+            "CancelMcpAuthorizationWait",
+        }:
             raise ValueError("Unknown MCP authorization action")
         payload = {"WaitId": wait_id}
         if expected_revision is not None:
@@ -2403,110 +2431,15 @@ class AgentEngineClient:
 
     # ===== MCP Actions =====
 
-    @staticmethod
-    def _looks_like_nested_mcp_payload(data: Dict[str, Any]) -> bool:
-        return any(
-            key in data
-            for key in (
-                "DeploymentType",
-                "CodeConfig",
-                "ContainerConfig",
-                "Resource",
-                "Scaling",
-                "Access",
-                "Advanced",
-                "Network",
-            )
-        )
-
-    @staticmethod
-    def _normalize_mcp_memory(memory: Any, default: int = 2) -> int:
-        raw = str(memory or "").strip()
-        if not raw:
-            return default
-        lowered = raw.lower()
-        if lowered.endswith("gi"):
-            raw = raw[:-2]
-        return int(float(raw))
-
-    @staticmethod
-    def _normalize_mcp_deployment_type(
-        value: Optional[str], default: Optional[str] = None
-    ) -> Optional[str]:
-        raw = str(value or default or "").strip()
-        if not raw:
-            return None
-        return "Container" if raw.lower() == "container" else "Code"
-
-    def _infer_mcp_deployment_type(
-        self, data: Dict[str, Any], default: Optional[str] = None
-    ) -> Optional[str]:
-        explicit = self._normalize_mcp_deployment_type(
-            data.get("deployment_type") or data.get("artifact_type"),
-            default=default,
-        )
-        if explicit:
-            return explicit
-        if data.get("container_config") or data.get("image_credential"):
-            return "Container"
-        artifact_path = str(data.get("artifact_path") or "").strip()
-        if artifact_path.startswith("ks3://") or data.get("ks3"):
-            return "Code"
-        return default
-
-    def _build_mcp_code_config(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        ks3 = data.get("ks3") or {}
-        code_config: Dict[str, Any] = {
-            "Path": str(data.get("artifact_path") or ""),
-        }
-        if ks3.get("access_key") is not None:
-            code_config["AccessKey"] = ks3.get("access_key")
-        if ks3.get("secret_key") is not None:
-            code_config["SecretKey"] = ks3.get("secret_key")
-        if ks3.get("region") is not None or data.get("region") is not None:
-            code_config["Region"] = self._normalize_payload_region(
-                ks3.get("region") or data.get("region") or self.logical_region
-            )
-        if ks3.get("bucket") is not None:
-            code_config["Bucket"] = ks3.get("bucket")
-        return code_config
-
-    def _build_mcp_container_config(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        container = data.get("container_config") or {}
-        artifact = str(data.get("artifact_path") or container.get("image_addr") or "").strip()
-        ic = data.get("image_credential", {}) or {}
-        return self._build_container_config_payload(
-            artifact=artifact,
-            image_credential=ic,
-            container=container,
-        )
-
-    def _build_mcp_resource(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        resources = data.get("resources", {}) or {}
-        return {
-            "Cpu": int(float(resources.get("cpu", 1))),
-            "Memory": self._normalize_mcp_memory(resources.get("memory", "2Gi"), default=2),
-        }
-
-    @staticmethod
-    def _build_mcp_scaling(data: Dict[str, Any]) -> Dict[str, Any]:
-        scaling = data.get("scaling", {}) or {}
-        return {
-            "MinReplicas": int(scaling.get("min_replicas", 1)),
-            "MaxReplicas": int(scaling.get("max_replicas", 5)),
-            "QpsPerInstance": int(scaling.get("concurrency", 20)),
-        }
-
-    @staticmethod
-    def _build_mcp_advanced(data: Dict[str, Any]) -> Dict[str, Any]:
-        metadata = data.get("metadata", {}) or {}
-        return {
-            "McpVariable": metadata.get("mcp_variable", "mcp"),
-            "Tools": metadata.get("tools", []) or [],
-        }
-
-    async def create_mcp(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """创建 MCP"""
+    async def create_mcp(
+        self, data: Dict[str, Any], *, source: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """默认在控制台创建代码服务，镜像及显式 engine 请求沿用 Engine。"""
+        if self._use_console_mcp(source, data=data):
+            payload = self._console_create_payload(data)
+            created = await self._console_client().create_mcp(payload)
+            self._mcp_regions[created["mcp_id"].lower()] = payload["region"]
+            return created
         if self._looks_like_nested_mcp_payload(data):
             nested_params = dict(data)
             nested_params["Region"] = self._normalize_payload_region(
@@ -2517,7 +2450,7 @@ class AgentEngineClient:
             )
             return self._action("CreateMCP", nested_params)
 
-        deployment_type = self._infer_mcp_deployment_type(data, default="Code") or "Code"
+        deployment_type = self._infer_mcp_deployment_type(data) or "Code"
         params: Dict[str, Any] = {
             "Name": data.get("name"),
             "Description": data.get("description"),
@@ -2537,8 +2470,15 @@ class AgentEngineClient:
             params["Network"] = network_payload
         return self._action("CreateMCP", params)
 
-    async def get_mcp(self, mcp_id: str) -> Dict[str, Any]:
-        """获取 MCP 详情"""
+    async def get_mcp(
+        self, mcp_id: str, *, source: Optional[str] = None, region: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """按 ID 查询，控制台 UUID 和历史 Engine ID 自动区分。"""
+        if self._use_console_mcp(source, mcp_id=mcp_id):
+            region = region or self._mcp_regions.get(mcp_id.lower())
+            return await self._console_client().get_mcp(mcp_id, region=region)
+        if region and region != self.logical_region:
+            raise ValueError("请用目标地域初始化 Engine 客户端")
         return self._action("GetMCP", {"Id": mcp_id})
 
     async def list_mcps(
@@ -2546,8 +2486,15 @@ class AgentEngineClient:
         region: Optional[str] = None,
         page: int = 1,
         page_size: int = 20,
+        *,
+        source: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """列出 MCP (注册中心)"""
+        """默认列出控制台代码服务，source="engine" 查询历史和镜像服务。"""
+        if self._use_console_mcp(source):
+            page, page_size = int(page), int(page_size)
+            if page < 1 or page_size < 1:
+                raise ValueError("page 和 page_size 必须为正整数")
+            return await self._console_client().list_mcps(region, page, page_size)
         params: Dict[str, Any] = {"Page": int(page), "PageSize": int(page_size)}
         if region:
             params["Region"] = self._normalize_payload_region(region)
@@ -2555,8 +2502,12 @@ class AgentEngineClient:
         # _action 已统一转 snake_case: MCPs -> mcps, Total -> total
         return {"mcps": result.get("mcps", []), "total": result.get("total", 0)}
 
-    async def update_mcp(self, mcp_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
-        """更新 MCP (热更新)"""
+    async def update_mcp(
+        self, mcp_id: str, data: Dict[str, Any], *, source: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """仅历史 Engine 服务支持热更新。"""
+        if self._use_console_mcp(source, mcp_id=mcp_id):
+            raise ValueError("控制台代码 MCP 暂不支持更新。")
         if self._looks_like_nested_mcp_payload(data):
             nested_params = dict(data)
             nested_params.setdefault("Id", mcp_id)
@@ -2614,21 +2565,40 @@ class AgentEngineClient:
             params["Region"] = self._normalize_payload_region(data.get("region"))
         return self._action("UpdateMCP", params)
 
-    async def delete_mcp(self, mcp_id: str) -> bool:
-        """删除 MCP"""
+    async def delete_mcp(
+        self, mcp_id: str, *, source: Optional[str] = None, region: Optional[str] = None
+    ) -> bool:
+        """按 ID 删除，控制台服务删除前会核对部署类型。"""
+        if self._use_console_mcp(source, mcp_id=mcp_id):
+            region = region or self._mcp_regions.get(mcp_id.lower())
+            deleted = await self._console_client().delete_mcp(mcp_id, region=region)
+            if deleted:
+                self._mcp_regions.pop(mcp_id.lower(), None)
+            return deleted
+        if region and region != self.logical_region:
+            raise ValueError("请用目标地域初始化 Engine 客户端")
         result = self._action("DeleteMCP", {"Id": mcp_id})
         return bool(result.get("deleted"))
 
     async def get_mcp_by_name(
-        self, name: str, region: Optional[str] = None
+        self, name: str, region: Optional[str] = None, *, source: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
-        """按名称查询 MCP"""
+        """按名称查询 MCP，未找到返回 None，控制台同名时须使用 ID。"""
+        if self._use_console_mcp(source):
+            try:
+                return await self._console_client().get_mcp_by_name(name, region=region)
+            except AgentEngineAPIError as exc:
+                if exc.details.get("name_not_found"):
+                    return None
+                raise
         # 使用 ListMCPs 然后过滤 (Action API 暂不支持 by-name)
         try:
             page = 1
             page_size = 100
             while True:
-                result = await self.list_mcps(region=region, page=page, page_size=page_size)
+                result = await self.list_mcps(
+                    region=region, page=page, page_size=page_size, source="engine"
+                )
                 mcps = result.get("mcps", [])
                 for mcp in mcps:
                     if isinstance(mcp, dict) and mcp.get("name") == name:
@@ -2760,9 +2730,7 @@ class AgentEngineClient:
                     response.close()
                     response = None
                     self._switch_to_inner_aicp_endpoint()
-                    _kop_mode, headers, full_url = self._build_action_request_target(
-                        path, action
-                    )
+                    _kop_mode, headers, full_url = self._build_action_request_target(path, action)
                     continue
 
                 self._log_http_error(

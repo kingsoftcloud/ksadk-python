@@ -5,11 +5,11 @@ import re
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 import click
 
 from ksadk.api.client import DryRunExit
+from ksadk.api.mcp_actions import is_console_id as _is_console_id
 from ksadk.cli.agent_ref import resolve_mcp_ref
 from ksadk.cli.dry_run import (
     dry_run_option,
@@ -122,7 +122,7 @@ def mcp_client(
 
     from ksadk.api import AgentEngineClient
 
-    return AgentEngineClient(region=region, dry_run=dry_run)
+    return AgentEngineClient(region=region, dry_run=dry_run, mcp_source="engine")
 
 
 def mcp_source_option(func):
@@ -139,13 +139,6 @@ def mcp_management_endpoint_option(func):
         metavar="URL",
         help="控制台代码 MCP 的管理 API 地址，支持 HTTP(S) 和路径前缀。",
     )(func)
-
-
-def _is_console_id(ref: str) -> bool:
-    try:
-        return str(UUID(ref)) == ref.lower()
-    except ValueError:
-        return False
 
 
 def _target_route(

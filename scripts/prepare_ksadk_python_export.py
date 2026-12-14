@@ -194,6 +194,7 @@ PUBLIC_TEST_FILES = {
     "tests/test_mcp_code_package.py",
     "tests/test_mcp_console_cli.py",
     "tests/test_mcp_console_client.py",
+    "tests/test_client_mcp_payloads.py",
     "tests/harness/test_mcp_runtime_faults.py",
     "tests/server/test_agui_session_identity.py",
     "tests/agui/test_hosted_admission.py",

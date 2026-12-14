@@ -43,6 +43,38 @@ ksadk mcp list --page 1 --size 20
 - `--management-endpoint` 只覆盖当前命令的控制台管理请求。后续查询和删除需要相同入口时再次传入。工具调用使用服务详情中的地址。
 - 清理前用 `ksadk mcp delete ID --dry-run` 核对目标，再执行 `ksadk mcp delete ID` 并确认。实际删除使用 JSON 输出时需显式加 `--yes`。
 
+### 用 Python SDK 管理同一项服务
+
+运行 `ksadk mcp build . --push` 上传代码包，将示例路径换成你有权读取的 KS3 ZIP 路径。配置 `KSYUN_ACCESS_KEY` 和 `KSYUN_SECRET_KEY`。在同一账号、同一地域，SDK、CLI 和控制台自定义服务共用同一个 MCP ID。
+
+```python
+import asyncio
+
+from ksadk.api import AgentEngineClient
+
+
+async def main():
+    async with AgentEngineClient(region="cn-beijing-6") as client:
+        service = await client.create_mcp({
+            "name": "store-tools",
+            "artifact_type": "Code",
+            "artifact_path": "ks3://example-bucket/mcps/store-tools/code.zip",
+        })
+        mcp_id = service["mcp_id"]
+        print(mcp_id, service["status"])
+        print((await client.get_mcp(mcp_id))["status"])
+        print((await client.list_mcps(page=1, page_size=20))["total"])
+
+
+asyncio.run(main())
+```
+
+每次 `create_mcp` 都会提交一次创建请求。请保存返回的 ID，等待状态从 `CREATING` 变为 `CREATE_SUCCESS`。请求超时先查列表，避免重复创建。
+
+- `await client.get_mcp_by_name("store-tools")` 查不到时返回 `None`，重名时需用 ID。核对目标后可用 `await client.delete_mcp(mcp_id)` 删除。
+- 新建代码服务、列出服务和按名称查询默认使用控制台。控制台代码服务暂不支持 `update_mcp`，调用会报错。镜像服务和已有 Engine 服务仍走 Engine。用 `await client.list_mcps(source="engine")` 查看旧服务，或配置 `mcp_source="engine"` 沿用旧路径。
+- 管理地址与 Engine 地址不同时，构造客户端可单独指定 `mcp_management_endpoint`。若省略，优先使用显式传入的 `base_url`。跨客户端操作同一服务时，请保持地域一致。
+
 ## 核对 Code 部署来源
 
 查看 ZIP 中的 `ksadk/BUILD-INFO.json`。当导入名与发行名不同，构建器会查找唯一所属发行包，适用于 `ksadk_runtime_common` 及安装 `agentengine-sdk-python` 的环境。无法唯一确定来源时记录为未知，构建可继续。

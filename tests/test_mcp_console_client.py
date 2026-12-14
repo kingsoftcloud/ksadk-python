@@ -523,3 +523,204 @@ async def test_console_tools_from_json_and_legacy_lists(transport, raw, expected
     async with ConsoleMCPClient(region="pre-online") as client:
         assert (await client.list_mcps())["mcps"][0]["tools"] == expected
         assert (await client.get_mcp_by_name("code-mcp"))["tools"] == expected
+
+
+SDK_ID = "57070af1-08fd-4eb3-ab14-0e9c3141cbd1"
+SDK_CODE = {"name": "example", "artifact_path": "ks3://example-bucket/path.zip"}
+
+
+@pytest.mark.asyncio
+async def test_sdk_code_lifecycle_uses_console_and_keeps_sdk_credentials(transport, monkeypatch):
+    calls, responses = transport
+    record = _server(SDK_ID, name="example", BaseUrl="https://tools.example.com")
+    responses.update(
+        CreateMcpServer=(200, {"McpServer": record}),
+        DescribeMcpServers=(200, {"McpServers": [_server("other", mcp_type="Proxy"), record]}),
+        GetMcpServerDetail=(200, {"McpServer": record}),
+        DeleteMcpServer=(200, {"Result": True}),
+    )
+    async with AgentEngineClient(
+        region="pre-online",
+        base_url="https://engine.example",
+        mcp_management_endpoint="https://management.example:8443/api",
+        access_key="explicit-example",
+        secret_key="example-only",
+        timeout=17,
+    ) as sdk:
+        monkeypatch.setattr(sdk, "_action", lambda *_: pytest.fail("unexpected Engine request"))
+        created = await sdk.create_mcp(
+            {
+                **SDK_CODE,
+                "environment_variables": {"EMPTY": ""},
+                "ks3": {"secret_key": "not-forwarded"},
+            }
+        )
+        assert created["mcp_id"] == SDK_ID
+        assert created["mcp_endpoint"] == "https://tools.example.com/mcp"
+        assert (await sdk.get_mcp(SDK_ID))["status"] == "CREATE_SUCCESS"
+        assert (await sdk.list_mcps(page_size=1)) == {"mcps": [created], "total": 1}
+        assert (await sdk.get_mcp_by_name("example"))["mcp_id"] == SDK_ID
+        with pytest.raises(ValueError, match="暂不支持更新"):
+            await sdk.update_mcp(SDK_ID, SDK_CODE)
+        assert await sdk.delete_mcp(SDK_ID)
+    assert [query["Action"] for _, _, query, _ in calls] == [
+        "CreateMcpServer",
+        "GetMcpServerDetail",
+        "DescribeMcpServers",
+        "DescribeMcpServers",
+        "GetMcpServerDetail",
+        "GetMcpServerDetail",
+        "DeleteMcpServer",
+    ]
+    for _, url, _, opts in calls:
+        assert url.netloc == "management.example:8443" and url.path == "/api"
+        assert opts["auth"].access_id == "explicit-example"
+        assert opts["headers"]["X-KSC-CUSTOM-SOURCE"] == "pre"
+        assert opts["timeout"] == 17
+    assert "not-forwarded" not in str(calls[0][3]["json"])
+    assert calls[0][3]["json"]["McpRuntimeConfig"]["Advanced"]["EnvironmentVariables"] == [
+        {"Key": "EMPTY", "Value": ""}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sdk_nested_payload_and_region_override(transport):
+    calls, responses = transport
+    responses["CreateMcpServer"] = (200, {"McpServer": _server(SDK_ID)})
+    responses["GetMcpServerDetail"] = (200, {"McpServer": _server(SDK_ID)})
+    responses["DeleteMcpServer"] = (200, {"Result": True})
+    async with AgentEngineClient(base_url="https://example.com") as sdk:
+        await sdk.create_mcp(
+            {
+                "Region": "pre-online",
+                "DeploymentType": "Code",
+                "Name": "nested",
+                "CodeConfig": {"Path": SDK_CODE["artifact_path"], "SecretKey": "not-forwarded"},
+                "Advanced": {"EnvironmentVariables": [{"Key": "MODE", "Value": "demo"}]},
+                "Access": {"AuthType": "None"},
+                "Resource": {"Cpu": 2, "Memory": 4},
+                "Network": {
+                    "EnableVpcAccess": True,
+                    "EnablePublicAccess": False,
+                    "SubnetId": "s",
+                    "VpcId": "v",
+                    "SecurityGroupId": "g",
+                },
+            }
+        )
+        await sdk.get_mcp(SDK_ID)
+        await sdk.delete_mcp(SDK_ID)
+    assert all(c[3]["headers"]["X-KSC-CUSTOM-SOURCE"] == "pre" for c in calls)
+    body = calls[0][3]["json"]
+    assert body["McpServerName"] == "nested" and body["AccessType"] == "Internal"
+    assert body["NetworkConfig"] == {"SubnetId": "s", "VpcId": "v", "SecurityGroupId": "g"}
+    assert body["McpRuntimeConfig"]["Resource"] == {"Cpu": 2, "Memory": 4}
+    assert body["McpRuntimeConfig"]["Ks3Config"] == {"Path": SDK_CODE["artifact_path"]}
+    assert body["McpRuntimeConfig"]["Advanced"]["EnvironmentVariables"] == [
+        {"Key": "MODE", "Value": "demo"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sdk_explicit_engine_and_legacy_ids(transport, monkeypatch):
+    sdk = AgentEngineClient(base_url="https://example.com")
+    actions = []
+
+    def action(name, params):
+        actions.append(name)
+        return {"mcps": [{"name": "demo"}], "deleted": True}
+
+    monkeypatch.setattr(sdk, "_action", action)
+    await sdk.create_mcp(SDK_CODE, source="engine")
+    await sdk.get_mcp("mcp-123")
+    await sdk.update_mcp("mcp-123", SDK_CODE)
+    await sdk.delete_mcp("mcp-123")
+    assert (await sdk.get_mcp_by_name("demo", source="engine"))["name"] == "demo"
+    await sdk.get_mcp(SDK_ID, source="engine")
+    assert actions == ["CreateMCP", "GetMCP", "UpdateMCP", "DeleteMCP", "ListMCPs", "GetMCP"]
+    assert not transport[0]
+
+
+@pytest.mark.asyncio
+async def test_sdk_console_errors_never_retry_engine(transport, monkeypatch):
+    calls, responses = transport
+    responses["CreateMcpServer"] = (502, {"Code": "InternalError"})
+    responses["DescribeMcpServers"] = (200, {"McpServers": []})
+    sdk = AgentEngineClient(base_url="https://example.com")
+    monkeypatch.setattr(sdk, "_action", lambda *_: pytest.fail("no fallback"))
+    with pytest.raises(AgentEngineAPIError):
+        await sdk.create_mcp(SDK_CODE)
+    assert await sdk.get_mcp_by_name("absent") is None
+    responses["DescribeMcpServers"] = (404, {"Code": "NotFound"})
+    with pytest.raises(AgentEngineAPIError):
+        await sdk.get_mcp_by_name("absent")
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_sdk_dry_run_redacts_and_no_io(transport):
+    sdk = AgentEngineClient(base_url="https://example.com", dry_run=True)
+    with pytest.raises(DryRunExit) as exc:
+        await sdk.create_mcp({**SDK_CODE, "env_vars": {"MODE": "hidden-example"}})
+    assert exc.value.payload["action"] == "CreateMcpServer"
+    assert "hidden-example" not in str(exc.value.payload)
+    assert not transport[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"enable_auth": True},
+        {"scaling": {"min_replicas": 2}},
+        {"env_vars": {"ENV": None}},
+        {"Access": {"AuthType": "ApiKey"}},
+        {"Scaling": {"MinReplicas": 2}},
+    ],
+)
+async def test_sdk_rejects_unrepresentable_options_before_requests(transport, option):
+    sdk = AgentEngineClient(base_url="https://example.com")
+    with pytest.raises(ValueError):
+        await sdk.create_mcp({**SDK_CODE, **option})
+    assert not transport[0]
+
+
+@pytest.mark.asyncio
+async def test_sdk_isolated_control_client_never_changes_destination(transport, monkeypatch):
+    sdk = AgentEngineClient(
+        base_url="https://isolated.example",
+        access_key="example",
+        secret_key="example",
+        allow_env_fallback=False,
+    )
+    monkeypatch.setattr(sdk, "_action", lambda action, _: {"action": action})
+    assert (await sdk.create_mcp(SDK_CODE))["action"] == "CreateMCP"
+    with pytest.raises(ValueError, match="隔离"):
+        await sdk.list_mcps(source="console")
+    assert not transport[0]
+
+
+@pytest.mark.asyncio
+async def test_sdk_route_and_page_validation(transport):
+    sdk = AgentEngineClient(base_url="https://engine.example")
+    with pytest.raises(ValueError, match="source"):
+        await sdk.delete_mcp(SDK_ID, source="unexpected")
+    with pytest.raises(ValueError, match="目标地域"):
+        await sdk.delete_mcp("mcp-legacy", region="cn-shanghai-2")
+    with pytest.raises(ValueError, match="page"):
+        await sdk.list_mcps(page=0)
+    with pytest.raises(ValueError, match="Code"):
+        await sdk.create_mcp({"DeploymentType": "Container"}, source="console")
+    assert not transport[0]
+
+
+@pytest.mark.asyncio
+async def test_sdk_fresh_client_detects_console_id_and_checks_type_before_delete(transport):
+    calls, responses = transport
+    responses["GetMcpServerDetail"] = (200, {"McpServer": _server(SDK_ID, mcp_type="Proxy")})
+    async with AgentEngineClient(base_url="https://example.com") as sdk:
+        with pytest.raises(AgentEngineAPIError) as exc:
+            await sdk.delete_mcp(SDK_ID.upper(), region="pre-online")
+        assert exc.value.raw_code == "UnsupportedMcpType"
+    assert [c[2]["Action"] for c in calls] == ["GetMcpServerDetail"]
+    assert calls[0][3]["headers"]["X-KSC-CUSTOM-SOURCE"] == "pre"

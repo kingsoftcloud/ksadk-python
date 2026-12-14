@@ -275,6 +275,9 @@ class ConsoleMCPClient:
         return self
 
     async def __aexit__(self, *_exc) -> None:
+        await self.close()
+
+    async def close(self) -> None:
         self._created_env.clear()
 
     def _base_url(self, *, pre: bool) -> str:
@@ -501,7 +504,9 @@ class ConsoleMCPClient:
         servers, details = await self._list_code_mcps(region=region)
         matches = [server for server in servers if name in (server["name"], server["name_en"])]
         if not matches:
-            raise AgentEngineAPIError(404, "未找到同名的代码 MCP 服务", details=details)
+            raise AgentEngineAPIError(
+                404, "未找到同名的代码 MCP 服务", details={**details, "name_not_found": True}
+            )
         if len(matches) > 1:
             raise AgentEngineAPIError(
                 "AmbiguousMcpName", "存在多个同名的 MCP 服务，请指定 MCP ID", details=details
@@ -509,10 +514,12 @@ class ConsoleMCPClient:
         # The regional list can omit detail-only fields.
         return await self.get_mcp(matches[0]["mcp_id"], region=region)
 
-    async def delete_mcp(self, mcp_id: str) -> bool:
+    async def delete_mcp(self, mcp_id: str, *, region: str | None = None) -> bool:
         if not self.dry_run:
-            await self.get_mcp(mcp_id)
-        result, details = await self._action("POST", "DeleteMcpServer", {"McpServerId": mcp_id})
+            await self.get_mcp(mcp_id, region=region)
+        result, details = await self._action(
+            "POST", "DeleteMcpServer", {"McpServerId": mcp_id}, region=region
+        )
         if result.get("Result") is True:
             self._created_env.pop(mcp_id.lower(), None)
             return True
