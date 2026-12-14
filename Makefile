@@ -395,6 +395,7 @@ PUBLIC_TEST_TARGETS += tests/test_cloud_headers.py
 PUBLIC_TEST_TARGETS += tests/test_code_builder_build_info.py tests/test_mcp_code_package.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_console_cli.py tests/test_mcp_console_client.py tests/test_client_mcp_payloads.py
 PUBLIC_TEST_TARGETS += tests/test_runtime_common_memory_backend.py
+PUBLIC_TEST_TARGETS += tests/cli/test_a2a_register_hosted.py
 PUBLIC_TEST_TARGETS += tests/cli/test_web_tracing.py tests/runtime/test_harness_service_runtime.py
 PUBLIC_TEST_TARGETS += tests/server/test_runtime_tracing_bootstrap.py tests/test_mcp_detector_entry.py tests/test_tracing_session_identity.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_tunnel.py tests/test_langgraph_tunnel.py
