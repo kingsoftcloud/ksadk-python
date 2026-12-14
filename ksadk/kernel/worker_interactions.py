@@ -272,6 +272,7 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
         terminal_state: RunState | None = None
         last_source: SourceRef | None = None
         native_uncertain = False
+        wait_announced = False
         async for event in execution.adapter.stream(execution.handle):
             from ksadk.interaction.native_events import NativeSubmissionProgress
 
@@ -315,6 +316,7 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                 current_run = await self._record_interaction_request(
                     execution, current_run, event, guard
                 )
+                wait_announced = False
                 # The ledger's interaction/v1 SessionEvent is the single fact
                 # for this request.  Do not append a second runtime/v2 copy.
                 continue
@@ -324,8 +326,14 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                 continue
             if (
                 isinstance(event, RunInterrupted)
-                and event.interaction_id
                 and current_run.state is RunState.WAITING
+                and (
+                    event.interaction_id
+                    or (
+                        event.reason == "input_required"
+                        and execution.interaction_provider.mode != "unavailable"
+                    )
+                )
             ):
                 # Framework adapters emit this after InteractionRequested to
                 # describe a temporarily blocked native turn.  The durable
@@ -336,8 +344,11 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                 # SubmitInteraction receipt can never resolve.  Do not publish
                 # a contradictory terminal runtime event; preserve the live
                 # execution until InteractionResolved resumes the same stream.
-                if execution.handle.runtime_type != "langgraph":
+                # A reason-only marker has no independent resume target.
+                # Only a provider bound to the existing wait can accept it.
+                if not wait_announced and execution.handle.runtime_type != "langgraph":
                     await self._publish_wait_ready(execution, current_run, guard)
+                    wait_announced = True
                 continue
             if runtime_store is None:
                 continue
@@ -385,7 +396,12 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
         if latest_run is not None and latest_run.run_id == current_run.run_id:
             current_run = latest_run
 
-        if current_run.state is RunState.WAITING and not native_uncertain:
+        if (
+            terminal_state is None
+            and current_run.state is RunState.WAITING
+            and not native_uncertain
+            and not wait_announced
+        ):
             # Native streams end at an interrupt. Advertise the wire boundary
             # after Adapter cleanup, rather than on the first pending item.
             await self._publish_wait_ready(execution, current_run, guard)

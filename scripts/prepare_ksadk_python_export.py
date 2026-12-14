@@ -384,6 +384,11 @@ PUBLIC_TEST_FILES = {
 
 # Reviewed public protocol regressions and their complete local dependency closure.
 PUBLIC_PROTOCOL_TEST_FILES = {
+    'tests/acp/fixtures/agent.py',
+    'tests/acp/test_policy.py',
+    'tests/acp/test_projection.py',
+    'tests/acp/test_state.py',
+    'tests/acp/test_stdio.py',
     'tests/events/adapters/test_adk.py',
     'tests/events/test_stream_reducer.py',
     'tests/events/test_runtime_identity.py',

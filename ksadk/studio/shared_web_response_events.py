@@ -36,9 +36,8 @@ async def project_response_events(
     current_run_id = self._run_ids_by_invocation.get(invocation_id)
     if not current_run_id:
         return projected
-    for run in self.studio.event_store.list_runs(session_id=session_id):
-        if run.agent_id != agent_id or run.id != current_run_id:
-            continue
+    run = self.studio.event_store.get(current_run_id)
+    if run.session_id == session_id and run.agent_id == agent_id and run.id == current_run_id:
         control = run_state.control_ready_event(self.studio, run.id, invocation_id)
         if control and (run.id, -1) not in seen:
             projected.append(control)

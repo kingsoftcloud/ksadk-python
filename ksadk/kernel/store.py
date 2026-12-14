@@ -165,6 +165,36 @@ def new_message_id() -> str:
     return str(uuid4())
 
 
+def command_accepted_event(
+    command: AgentControlCommand, message_id: str, accepted_seq: int
+) -> SessionEventEnvelope:
+    """Correlate an admission with its public wait without publishing the answer.
+
+    This is the caller's target, not proof that the worker has validated it,
+    resumed the run, or consumed a decision. Keep the envelope session-scoped.
+    """
+    payload = {
+        "command_id": str(command.command_id),
+        "status": "accepted",
+        "message_id": message_id,
+        "accepted_seq": accepted_seq,
+        "command_type": command.command_type,
+    }
+    if command.command_type == "submit_interaction":
+        target = command.payload
+        payload["interaction_submission"] = {
+            "run_id": target["run_id"],
+            "interaction_id": target["interaction_id"],
+            "expected_revision": target.get("expected_revision"),
+        }
+    return control_event(
+        session_id=command.session_id,
+        event_type="control.command_accepted",
+        payload=payload,
+        causation_id=str(command.command_id),
+    )
+
+
 def control_event(
     *,
     session_id: str,
@@ -332,6 +362,7 @@ __all__ = [
     "ActivationLeaseRequest",
     "InboxMessage",
     "RunRecord",
+    "command_accepted_event",
     "command_digest",
     "control_event",
     "new_message_id",

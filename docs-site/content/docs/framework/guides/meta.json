@@ -17,6 +17,7 @@
     "workspace-files",
     "---[Network]统一事件与互操作---",
     "agui-a2ui",
+    "acp-stdio",
     "mcp-oauth",
     "tool-tunnel",
     "hosted-ui-events",

@@ -128,9 +128,18 @@ class RunEventStore:
         _, events = self._read(run_id)
         return [event for event in events if event.id > after]
 
+    def snapshot_cursor(self, run_id: str) -> tuple[RunRecord, int]:
+        """Read state and the append-only high water mark from one cached file."""
+        record, events = self._read(run_id)
+        return record.model_copy(), events[-1].id if events else 0
+
     def get(self, run_id: str) -> RunRecord:
         record, _ = self._read(run_id)
         return record
+
+    def contains(self, run_id: str) -> bool:
+        """Check a direct run identity without loading other runs or their histories."""
+        return Path(run_id).name == run_id and self._path(run_id).is_file()
 
     def list_runs(
         self,
