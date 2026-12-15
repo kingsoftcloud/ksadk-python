@@ -4,7 +4,8 @@ from collections.abc import Mapping
 from copy import deepcopy
 
 
-def approval_contract(value):
+def approval_actions(value):
+    """Validate paired action/review entries without copying private schemas."""
     if not isinstance(value, Mapping):
         return None
     actions, reviews = value.get("action_requests"), value.get("review_configs")
@@ -12,11 +13,20 @@ def approval_contract(value):
         return None
     if len(actions) != len(reviews) or any(
         not isinstance(action, Mapping) or not isinstance(review, Mapping)
-        or action.get("name") != review.get("action_name")
+        or not isinstance(action.get("name"), str) or not action["name"].strip()
+        or action["name"] != review.get("action_name")
         or not isinstance(review.get("allowed_decisions"), list)
         for action, review in zip(actions, reviews, strict=True)
     ):
         return None
+    return actions
+
+
+def approval_contract(value):
+    actions = approval_actions(value)
+    if actions is None:
+        return None
+    reviews = value["review_configs"]
     return {
         "kind": "langchain_hitl",
         "allowed_decisions": [list(review["allowed_decisions"]) for review in reviews],

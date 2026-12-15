@@ -240,3 +240,17 @@ def test_export_preserves_ancestor_test_package_markers():
             if (root / marker).is_file() and marker not in exported:
                 missing.add(marker)
     assert not missing, f"Test package identities excluded: {sorted(missing)}"
+
+
+def test_curated_export_docs_are_accepted_by_public_source_audit():
+    exporter = _load_module()
+    spec = importlib.util.spec_from_file_location(
+        "curated_docs_audit", SCRIPT_PATH.with_name("open_source_audit.py")
+    )
+    audit = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = audit
+    spec.loader.exec_module(audit)
+    result = audit.audit_paths(
+        "public-repo", sorted(exporter.CURATED_DOCS | exporter.CURATED_REFERENCE_DOCS)
+    )
+    assert result.ok, result.violations

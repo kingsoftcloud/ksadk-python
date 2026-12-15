@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from typing import Any, Mapping, Sequence
@@ -798,13 +799,19 @@ async def _auto_save_ltm_turn(
 
     try:
         service = LongTermMemoryService.from_env()
-        service.save_event_strings(
+        # sdk/http/mem0 后端是同步 HTTP/DB 调用；放线程池，避免阻塞事件循环。
+        await asyncio.to_thread(
+            service.save_event_strings,
             user_id=user_id,
             event_strings=event_strings,
             metadata=metadata,
         )
     except Exception as exc:
         logger.warning("Failed to auto-save conversation turn to long-term memory: %s", exc)
+
+
+#: 公共 seam：runtime 侧只需"保存一轮对话到长期记忆"，不依赖 conversations 内部约定。
+auto_save_ltm_turn = _auto_save_ltm_turn
 
 
 def _merge_request_history_with_session_history(

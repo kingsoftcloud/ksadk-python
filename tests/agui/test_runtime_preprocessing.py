@@ -189,3 +189,84 @@ async def test_start_without_conversation_request_keeps_frozen_runner_payload():
             "metadata": {"invocation_id": "run-legacy", "transport": "a2a"},
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("part", "mime_type"),
+    [
+        ({"type": "input_file", "filename": "note.txt", "file_data": "aGVsbG8="}, "text/plain"),
+        ({"type": "input_image", "image_url": "data:image/png;base64,aGVsbG8="}, "image/png"),
+    ],
+)
+async def test_responses_attachment_turn_prepares_one_user_message(monkeypatch, part, mime_type):
+    from ksadk.kernel.conversation_input import conversation_input
+    from ksadk.kernel.worker_identity import prepare_worker_identity
+    from ksadk.sessions.invocation_identity import identity_native_user_id
+
+    service = InMemorySessionService()
+    monkeypatch.setattr(
+        "ksadk.conversations.runtime_preparation.resolve_session_service", lambda: service
+    )
+    identity = {
+        "identity_namespace": "test",
+        "tenant_id": "tenant-1",
+        "subject_type": "user",
+        "subject_id": "test-user",
+    }
+    await service.create_session(
+        "agent-1", identity_native_user_id(identity), session_id="thread-1"
+    )
+    parts = [{"type": "input_text", "text": "inspect attachment"}, part]
+    command = SimpleNamespace(
+        source=SimpleNamespace(kind="responses"),
+        tenant_id="tenant-1",
+        agent_instance_id="worker-alias",
+        session_id="thread-1",
+        payload={"content": parts, "invocation_identity": identity},
+    )
+    user_id, verified, agent_id = await prepare_worker_identity(
+        command=command, defaults={}, session_service=service
+    )
+    assert agent_id == "agent-1"
+    conversation = conversation_input(command, invocation_identity=verified, invocation_id="run-1")
+    assert conversation is not None
+    assert conversation["messages"] == [{"role": "user", "content": parts}]
+    runner = _CapturingRunner()
+    adapter = RunnerRuntimeAdapter(runner, runtime_type="langgraph")
+    handle = await adapter.start(
+        StartRequest(
+            input=parts,
+            user_id=user_id,
+            session_id="thread-1",
+            agent_id=agent_id,
+            model="model-1",
+            metadata={"invocation_id": "run-1", "conversation_request": conversation},
+        )
+    )
+    events = [event async for event in adapter.stream(handle)]
+    assert events[-1].event_type == "run.completed"
+    payload = runner.inputs[0]
+    assert payload["input"].startswith("inspect attachment")
+    assert "aGVsbG8=" not in payload["input"]
+    assert payload["current_attachments"][0]["mime_type"] == mime_type
+    if mime_type == "text/plain":
+        assert "hello" in payload["input"]
+    saved = await service.get_events("thread-1")
+    assert len(saved) == 1
+    assert saved[0].metadata["attachments"][0]["mime_type"] == mime_type
+    assert saved[0].metadata["runtime_metadata"]["transport"] == "responses"
+
+
+def test_responses_attachment_preparation_leaves_other_inputs_alone():
+    from ksadk.kernel.conversation_input import conversation_input
+
+    part = {"type": "input_file", "filename": "note.txt", "file_data": "aGVsbG8="}
+    for kind, content in [
+        ("responses", "plain"),
+        ("responses", [{"role": "user", "content": [part]}]),
+        ("responses", [part, {"role": "system", "content": "instructions"}]),
+        ("a2a", [part]),
+    ]:
+        command = SimpleNamespace(source=SimpleNamespace(kind=kind), payload={"content": content})
+        assert conversation_input(command, invocation_identity=None, invocation_id="run-1") is None

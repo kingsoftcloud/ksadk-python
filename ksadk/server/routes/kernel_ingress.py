@@ -20,6 +20,7 @@ from ksadk.conversations.runtime_observability import _responses_usage_payload
 from ksadk.events.canonical import UsageReported
 from ksadk.events.usage import apply_usage_report
 from ksadk.kernel import ingress
+from ksadk.kernel.approval_presentation import responses_approval_fields
 from ksadk.kernel.contracts import AgentControlReceipt
 from ksadk.runtime_context import PlatformIdentityContext
 from ksadk.sessions.invocation_identity import identity_owner_payload
@@ -92,6 +93,12 @@ def _sse_chunk(payload: dict[str, Any], *, event: str | None, seq: int) -> str:
     return f"id: {seq}\n{prefix}data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _is_approval(kind: str, payload: dict[str, Any]) -> bool:
+    return kind == "response.output_item.done" and (
+        payload.get("item") or {}
+    ).get("type") == "mcp_approval_request"
+
+
 def kernel_stream_response(
     *,
     receipt: AgentControlReceipt,
@@ -110,11 +117,11 @@ def kernel_stream_response(
             if projected is None:
                 continue
             kind, payload = projected
+            approval = _is_approval(kind, payload)
+            if response_id and approval:
+                payload = {**payload, "response_id": response_id}
             yield _sse_chunk(payload, event=kind, seq=seq)
-            if kind == "interaction.requested" or (
-                kind == "response.output_item.done"
-                and (payload.get("item") or {}).get("type") == "mcp_approval_request"
-            ):
+            if kind == "interaction.requested" or approval:
                 yield _sse_chunk(
                     {"type": "response.incomplete"},
                     event="response.incomplete",
@@ -125,7 +132,9 @@ def kernel_stream_response(
             # SessionEventStore subscriptions are deliberately long-lived for
             # replay/SSE clients, so do not leave this HTTP response open after
             # the terminal fact has been projected.
-            if kind in {"response.completed", "response.failed", "response.canceled"}:
+            if kind in {
+                "response.completed", "response.failed", "response.canceled", "response.incomplete",
+            }:
                 return
 
     return StreamingResponse(
@@ -162,19 +171,14 @@ def _responses_projector(envelope: Any) -> tuple[str, dict[str, Any]] | None:
                 "payload": payload,
             }
         presentation = request.get("presentation") or {}
-        description = presentation.get("description") or ""
-        try:
-            visible = json.loads(description) if description else {}
-        except (TypeError, json.JSONDecodeError):
-            visible = {}
-        arguments = visible.get("arguments") if isinstance(visible, dict) else {}
         return "response.output_item.done", {
             "type": "response.output_item.done",
             "item": {
                 "id": str(payload.get("interaction_id") or ""),
                 "type": "mcp_approval_request",
+                **({"run_id": envelope.run_id} if getattr(envelope, "run_id", None) else {}),
                 "name": str(presentation.get("title") or payload.get("kind") or "approval"),
-                "arguments": json.dumps(arguments or {}, ensure_ascii=False),
+                **responses_approval_fields(presentation.get("description")),
             },
         }
     if event_type == "run.completed":
@@ -189,7 +193,14 @@ def _responses_projector(envelope: Any) -> tuple[str, dict[str, Any]] | None:
             "type": "response.failed",
             "error": payload.get("error") or {"code": "runtime_failed"},
         }
-    if event_type in {"run.canceled", "run.interrupted"}:
+    if event_type == "run.interrupted":
+        if payload.get("interaction_id"):
+            return None  # The durable interaction owns this temporary wait.
+        return "response.incomplete", {
+            "type": "response.incomplete",
+            "incomplete_details": {"reason": "interrupted"},
+        }
+    if event_type in {"run.canceled", "run.cancelled"}:
         return "response.canceled", {
             "type": "response.canceled",
             "reason": payload.get("reason") or event_type,
@@ -203,6 +214,82 @@ def _responses_projector(envelope: Any) -> tuple[str, dict[str, Any]] | None:
     return None
 
 
+class _ResponseText:
+    """Resolve canonical output references without mixing sibling scopes."""
+
+    def __init__(self):
+        self.items: dict[tuple[str, str, str], dict[str | int, str]] = {}
+        self.seen: set[tuple[str, str]] = set()
+        self.closed: set[tuple[str, str, str]] = set()
+        self.private: set[tuple[str, str, str]] = set()
+
+    @staticmethod
+    def _key(run_id: str, value: dict[str, Any]) -> tuple[str, str, str]:
+        return run_id, str(value.get("scope_id") or ""), str(value.get("item_id") or "")
+
+    def apply(self, run_id: str, kind: str, payload: dict[str, Any]) -> None:
+        item_id = payload.get("item_id")
+        if not item_id:
+            return
+        key = self._key(run_id, payload)
+        if key in self.closed or key in self.private:
+            return
+        metadata = (payload.get("source") or {}).get("metadata") or {}
+        visibility = metadata.get("conversation_visibility", metadata.get("visibility"))
+        if (
+            visibility in ("hidden", "internal")
+            or payload.get("item_kind") not in (None, "message", "artifact")
+            or metadata.get("native_item_kind") == "userMessage"
+        ):
+            self.private.add(key)
+            self.items.pop(key, None)
+            return
+        event_id = payload.get("event_id")
+        if event_id:
+            source = (run_id, str(event_id))
+            if source in self.seen:
+                return
+            self.seen.add(source)
+        if kind == "item.started" and key in self.items:
+            return
+        if kind == "item.updated":
+            update = payload.get("update") or {}
+            text = update.get("text")
+            if not isinstance(text, str):
+                return
+            part = update.get("part_id") or 0
+            parts = self.items.setdefault(key, {})
+            parts[part] = text if payload.get("op") == "replace" else parts.get(part, "") + text
+            return
+        if kind == "item.completed":
+            self.closed.add(key)
+            if payload.get("snapshot") is None:
+                return
+        snapshot = payload.get("initial" if kind == "item.started" else "snapshot") or {}
+        parts = snapshot.get("parts") or []
+        # Older snapshots have no part IDs. Integer positions cannot collide
+        # with canonical string IDs, and retain every part in source order.
+        self.items[key] = {
+            part.get("part_id") or index: part["text"]
+            for index, part in enumerate(parts)
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        }
+
+    def resolve(self, run_id: str, ref: dict[str, Any]) -> str:
+        parts = self.items.get(self._key(run_id, ref), {})
+        if ref.get("part_id") is None:
+            return "".join(parts.values())
+        # Older single-part snapshots omitted part_id even on a named ref.
+        return parts.get(str(ref["part_id"]), parts.get(0, "") if len(parts) == 1 else "")
+
+    def output(self, run_id: str, payload: dict[str, Any]) -> str:
+        refs = [ref for ref in payload.get("output_refs") or [] if isinstance(ref, dict)]
+        text = "".join(self.resolve(run_id, ref) for ref in refs)
+        if text or any(self._key(run_id, ref) in self.private for ref in refs):
+            return text
+        return str(payload.get("output_text") or "")
+
+
 def _new_responses_projector(
     *, receipt: AgentControlReceipt | None = None, response_id: str | None = None,
 ):
@@ -214,7 +301,7 @@ def _new_responses_projector(
     refs when the terminal fact arrives.
     """
 
-    item_text: dict[str, str] = {}
+    item_text = _ResponseText()
     run_usage: dict[str, dict[str, int]] = {}
     seen_usage: set[str] = set()
     command_id = str(receipt.command_id) if receipt else None
@@ -229,6 +316,17 @@ def _new_responses_projector(
                 target_run = envelope.run_id
             if not target_run or envelope.run_id != target_run:
                 return None
+            if event_type == "control.run_transition" and payload.get("state") == "interrupted":
+                # A pending start can be interrupted before a runtime exists.
+                return "response.canceled", {
+                    "type": "response.canceled",
+                    "reason": "run.interrupted",
+                }
+        if event_type.startswith("run.") and payload.get("parent_scope_id"):
+            return None
+        run_id = str(getattr(envelope, "run_id", None) or payload.get("run_id") or "")
+        if payload.get("run_id") and payload["run_id"] != run_id:
+            return None
         if event_type == "usage.reported":
             report = UsageReported.model_validate(payload)
             if (
@@ -237,34 +335,18 @@ def _new_responses_projector(
                 and not report.source.metadata.get("parent_run_id")
             ):
                 seen_usage.add(report.event_id)
-                run_usage[report.run_id] = apply_usage_report(run_usage.get(report.run_id, {}), report)
-            return None
-        if event_type == "item.updated":
-            item_id = str(payload.get("item_id") or "")
-            update = payload.get("update") or {}
-            text = str(update.get("text") or "")
-            if item_id and text:
-                item_text[item_id] = (
-                    text if payload.get("op") == "replace" else item_text.get(item_id, "") + text
+                run_usage[report.run_id] = apply_usage_report(
+                    run_usage.get(report.run_id, {}), report
                 )
             return None
-        if event_type == "item.completed":
-            item_id = str(payload.get("item_id") or "")
-            parts = (payload.get("snapshot") or {}).get("parts") or []
-            if item_id and isinstance(parts, list):
-                item_text[item_id] = "".join(
-                    str(part.get("text") or "") for part in parts if isinstance(part, dict)
-                )
+        if event_type in {
+            "item.started", "item.updated", "item.snapshot_replaced", "item.completed",
+        }:
+            item_text.apply(run_id, event_type, payload)
             return None
         if event_type == "run.completed":
-            refs = payload.get("output_refs") or []
-            output = "".join(
-                item_text.get(str(ref.get("item_id") or ""), "")
-                for ref in refs
-                if isinstance(ref, dict)
-            )
             projected_payload = dict(payload)
-            projected_payload["output_text"] = output or str(payload.get("output_text") or "")
+            projected_payload["output_text"] = item_text.output(run_id, payload)
             kind, result = _responses_projector(
                 type("Envelope", (), {"event_type": event_type, "payload": projected_payload})()
             )
@@ -299,28 +381,36 @@ async def kernel_conversation_turn(
         trusted=trusted,
         projector=_new_responses_projector(receipt=receipt),
     ):
-        if projected and projected[0] == "interaction.requested":
+        if not projected:
+            continue
+        kind, frame = projected
+        if kind in {"interaction.requested", "response.incomplete"} or _is_approval(kind, frame):
+            # The caller needs this identity before it can make the decision.
             payload = build_payload(output_text, usage)
             data = payload.get("Data", payload)
             data["status"] = "incomplete"
-            data["incomplete_details"] = {"reason": "interaction_required"}
-            data["interaction"] = projected[1]["payload"]
+            data["incomplete_details"] = frame.get("incomplete_details") or {
+                "reason": "interaction_required"
+            }
+            if kind == "interaction.requested":
+                data["interaction"] = frame["payload"]
+            elif _is_approval(kind, frame):
+                items = data.get("output") or []
+                data["output"] = [
+                    item for item in items if output_text or item.get("type") != "message"
+                ] + [frame["item"]]
             return JSONResponse(
                 status_code=ingress.receipt_http_status(receipt), content=payload,
                 headers=ingress.receipt_response_headers(receipt),
             )
-        if projected and projected[0] == "response.completed":
-            output_text = str(projected[1].get("output_text") or output_text)
-            usage = projected[1].get("usage")
-            kernel_run_id = projected[1].get("kernel_run_id")
+        if kind == "response.completed":
+            output_text = str(frame.get("output_text") or output_text)
+            usage = frame.get("usage")
+            kernel_run_id = frame.get("kernel_run_id")
             break
-        if projected and projected[0] in {"response.failed", "response.canceled"}:
-            return JSONResponse(
-                status_code=502,
-                content={"error": projected[1]},
-            )
-        elif projected:
-            output_text += str(projected[1].get("delta") or "")
+        if kind in {"response.failed", "response.canceled"}:
+            return JSONResponse(status_code=502, content={"error": frame})
+        output_text += str(frame.get("delta") or "")
     payload = build_payload(output_text, usage)
     data = payload.get("Data", payload)
     if kernel_run_id:

@@ -11,6 +11,74 @@ uv run --extra dev python -m twine check dist/*
 make public-review
 ```
 
+## 创建和管理代码 MCP
+
+在独立目录创建 `server.py`。配置云端凭证和地域后，先构建、预览，再执行实际部署。默认开启公网访问。仅需私网时，关闭公网并配置 VPC、子网和安全组。
+
+```python
+from fastmcp import FastMCP
+
+mcp = FastMCP("store-tools")
+
+@mcp.tool
+def subtotal(quantity: int, unit_price: int) -> int:
+    """Return the line total in cents."""
+    return quantity * unit_price
+```
+
+```bash
+ksadk mcp build .
+ksadk mcp deploy . --name store-tools --dry-run
+ksadk mcp deploy . --name store-tools
+ksadk mcp status
+ksadk mcp list --page 1 --size 20
+```
+
+首次 Code 部署会在控制台创建资源。`--dry-run` 仅预览请求。已有匹配的上传制品时可复用，传 `--no-cache` 强制重新构建。运行变量放在项目 YAML 的 `env_vars`，键值均使用字符串。代码包排除项目配置和 `.env`。
+
+构建结果优先显示运行时探测到的工具名。本地缺少项目依赖时，可从配置的入口文件静态识别带装饰器的工具。部署后用 `ksadk mcp status` 查看服务返回的工具名，调用工具时使用服务所需的 MCP API Key。
+
+- 项目内的 `status` 使用本地记录，在其他目录执行 `ksadk mcp status ID` 或传名称。重名时用 ID。等待 `CREATE_SUCCESS` 后用详情返回的 MCP URL 调用工具。
+- `list` 默认查询控制台代码服务。查询历史部署用 `ksadk mcp list --source engine`。Container 仍使用 Engine。控制台代码服务暂不支持原地更新或 `--enable-auth`。
+- `--management-endpoint` 只覆盖当前命令的控制台管理请求。后续查询和删除需要相同入口时再次传入。工具调用使用服务详情中的地址。
+- 清理前用 `ksadk mcp delete ID --dry-run` 核对目标，再执行 `ksadk mcp delete ID` 并确认。实际删除使用 JSON 输出时需显式加 `--yes`。
+
+### 用 Python SDK 管理同一项服务
+
+运行 `ksadk mcp build . --push` 上传代码包，将示例路径换成你有权读取的 KS3 ZIP 路径。配置 `KSYUN_ACCESS_KEY` 和 `KSYUN_SECRET_KEY`。在同一账号、同一地域，SDK、CLI 和控制台自定义服务共用同一个 MCP ID。
+
+```python
+import asyncio
+
+from ksadk.api import AgentEngineClient
+
+
+async def main():
+    async with AgentEngineClient(region="cn-beijing-6") as client:
+        service = await client.create_mcp({
+            "name": "store-tools",
+            "artifact_type": "Code",
+            "artifact_path": "ks3://example-bucket/mcps/store-tools/code.zip",
+        })
+        mcp_id = service["mcp_id"]
+        print(mcp_id, service["status"])
+        print((await client.get_mcp(mcp_id))["status"])
+        print((await client.list_mcps(page=1, page_size=20))["total"])
+
+
+asyncio.run(main())
+```
+
+每次 `create_mcp` 都会提交一次创建请求。请保存返回的 ID，等待状态从 `CREATING` 变为 `CREATE_SUCCESS`。请求超时先查列表，避免重复创建。
+
+- `await client.get_mcp_by_name("store-tools")` 查不到时返回 `None`，重名时需用 ID。核对目标后可用 `await client.delete_mcp(mcp_id)` 删除。
+- 新建代码服务、列出服务和按名称查询默认使用控制台。控制台代码服务暂不支持 `update_mcp`，调用会报错。镜像服务和已有 Engine 服务仍走 Engine。用 `await client.list_mcps(source="engine")` 查看旧服务，或配置 `mcp_source="engine"` 沿用旧路径。
+- 管理地址与 Engine 地址不同时，构造客户端可单独指定 `mcp_management_endpoint`。若省略，优先使用显式传入的 `base_url`。跨客户端操作同一服务时，请保持地域一致。
+
+## 核对 Code 部署来源
+
+查看 ZIP 中的 `ksadk/BUILD-INFO.json`。当导入名与发行名不同，构建器会查找唯一所属发行包，适用于 `ksadk_runtime_common` 及安装 `agentengine-sdk-python` 的环境。无法唯一确定来源时记录为未知，构建可继续。
+
 ## Web UI 产物
 
 `ksadk-python` wheel 包含 `ksadk/server/static` 和 `ksadk/studio/static`，保证用户安装后无需 Node 也能打开两类本地 UI。
@@ -86,7 +154,7 @@ Python 包可包含 `agentengine web` 和 Studio 需要的静态 UI 产物；Hos
 `ksadk-web`，Studio 可编辑源码不进入公开仓、sdist 或 wheel。
 </Callout>
 
-正式 PyPI 发布走 `.github/workflows/publish-pypi.yml`，由 GitHub Release `published` 事件或 `workflow_dispatch` 触发；workflow 执行 `make public-preflight`，其中会同步固定的已发布 `@kingsoftcloud/ksadk-web@0.3.18`（可通过 `ksadk_web_version` input 指定一个已发布版本），并校验 clean export 中经过审计的 Studio 静态产物，最后通过 OIDC Trusted Publishing 上传，不依赖长期 PyPI token。同步与校验会比较 npm tarball 中 `dist-ksadk`、`ksadk/server/static` 和 wheel 内静态文件的完整路径与内容哈希，并拒绝任何 Studio React / TypeScript 源码；任一不一致都会拒绝构建。
+正式 PyPI 发布走 `.github/workflows/publish-pypi.yml`，由 GitHub Release `published` 事件或 `workflow_dispatch` 触发；完整发布工作流执行 `make public-preflight-publish`，其中会同步固定的已发布 `@kingsoftcloud/ksadk-web@0.3.26`（`ksadk_web_version` input 用作版本断言，必须与来源清单一致），并校验 clean export 中经过审计的 Studio 静态产物，最后通过 OIDC Trusted Publishing 上传，不依赖长期 PyPI token。同步与校验会比较 npm tarball 中 `dist-ksadk`、`ksadk/server/static` 和 wheel 内静态文件的完整路径与内容哈希，并拒绝任何 Studio React / TypeScript 源码；任一不一致都会拒绝构建。
 
 <Callout type="info" title="0.6.7 新增">
 Serverless 部署会在运行时 Pod 注入 UI 配置环境变量：`KSADK_UI_PROFILE`、`KSADK_UI_PATH`、`KSADK_UI_URL`、`KSADK_UI_BUNDLE_PATH`。Pod 内 `ksadk.server.app` 读取这些变量还原 UI 运行时配置，无需把本地 `.agentengine/` 状态打包进镜像。

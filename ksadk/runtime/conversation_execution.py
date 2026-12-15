@@ -12,11 +12,13 @@ from typing import Any
 
 from ksadk.conversations.run_kinds import RUN_MODE_FOREGROUND
 from ksadk.conversations.runtime_compaction import preview_auto_compaction
+from ksadk.conversations.runtime_input import auto_save_ltm_turn
 from ksadk.conversations.runtime_metadata import (
     _update_session_metadata_after_assistant_turn,
 )
 from ksadk.conversations.runtime_persistence import append_run_status_event
 from ksadk.conversations.runtime_preparation import build_run_input
+
 from ksadk.events.canonical import (
     ContextCompactionCompleted,
     ContextCompactionStarted,
@@ -285,23 +287,33 @@ async def iter_runtime_conversation_events(
             await executor.close(handle)
         raise
     else:
-        if terminal and completed_assistant_text:
-            await _update_session_metadata_after_assistant_turn(
-                service=provider(),
-                session_id=prepared.session_id,
-                assistant_text=completed_assistant_text,
-                model=model,
-            )
-        if terminal:
-            usage = pipeline.reducer.usage_snapshot()
-            _record_canonical_baseline_turn(
-                prepared=prepared,
-                model=model,
-                usage=usage.model_dump() if usage is not None else None,
-                turn_started_monotonic=turn_started_monotonic,
-            )
-        if terminal:
-            await executor.close(handle)
+        try:
+            if terminal and completed_assistant_text:
+                await _update_session_metadata_after_assistant_turn(
+                    service=provider(),
+                    session_id=prepared.session_id,
+                    assistant_text=completed_assistant_text,
+                    model=model,
+                )
+                await auto_save_ltm_turn(
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    prepared=prepared,
+                    output_text=completed_assistant_text,
+                    runner_type=launch_context.runtime_type,
+                    model=model,
+                )
+            if terminal:
+                usage = pipeline.reducer.usage_snapshot()
+                _record_canonical_baseline_turn(
+                    prepared=prepared,
+                    model=model,
+                    usage=usage.model_dump() if usage is not None else None,
+                    turn_started_monotonic=turn_started_monotonic,
+                )
+        finally:
+            if terminal:
+                await executor.close(handle)
 
 
 async def _session_native_metadata(

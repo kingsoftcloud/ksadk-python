@@ -38,7 +38,8 @@ on:
 
 jobs:
   artifacts:
-    runs-on: ubuntu-latest
+    # Match the Chromium CI jobs; keep the full browser gates enabled.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
@@ -78,15 +79,14 @@ jobs:
       - name: Install Chromium for Release browser gates
         run: uv run playwright install --with-deps chromium
 
-      # Source candidates use the exact companion PR. Manual release checks
-      # retain the registry dependency and must pass after its npm publication.
+      # Verify the same manifest-pinned Web archive used by the release build.
       - name: Prepare companion Web source
         if: github.event_name == 'pull_request'
         uses: ./.github/actions/prepare-web-candidate
 
       - name: Build pinned frontend static assets
         env:
-          KSADK_WEB_VERSION: "0.3.22"
+          KSADK_WEB_VERSION: "0.3.26"
         run: make build-frontend
 
       - name: Verify clean release source

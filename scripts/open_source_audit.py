@@ -117,6 +117,7 @@ PUBLIC_REPO_RULES = COMMON_RULES + (
         name="non-curated-docs",
         prefixes=("docs/",),
         allowed_paths=(
+            "docs/AGUI远程智能体卡片协议.md",
             "docs/adk-multi-version-compat.md",
             "docs/maintainer-approval-record.md",
             "docs/public-release-workflow.md",

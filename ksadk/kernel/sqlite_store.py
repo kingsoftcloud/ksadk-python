@@ -49,6 +49,7 @@ from ksadk.kernel.store import (
     ActivationLeaseRequest,
     InboxMessage,
     RunRecord,
+    command_accepted_event,
     command_digest,
     control_event,
     new_message_id,
@@ -467,18 +468,7 @@ class SQLiteAgentKernelStore(SQLiteInteractionStoreMixin, SQLiteExecutionGrantMi
                 # connection, atomically with Inbox admission. Legacy external
                 # event stores retain the pre-existing persist-before-ack path.
                 admitted = await self._emit_admission(
-                    control_event(
-                        session_id=command.session_id,
-                        event_type="control.command_accepted",
-                        payload={
-                            "command_id": str(command.command_id),
-                            "status": "accepted",
-                            "message_id": message_id,
-                            "accepted_seq": accepted_seq,
-                            "command_type": command.command_type,
-                        },
-                        causation_id=str(command.command_id),
-                    ),
+                    command_accepted_event(command, message_id, accepted_seq),
                     command,
                     connection=connection,
                 )

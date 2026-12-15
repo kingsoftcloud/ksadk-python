@@ -35,8 +35,17 @@ class LegacyMemoryAdapter:
     def capabilities(self):
         from ksadk.memory.models import MemoryCapabilities
 
+        # 真实能力由后端声明；未声明的老 backend 一律按"不支持"处理，
+        # 不要在这里硬编码成支持，否则上层的版本化更新/删除会静默失败。
+        declared: set[str] = set()
+        probe = getattr(self._backend, "capabilities", None)
+        if callable(probe):
+            try:
+                declared = {str(item) for item in (probe() or ())}
+            except Exception:  # noqa: BLE001 - 能力探测失败按不支持降级
+                declared = set()
         return MemoryCapabilities(
-            semantic_search=False,
+            semantic_search="search" in declared,
             keyword_search=True,
             metadata_filter=False,
             versioned_update=False,
@@ -45,29 +54,59 @@ class LegacyMemoryAdapter:
             max_record_chars=8192,
         )
 
+    @staticmethod
+    def _resolve_scope_user_id(scopes: list[tuple[str, str]] | tuple[tuple[str, str], ...]) -> str:
+        """Prefer user scope and strip 'user:' prefix so partitions match auto_save_ltm_turn."""
+        if not scopes:
+            return ""
+        for scope_type, scope_id in scopes:
+            if scope_type == "user" and scope_id:
+                raw = str(scope_id).strip()
+                return raw[5:] if raw.startswith("user:") else raw
+        raw = str(scopes[0][1] or "").strip()
+        return raw[5:] if raw.startswith("user:") else raw
+
+    @staticmethod
+    def _normalize_record_user_id(scope_id: str) -> str:
+        raw = str(scope_id or "").strip()
+        return raw[5:] if raw.startswith("user:") else raw
+
     def search(self, request: MemorySearchRequest) -> MemorySearchResult:
         """统一 search：用 search_memory/search_entries 取原始字符串列表。"""
         import time
 
         start = time.monotonic()
+        user_id = self._resolve_scope_user_id(request.scopes)
         try:
             # BaseLongTermMemoryBackend.search_memory
             if hasattr(self._backend, "search_memory"):
                 entries = self._backend.search_memory(
-                    user_id=request.scopes[0][1] if request.scopes else "",
+                    user_id=user_id,
                     query=request.query,
                     top_k=request.top_k,
                 )
             # LongTermMemoryService.search_entries
             elif hasattr(self._backend, "search_entries"):
                 entries = self._backend.search_entries(
-                    user_id=request.scopes[0][1] if request.scopes else "",
+                    user_id=user_id,
                     query=request.query,
                     top_k=request.top_k,
                 )
             else:
                 entries = []
         except Exception:  # noqa: BLE001
+            return MemorySearchResult(
+                status="failed",
+                records=[],
+                error_code="provider_error",
+                provider=type(self._backend).__name__,
+                latency_ms=int((time.monotonic() - start) * 1000),
+                accounting_accuracy="opaque",
+            )
+
+        backend_err = str(getattr(self._backend, "last_error", "") or "").strip()
+        if not entries and backend_err:
+            self.last_error = backend_err
             return MemorySearchResult(
                 status="failed",
                 records=[],
@@ -116,18 +155,20 @@ class LegacyMemoryAdapter:
         """统一 upsert：用 save_memory/save_event_strings。"""
         import json
 
+        role = str((record.metadata or {}).get("role") or "assistant")
         event_str = json.dumps(
-            {"parts": [{"text": record.content}], "metadata": record.metadata},
+            {"role": role, "parts": [{"text": record.content}], "metadata": record.metadata},
             ensure_ascii=False,
         )
+        user_id = self._normalize_record_user_id(record.scope_id)
         success = True
         if hasattr(self._backend, "save_memory"):
             success = bool(
-                self._backend.save_memory(user_id=record.scope_id, event_strings=[event_str])
+                self._backend.save_memory(user_id=user_id, event_strings=[event_str])
             )
         elif hasattr(self._backend, "save_event_strings"):
             success = bool(
-                self._backend.save_event_strings(user_id=record.scope_id, event_strings=[event_str])
+                self._backend.save_event_strings(user_id=user_id, event_strings=[event_str])
             )
         if not success:
             raise RuntimeError(

@@ -10,6 +10,43 @@ from ksadk.interaction.langgraph_observer import collect_native_waits
 _CANCELLED_CHECKPOINT = "ksadk_cancelled_checkpoint"
 
 
+async def _finished_resume(graph, snapshot, expected, targets) -> bool:
+    """Prove an interrupted task advanced once and left no further work.
+
+    The worker can stop between LangGraph consuming the answer and the
+    interaction ledger recording it. Only acknowledge the explicit cancel:
+    never resume the parent or write END over its successor.
+    """
+    parent = (snapshot.parent_config or {}).get("configurable", {})
+    if (
+        not targets
+        or snapshot.next
+        or snapshot.interrupts
+        or collect_native_waits(snapshot)
+        or (snapshot.metadata or {}).get("source") != "loop"
+        or any(str(parent.get(k) or "") != v for k, v in expected.items())
+    ):
+        return False
+    read = getattr(graph.checkpointer, "aget_tuple", None)
+    if not callable(read):
+        return False
+    saved = await read({"configurable": expected})
+    if saved is None or saved.checkpoint.get("id") != expected["checkpoint_id"]:
+        return False
+
+    recorded = {(target.get("task_id"), target.get("call_id")) for target in targets.values()}
+    if len(recorded) != len(targets) or not all(task and call for task, call in recorded):
+        return False
+    interrupted = set()
+    resumed = set()
+    for task, channel, value in saved.pending_writes or ():
+        if channel == "__interrupt__" and isinstance(value, (list, tuple)):
+            interrupted.update((task, getattr(item, "id", None)) for item in value)
+        elif channel == "__resume__" and isinstance(value, list) and value:
+            resumed.add(task)
+    return interrupted == recorded and resumed == {task for task, _ in recorded}
+
+
 async def retire_cancelled_wait(runner, handle) -> None:
     """Called only after the owner has persisted its canonical cancellation fact.
 
@@ -37,10 +74,14 @@ async def retire_cancelled_wait(runner, handle) -> None:
     if (snapshot.metadata or {}).get(_CANCELLED_CHECKPOINT) == expected["checkpoint_id"]:
         if not snapshot.next and not collect_native_waits(snapshot):
             return  # Replay of the same acknowledged cancellation, not a new wait.
+    targets = ref.get("native_waits") or {}
     if str(address.get("checkpoint_id") or "") != expected["checkpoint_id"]:
+        if address.get("checkpoint_id") and await _finished_resume(
+            graph, snapshot, expected, targets
+        ):
+            return
         raise ValueError("Native wait checkpoint changed before cancellation")
     actual = {(wait.task_id, wait.interrupt.native_id) for wait in collect_native_waits(snapshot)}
-    targets = ref.get("native_waits") or {}
     recorded = {(str(target.get("task_id") or ""), str(target.get("call_id") or ""))
                 for target in targets.values()}
     if not actual or actual != recorded:

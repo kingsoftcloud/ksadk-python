@@ -268,6 +268,41 @@ async def assert_concurrent_accepts_have_no_loss_or_duplicate(
     assert set(claimed) == message_ids
 
 
+async def assert_interaction_admission_replays_only_the_public_target(store):
+    target = {"run_id": "run-a", "interaction_id": "wait-a", "expected_revision": 3}
+    submit = AgentControlCommand.model_validate(
+        {
+            **command("private-key", "").model_dump(),
+            "command_type": "submit_interaction",
+            "payload": {
+                **target,
+                "action": "submit",
+                "response": {"answer": "private-answer"},
+                "token_ref": "private-permit",
+            },
+        }
+    )
+    first = await store.accept_command(submit, queue_limit=10)
+    duplicate = await store.accept_command(
+        submit.model_copy(update={"command_id": uuid.uuid4()}), queue_limit=10
+    )
+    assert duplicate.status == "duplicate"
+    facts = await store._events.read(SESSION, 0, 100)
+    admissions = [e for e in facts if e.event_type == "control.command_accepted"]
+    assert len(admissions) == 1
+    fact = admissions[0]
+    assert fact.seq == first.accepted_seq == duplicate.accepted_seq
+    assert fact.payload == {
+        "command_type": "submit_interaction",
+        "command_id": str(first.command_id),
+        "message_id": str(first.message_id),
+        "status": "accepted",
+        "accepted_seq": first.accepted_seq,
+        "interaction_submission": target,
+    }
+    assert "private-" not in fact.model_dump_json()
+
+
 async def assert_admission_receipt_uses_session_cursor_and_original_command(store):
     first_command = command("cursor-first", "first")
     first = await store.accept_command(first_command, queue_limit=10)
@@ -281,6 +316,7 @@ async def assert_admission_receipt_uses_session_cursor_and_original_command(stor
     admitted = next(e for e in facts if e.event_type == "control.command_accepted"
                     and e.payload["command_id"] == str(second_command.command_id))
     assert second.accepted_seq == admitted.seq == admitted.payload["accepted_seq"]
+    assert "interaction_submission" not in admitted.payload
     retried_command = second_command.model_copy(update={"command_id": uuid.uuid4()})
     duplicate = await store.accept_command(retried_command, queue_limit=10)
     assert duplicate.command_id == second_command.command_id
@@ -288,6 +324,7 @@ async def assert_admission_receipt_uses_session_cursor_and_original_command(stor
 
 
 CONFORMANCE_CHECKS = (
+    assert_interaction_admission_replays_only_the_public_target,
     assert_admission_receipt_uses_session_cursor_and_original_command,
     assert_fifo_and_idempotency,
     assert_duplicate_with_different_digest_is_rejected,

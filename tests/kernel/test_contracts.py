@@ -38,6 +38,21 @@ def load_fixture_list(name: str) -> list[dict]:
 # ---------------------------------------------------------------- round-trip
 
 
+async def test_memory_interaction_admission_replays_only_the_public_target():
+    from ksadk.events.session_event import SessionServiceEventStore
+    from ksadk.kernel.memory_store import InMemoryAgentKernelStore
+    from ksadk.sessions.in_memory import InMemorySessionService
+    from tests.kernel.store_conformance import (
+        assert_interaction_admission_replays_only_the_public_target,
+        seed_session,
+    )
+
+    service = InMemorySessionService()
+    await seed_session(service)()
+    store = InMemoryAgentKernelStore(SessionServiceEventStore(service))
+    await assert_interaction_admission_replays_only_the_public_target(store)
+
+
 def test_unknown_optional_fields_round_trip_without_loss():
     raw = load_fixture("agent-control-enqueue.json") | {"future_hint": {"x": 1}}
     parsed = AgentControlCommand.model_validate(raw)

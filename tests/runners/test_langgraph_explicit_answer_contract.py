@@ -9,11 +9,13 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 
 from ksadk.agui._agent_types import _ThreadRun, _WireState
 from ksadk.agui.agent import KsadkAGUIAgent
 from ksadk.conversations.projector import project_conversation_item
+from ksadk.conversations.runtime_projection import RuntimeConversationProjection
 from ksadk.events.canonical import (
     ItemCompleted,
     ItemFailed,
@@ -234,6 +236,162 @@ async def test_messages_state_retains_public_streamed_business_json(tmp_path):
     assert not any(
         event.source.metadata.get("conversation_visibility") == "internal" for event in deltas
     )
+
+
+def public_texts(events):
+    return [
+        "".join(part.text for part in event.snapshot.parts if isinstance(part, TextContent))
+        for event in events
+        if isinstance(event, ItemCompleted)
+        and event.item_kind == "message"
+        and project_conversation_item(event).visibility == "public"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [
+    {"conversation_visibility": "internal"},
+    {"conversation_visibility": "hidden"},
+    {"ksadk_output_visibility": "internal"},
+])
+async def test_internal_model_message_in_graph_state_cannot_be_republished(tmp_path, metadata):
+    private = FakeListChatModel(responses=["private classification"]).with_config(metadata=metadata)
+
+    async def classify(state):
+        message = await private.ainvoke(state["messages"])
+        return {"messages": [message]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("classify", classify)
+    graph.add_edge(START, "classify")
+    graph.add_edge("classify", END)
+    events = await collect(graph.compile(), tmp_path)
+    assert events[-1].event_type == "run.completed"
+    assert any(
+        isinstance(event, ItemCompleted) and event.item_kind == "message"
+        and project_conversation_item(event).visibility != "public"
+        for event in events
+    )
+    assert public_texts(events) == []
+    assert await agui_text(events) == ""
+    assert not events[-1].output_refs
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_answer_is_published_only_on_a_current_root_write(tmp_path):
+    class State(MessagesState, total=False):
+        output: str
+        answer: str
+
+    async def respond(state):
+        question = state["messages"][-1].content
+        if question == "store":
+            return {"output": "original"}
+        assert state["output"] == "original"
+        if question == "repeat":
+            return {"output": state["output"]}
+        if question == "alternate":
+            return {"answer": "new answer"}
+        if question == "message":
+            return {"messages": [AIMessage(content="new message")]}
+        return {}
+
+    graph = StateGraph(State)
+    graph.add_node("respond", respond)
+    graph.add_edge(START, "respond")
+    graph.add_edge("respond", END)
+    runner = LangGraphRunner(SimpleNamespace(), str(tmp_path))
+    runner._agent = graph.compile(checkpointer=InMemorySaver())
+    try:
+        turns = [
+            ("store", ["original"]),
+            ("repeat", ["original"]),
+            ("empty", []),
+            ("alternate", ["new answer"]),
+            ("message", ["new message"]),
+            ("empty", []),
+        ]
+        for index, (question, expected) in enumerate(turns):
+            events = [
+                event
+                async for event in runner.stream_canonical_events({
+                    "input": question, "session_id": "same", "run_id": f"turn-{index}",
+                })
+            ]
+            assert events[-1].event_type == "run.completed"
+            assert public_texts(events) == expected, question
+            assert len(events[-1].output_refs) == len(expected)
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind,expected",
+    [
+        ("message", ["root reply"]),
+        ("output", ["root output"]),
+        ("stream", ["root stream"]),
+        ("delegate", ["child reply"]),
+        ("copy", ["child reply"]),
+        ("ignore", []),
+        ("hidden", []),
+    ],
+)
+async def test_nested_trace_owns_the_reply_only_when_selected_by_the_root(tmp_path, kind, expected):
+    class State(MessagesState, total=False):
+        output: str
+
+    async def nested(state):
+        model = FakeListChatModel(responses=["child reply"])
+        if kind == "hidden":
+            model = model.with_config(metadata={"conversation_visibility": "internal"})
+        return {"messages": [await model.ainvoke(state["messages"])]}
+
+    inner = StateGraph(MessagesState)
+    inner.add_node("nested", nested)
+    inner.add_edge(START, "nested")
+    inner.add_edge("nested", END)
+    child = inner.compile()
+
+    async def parent(state):
+        result = await child.ainvoke(state)
+        if kind == "ignore":
+            return {}
+        if kind == "output":
+            return {"output": "root output"}
+        if kind == "copy":
+            return {"output": "child reply"}
+        if kind == "message":
+            return {"messages": [AIMessage(content="root reply")]}
+        if kind == "stream":
+            model = FakeListChatModel(responses=["root stream"])
+            return {"messages": [await model.ainvoke(state["messages"])]}
+        return {"messages": [result["messages"][-1]]}
+
+    outer = StateGraph(State)
+    outer.add_node("parent", parent)
+    outer.add_edge(START, "parent")
+    outer.add_edge("parent", END)
+    events = await collect(outer.compile(), tmp_path)
+    assert events[-1].event_type == "run.completed"
+    projection = RuntimeConversationProjection("answer-contract", profile="flat-v1")
+    visible = [
+        item.payload["text"] for event in events
+        if (item := projection.apply(event)) is not None
+        and item.kind == "assistant_text" and item.operation == "completed"
+        and item.visibility == "public"
+    ]
+    assert visible == expected
+    refs = {(ref.scope_id, ref.item_id) for ref in events[-1].output_refs}
+    assert len(refs) == len(expected)
+    assert [
+        "".join(p.text for p in event.snapshot.parts if isinstance(p, TextContent))
+        for event in events
+        if isinstance(event, ItemCompleted) and (event.scope_id, event.item_id) in refs
+    ] == expected
+    if kind in {"delegate", "copy"}:
+        assert public_texts(events) == expected
 
 
 def test_snapshot_answer_schema_detection():

@@ -314,6 +314,7 @@ async def test_rejection_after_preflight_distinguishes_terminal_race_from_invali
             and fact.payload["command_id"] in raced_commands
         ]
         assert len(rejected) == 1
+        assert rejected[0].run_id == record.run_id
         assert rejected[0].payload["reason"] == (
             "invalid_command" if another_submission_wins else "input_response_invalid"
         )

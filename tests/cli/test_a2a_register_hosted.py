@@ -7,9 +7,11 @@ from ksadk.cli.cmd_a2a import a2a
 def test_hosted_registration_uses_explicit_region_and_runtime_identity(monkeypatch):
     from ksadk.api.client import AgentEngineClient
     calls = []
+    original_init = AgentEngineClient.__init__
+
     def init(self, **kwargs):
         calls.append(('init', kwargs))
-        self._session = None
+        original_init(self, **kwargs)
     card = {"name": "runtime", "supportedInterfaces": [{"protocolBinding": "HTTP+JSON"}]}
     async def action(self, name, params, **kwargs):
         calls.append((name, params, kwargs))
