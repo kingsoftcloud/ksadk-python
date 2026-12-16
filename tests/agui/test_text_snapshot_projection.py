@@ -258,3 +258,51 @@ async def test_completed_refs_select_parts_in_reference_order():
     ])
     assert visible_text(output) == wire.text_content == "BA"
     assert [item["content"] for item in snapshots(output)] == ["BA"]
+
+
+@pytest.mark.parametrize(
+    "prefix,selected,expected",
+    [
+        ("", False, ""),
+        ("kept", False, "kept"),
+        ("", True, "child"),
+        ("prior", True, "child"),
+    ],
+)
+async def test_langgraph_success_only_keeps_adopted_subgraph_text(prefix, selected, expected):
+    from ksadk.events.canonical import OutputRef, RunCompleted
+
+    child = event("completed", "child", item="same", scope="child", seq=2).model_copy(
+        update={"parent_scope_id": "root"}
+    )
+    terminal = RunCompleted(
+        schema_version=2, event_id="end", seq=3, timestamp=1, run_id="run",
+        scope_id="root", source=SourceRef(framework="langgraph"), status="completed",
+        output_refs=(OutputRef(scope_id="child", item_id="same"),) if selected else (),
+    )
+    prior = [event("completed", prefix, item="same", scope="root")] if prefix else []
+    output, wire = await project([*prior, child, terminal])
+
+    assert "".join(deltas(output)) == prefix + "child"
+    assert visible_text(output) == wire.text_content == expected
+    assert [snapshot["content"] for snapshot in snapshots(output)] == (
+        [] if prefix + "child" == expected else [expected]
+    )
+    assert output[-1].type == "RUN_FINISHED"
+    assert not any(item.type == "MESSAGES_SNAPSHOT" for item in output)
+
+
+async def test_empty_refs_do_not_change_other_frameworks_child_text():
+    from ksadk.events.canonical import RunCompleted
+
+    source = SourceRef(framework="adk")
+    child = event("completed", "child", scope="child").model_copy(
+        update={"source": source, "parent_scope_id": "root"}
+    )
+    terminal = RunCompleted(
+        schema_version=2, event_id="end", seq=2, timestamp=1, run_id="run",
+        scope_id="root", source=source, status="completed", output_refs=(),
+    )
+    output, wire = await project([child, terminal])
+    assert visible_text(output) == wire.text_content == "child"
+    assert snapshots(output) == []

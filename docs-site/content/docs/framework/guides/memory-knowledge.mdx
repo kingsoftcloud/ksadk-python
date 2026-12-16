@@ -90,6 +90,47 @@ Hermes 镜像通过 KsADK memory provider 和知识库工具消费同一套平�
 
 这些能力是可选增强。未绑定知识库或长期记忆时，Hermes Agent 仍可正常对话和使用其他工具。
 
+## 0.8.10 长期记忆接入
+
+SDK 的长期记忆后端可选 `local`、`http`、`sdk`、`mem0`。`mem0` 使用兼容网关的 `POST /v3/memories/add/` 和 `POST /v2/memories/search/` 接口，鉴权为 `Authorization: Token <API key>`，支持写入与检索；不声明版本化更新、TTL 或硬删除能力。
+
+```bash
+export KSADK_LTM_BACKEND=mem0
+export MEM0_BASE_URL=https://memory.example.com
+export MEM0_API_KEY=your-memory-api-key
+export MEM0_MEMORY_ID=example-memory
+# 普通 Runtime 如需自动保存完整轮次，显式启用；仍受 Build/运行时记忆策略约束。
+export KSADK_LTM_AUTO_SAVE=true
+```
+
+| 配置 | 说明 |
+| --- | --- |
+| `MEM0_BASE_URL` | mem0 网关根地址，SDK 在其后追加上述路径；实际部署使用 HTTPS。 |
+| `MEM0_API_KEY` | 网关 API key，通过 Secret 或本地环境注入，不写入仓库。 |
+| `MEM0_MEMORY_ID` | 记忆实例 ID。 |
+| `MEM0_USER_ID` | 调用未提供用户 ID 时的兜底值；多用户应用应传入可信且稳定的用户身份。 |
+| `KSADK_LTM_AUTO_SAVE` | 普通 Runtime 的完整轮次自动保存开关。仅 `sdk` 且显式配置 namespace 时默认开启，其他后端需显式设置；恢复输入及 Build 写入策略仍会限制保存。 |
+
+选择顺序为：显式传入 `backend` → `KSADK_LTM_BACKEND` → 已绑定 `KSMEM_MEMORY_ID` 的 `sdk` → `MEM0_BASE_URL`、`MEM0_API_KEY`、`MEM0_MEMORY_ID` 全部非空的 `mem0` → `local`。只设置部分 mem0 变量不会自动切换后端。KSmem 场景 ID 按 `KSADK_LTM_SCENE_ID` → `KSADK_KSMEM_SCENE_ID` → `KSMEM_SCENE_ID` → `_sys_general` 选择。
+
+```python
+import json
+from ksadk.memory.service import LongTermMemoryService
+
+service = LongTermMemoryService.from_env()
+service.save_event_strings(
+    user_id="example-user",
+    event_strings=[json.dumps({"role": "user", "parts": [{"text": "偏好简短说明"}]})],
+)
+entries = service.search_entries(user_id="example-user", query="说明偏好")
+```
+
+自定义 HarnessSpec 可通过 `memory_policy=MemoryPolicy(enabled=True, scopes=("user",), provider_ref="mem0")` 选择 provider。`MemoryPolicy` 从 `ksadk.harness.spec` 导入；凭证仍取自环境变量。禁用策略不会装配 provider；未知 provider 或缺失必需 mem0 连接配置会明确失败，不静默改用本地库。
+
+普通 Runtime 的受支持记忆召回和保存使用线程执行同步后端 I/O。Responses 发出终态后最多等待 10 秒完成事件流收尾；记忆自动保存属于 best-effort，不把对话完成当作远端已抽取且可检索的确认。调用记忆工具后仍应检查结果中的失败状态。
+
+升级时保留原 backend、数据库路径、index、Agent/User 身份及资源配置，即可沿用既有记忆。SDK 不删除旧记录，也不自动把 SQLite/KSmem 数据迁入 mem0；切换后端后应单独规划迁移与回滚。首次接入新后端前先在测试环境确认用户隔离和失败语义。
+
 ## 环境变量
 
 常见变量：
@@ -142,7 +183,7 @@ config:
 
 ## 多知识库资源绑定
 
-0.8.9 候选支持在一个 knowledge-base 资源配置中通过 `additionalDatasetIds` 添加最多 9 个 dataset。主 dataset 使用 `binding.resource.id`，附加 ID 不得重复；`additionalRetrievals` 的键必须来自附加列表，可用 `customInstruction` 提供各数据集的检索指引。此对象属于资源插件的 `config`，不作为模型工具参数传入；连接和鉴权仍由部署环境配置。省略新增字段时保留已有单知识库配置摘要。
+从 0.8.9 起支持在一个 knowledge-base 资源配置中通过 `additionalDatasetIds` 添加最多 9 个 dataset。主 dataset 使用 `binding.resource.id`，附加 ID 不得重复；`additionalRetrievals` 的键必须来自附加列表，可用 `customInstruction` 提供各数据集的检索指引。此对象属于资源插件的 `config`，不作为模型工具参数传入；连接和鉴权仍由部署环境配置。省略新增字段时保留已有单知识库配置摘要。
 
 ```json
 {

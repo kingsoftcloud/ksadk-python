@@ -205,6 +205,7 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
                     "SessionContractVersion": 2,
                     "SupportsEpoch": True,
                     "SupportsSnapshot": True,
+                    "Timeline": True,
                 },
                 **presentation_capabilities,
                 "Attachments": True,

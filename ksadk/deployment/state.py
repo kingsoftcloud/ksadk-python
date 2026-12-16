@@ -6,6 +6,7 @@
 
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Dict, Optional
 
 import yaml
@@ -39,8 +40,13 @@ def save_state(project_dir: Path, data: Dict[str, Any]) -> None:
     if "updated_at" not in data:
         data["updated_at"] = datetime.now().isoformat()
 
-    with open(state_file, "w", encoding="utf-8") as f:
+    # 更新调用地址时若写入中断，仍需保留首次创建返回的 ID。
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=project_dir, prefix=STATE_FILE_NAME, delete_on_close=False
+    ) as f:
         yaml.dump(data, f, default_flow_style=False, allow_unicode=True)
+        f.close()
+        Path(f.name).replace(state_file)
 
 
 def update_state(project_dir: Path, updates: Dict[str, Any]) -> Dict[str, Any]:

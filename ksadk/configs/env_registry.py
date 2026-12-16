@@ -470,6 +470,12 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
     ),
     EnvVarSpec("KSADK_LTM_REGION", "memory", "Long-term-memory region.", "cn-beijing-6"),
     EnvVarSpec("KSADK_LTM_SCENE_ID", "memory", "Long-term-memory scene id.", "_sys_general"),
+    EnvVarSpec("KSADK_KSMEM_SCENE_ID", "memory", "KSmem scene id fallback after KSADK_LTM_SCENE_ID."),
+    EnvVarSpec("KSMEM_SCENE_ID", "memory", "Platform KSmem scene id fallback."),
+    EnvVarSpec("MEM0_BASE_URL", "memory", "Mem0 gateway base URL; required with API key and memory id.", sensitive=True),
+    EnvVarSpec("MEM0_API_KEY", "memory", "Mem0 gateway API credential.", sensitive=True),
+    EnvVarSpec("MEM0_MEMORY_ID", "memory", "Mem0 instance id; required for the mem0 backend."),
+    EnvVarSpec("MEM0_USER_ID", "memory", "Mem0 user id fallback when the invocation supplies no user id."),
     EnvVarSpec("KSADK_LTM_SCHEME", "memory", "Long-term-memory API scheme.", "https"),
     EnvVarSpec(
         "KSADK_LTM_SECRET_KEY", "memory", "Long-term-memory API secret key.", sensitive=True

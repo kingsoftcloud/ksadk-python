@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import time
 import uuid
 from typing import Any, AsyncIterator, Callable, Dict, Mapping, Optional, Sequence
@@ -17,6 +19,37 @@ from ksadk.conversations.runtime_stream_events import _iter_conversation_turn_ev
 from ksadk.runtime.conversation_execution import iter_runtime_conversation_semantic_events
 from ksadk.runtime.executor import RuntimeExecutor, RuntimeStartPreparation
 from ksadk.runtime.launch import RuntimeLaunchContext
+
+logger = logging.getLogger(__name__)
+
+#: 终态事件已下发后，等待生产侧收尾（记忆写入等）的上限秒数。
+_TURN_TAIL_TIMEOUT_SECONDS = 10.0
+
+
+async def _drain_events(events: AsyncIterator[Any]) -> None:
+    """读空一条事件流，使其生成器 ``async for ... else`` 的收尾分支得以执行。"""
+
+    async for _ in events:
+        pass
+
+
+async def _drain_events_with_timeout(events: AsyncIterator[Any], *, event_name: str) -> None:
+    try:
+        await asyncio.wait_for(_drain_events(events), timeout=_TURN_TAIL_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning(
+            "runtime stream did not finish within %.0fs after %s",
+            _TURN_TAIL_TIMEOUT_SECONDS,
+            event_name,
+        )
+        aclose = getattr(events, "aclose", None)
+        if callable(aclose):
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001
+                logger.debug("failed to aclose timed-out runtime stream", exc_info=True)
+    except Exception:  # noqa: BLE001 - terminal event already yielded to caller
+        logger.warning("runtime stream tail failed after %s", event_name, exc_info=True)
 
 
 async def stream_conversation_turn(
@@ -637,6 +670,7 @@ async def _stream_responses_semantic_events(
                 error={"message": event.get("message") or "Agent 运行失败"},
             )
             yield _response_sse("response.failed", failed_payload)
+            await _drain_events_with_timeout(events, event_name="response.failed")
             return
 
         if event_type == "cancelled":
@@ -653,6 +687,7 @@ async def _stream_responses_semantic_events(
                 skill_eval_result=event.get("skill_eval_result"),
             )
             yield _response_sse("response.cancelled", cancelled_payload)
+            await _drain_events_with_timeout(events, event_name="response.cancelled")
             return
 
         if event_type == "completed":
@@ -723,6 +758,10 @@ async def _stream_responses_semantic_events(
                 ),
             )
             yield _response_sse("response.completed", final_payload)
+            # 本轮收尾（长期记忆写入与 handle 关闭）位于 iter_runtime_conversation_events
+            # 的 `async for ... else`；提前 return 会 aclose 生成器跳过 else，
+            # 因此必须读完剩余事件。超时兜底，避免异常流拖住 SSE 连接。
+            await _drain_events_with_timeout(events, event_name="response.completed")
             return
 
     if not lifecycle_started:

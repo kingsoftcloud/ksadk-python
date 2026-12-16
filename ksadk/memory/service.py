@@ -35,6 +35,12 @@ def resolve_ltm_backend(backend: str | None = None) -> str:
         return configured
     if str(os.environ.get(KSMEM_MEMORY_ID_ENV) or "").strip():
         return "sdk"
+    if (
+        str(os.environ.get("MEM0_BASE_URL") or "").strip()
+        and str(os.environ.get("MEM0_API_KEY") or "").strip()
+        and str(os.environ.get("MEM0_MEMORY_ID") or "").strip()
+    ):
+        return "mem0"
     return "local"
 
 
@@ -111,6 +117,13 @@ class LongTermMemoryService:
                 "base_url": os.environ.get("KSADK_LTM_HTTP_URL", ""),
                 "token": os.environ.get("KSADK_LTM_HTTP_TOKEN", ""),
             }
+        elif resolved_backend == "mem0":
+            backend_config = {
+                "api_key": os.environ.get("MEM0_API_KEY", ""),
+                "memory_id": os.environ.get("MEM0_MEMORY_ID", ""),
+                "user_id": os.environ.get("MEM0_USER_ID", ""),
+                "base_url": os.environ.get("MEM0_BASE_URL", ""),
+            }
         elif resolved_backend == "sdk":
             connection = resolve_aicp_connection("KSADK_LTM")
             backend_config = {
@@ -133,7 +146,12 @@ class LongTermMemoryService:
                 "scheme": connection["scheme"],
                 "namespace": resolve_ltm_namespace(),
                 "agent_id": os.environ.get("KSADK_LTM_AGENT_ID", ""),
-                "scene_id": os.environ.get("KSADK_LTM_SCENE_ID", "_sys_general"),
+                "scene_id": (
+                    os.environ.get("KSADK_LTM_SCENE_ID")
+                    or os.environ.get("KSADK_KSMEM_SCENE_ID")
+                    or os.environ.get("KSMEM_SCENE_ID")
+                    or "_sys_general"
+                ),
             }
 
         return cls(
@@ -149,6 +167,11 @@ class LongTermMemoryService:
         return bool(
             str(os.environ.get("KSADK_LTM_BACKEND", "")).strip()
             or str(os.environ.get(KSMEM_MEMORY_ID_ENV, "")).strip()
+            or (
+                str(os.environ.get("MEM0_BASE_URL", "")).strip()
+                and str(os.environ.get("MEM0_API_KEY", "")).strip()
+                and str(os.environ.get("MEM0_MEMORY_ID", "")).strip()
+            )
         )
 
     def _resolve_backend(self) -> BaseLongTermMemoryBackend:

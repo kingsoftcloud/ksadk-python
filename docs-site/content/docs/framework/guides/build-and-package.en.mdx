@@ -12,6 +12,74 @@ uv run --extra dev python -m twine check dist/*
 make public-review
 ```
 
+## Deploy and manage a code MCP service
+
+Create `server.py` in a separate directory. Configure cloud credentials and a region, then build, preview and deploy. Public access is enabled by default. For private access only, disable public access and specify a VPC, subnet and security group.
+
+```python
+from fastmcp import FastMCP
+
+mcp = FastMCP("store-tools")
+
+@mcp.tool
+def subtotal(quantity: int, unit_price: int) -> int:
+    """Return the line total in cents."""
+    return quantity * unit_price
+```
+
+```bash
+ksadk mcp build .
+ksadk mcp deploy . --name store-tools --dry-run
+ksadk mcp deploy . --name store-tools
+ksadk mcp status
+ksadk mcp list --page 1 --size 20
+```
+
+The first Code deployment creates a console resource. A dry run only previews the request. A matching uploaded artifact can be reused. Pass `--no-cache` to rebuild. Set runtime variables as string pairs in the project YAML under `env_vars`. The archive excludes project configuration and `.env`.
+
+The build reports tools found by the runtime probe. When the project dependencies are unavailable locally, static detection can identify decorated functions in the configured entry file. After deployment, check the service tool names with `ksadk mcp status`. Use a client with the service’s MCP API key for tool calls.
+
+- In the project directory, `status` reads the local record. Elsewhere, pass an ID or name to `ksadk mcp status`. Use the ID for duplicate names. Wait for `CREATE_SUCCESS` and use the MCP URL from the service details to call tools.
+- `list` defaults to code services in the console. Use `ksadk mcp list --source engine` for older deployments. Containers still use Engine. Console code services do not support in-place updates or `--enable-auth`.
+- `--management-endpoint` overrides console management requests for one command. Repeat the option for later operations that need the same endpoint. Tool calls use the service URL.
+- Preview a deletion with `ksadk mcp delete ID --dry-run`. Check the ID before confirming `ksadk mcp delete ID`. A real deletion with JSON output requires `--yes`.
+
+### Manage the same service from Python
+
+Upload the code package with `ksadk mcp build . --push` and replace the example path with a KS3 ZIP path you can read. Configure `KSYUN_ACCESS_KEY` and `KSYUN_SECRET_KEY`. The SDK, CLI and console use the same MCP ID in the same account and region.
+
+```python
+import asyncio
+
+from ksadk.api import AgentEngineClient
+
+
+async def main():
+    async with AgentEngineClient(region="cn-beijing-6") as client:
+        service = await client.create_mcp({
+            "name": "store-tools",
+            "artifact_type": "Code",
+            "artifact_path": "ks3://example-bucket/mcps/store-tools/code.zip",
+        })
+        mcp_id = service["mcp_id"]
+        print(mcp_id, service["status"])
+        print((await client.get_mcp(mcp_id))["status"])
+        print((await client.list_mcps(page=1, page_size=20))["total"])
+
+
+asyncio.run(main())
+```
+
+Each call to `create_mcp` submits a new request. Save the ID and wait for the status to change from `CREATING` to `CREATE_SUCCESS`. If the request times out, check the list before retrying.
+
+- `await client.get_mcp_by_name("store-tools")` returns `None` for a missing name. Use the ID for duplicate names. After checking the target, use `await client.delete_mcp(mcp_id)` to delete it.
+- Code creation, listing and name lookup default to the console. Calling `update_mcp` on a console code service raises an error. Containers and existing Engine services still use Engine. Use `await client.list_mcps(source="engine")` to list legacy services or set `mcp_source="engine"` on the client.
+- Set `mcp_management_endpoint` on the client if the management endpoint differs from Engine. Otherwise an explicit `base_url` takes precedence. Use the same region across clients.
+
+## Verify the source of a Code deployment
+
+Check `ksadk/BUILD-INFO.json` in the ZIP. When the import name differs from the distribution name, the builder looks for a unique owning distribution. This covers `ksadk_runtime_common` and installations of `agentengine-sdk-python`. Missing or ambiguous ownership leaves the source unknown and allows the build to continue.
+
 ## Web UI Artifacts
 
 The `ksadk-python` wheel ships `ksadk/server/static` and
@@ -107,9 +175,9 @@ does not enter the public repository, sdist, or wheel.
 
 Official PyPI releases run through `.github/workflows/publish-pypi.yml`,
 triggered by a GitHub Release `published` event or `workflow_dispatch`. The
-workflow runs `make public-preflight`, which synchronizes the pinned
-`ksadk-web` static payload (select another published version via the
-`ksadk_web_version` input) and validates the reviewed Studio static payload,
+workflow runs `make public-preflight-publish` for a full release. It synchronizes
+the pinned `@kingsoftcloud/ksadk-web@0.3.26` static assets, checks the
+`ksadk_web_version` input against the source manifest and validates the Studio build,
 then uploads through OIDC Trusted Publishing without relying on a long-lived
 PyPI token. The gate rejects any editable Studio React / TypeScript source.
 

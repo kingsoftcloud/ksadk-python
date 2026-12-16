@@ -19,7 +19,11 @@ from ksadk.runtime_context import PlatformIdentityContext
 from ksadk.server.factory import get_runtime_execution, get_state
 from ksadk.sessions import SessionEvent
 from ksadk.sessions.base import CheckpointEventQuery, SessionEventQuery
-from ksadk.sessions.errors import CheckpointScanRestartRequired, SessionBackendUnavailable
+from ksadk.sessions.errors import (
+    CheckpointScanRestartRequired,
+    HistoryReloadRequired,
+    SessionBackendUnavailable,
+)
 from ksadk.sessions.in_memory import InMemorySessionService
 
 from ..invocation_identity import resolve_trusted_invocation_identity
@@ -28,6 +32,7 @@ from .common import (
     _action_response,
     _ensure_session,
 )
+from .history_items import read_item_page, supports_timeline
 from .models import (
     CreateSessionActionRequest,
     ListSessionCheckpointsActionRequest,
@@ -358,7 +363,10 @@ async def list_session_events_action(
             "BeforeSeqId": request.BeforeSeqId,
             "CheckpointIds": request.CheckpointIds,
             "EventTypes": request.EventTypes,
-            "HistoryViews": ["items-v1"],
+            "HistoryViews": (
+                ["items-v1", "timeline-v1"] if not is_live and supports_timeline(service, session_id)
+                else ["items-v1"]
+            ),
             "HistoryEpoch": epoch,
             "SnapshotSeqId": snapshot_seq,
             "PersistenceDegraded": is_live,
@@ -429,9 +437,13 @@ async def list_session_messages_action(
     )
     snapshot_seq = (request.SnapshotSeqId if request.SnapshotSeqId is not None
                     else newest_seq)
-    if request.HistoryView == "items-v1":
-        from .history_items import read_item_page
-
+    if request.HistoryView in ("items-v1", "timeline-v1"):
+        if request.HistoryView == "timeline-v1" and (
+            is_live or not supports_timeline(service, request.SessionId)
+        ):
+            if request.ItemCursor is not None or request.ContentSeqId is not None:
+                raise HistoryReloadRequired("Timeline history source changed")
+            request = request.model_copy(update={"HistoryView": "items-v1"})
         data = await read_item_page(
             request, service, epoch, newest_seq, invocation_identity.tenant_id,
         )
@@ -440,7 +452,6 @@ async def list_session_messages_action(
             invocation_identity=invocation_identity, history_only=True,
         )
         if _history_identity(service, current) != (epoch, is_live):
-            from ksadk.sessions.errors import HistoryReloadRequired
             raise HistoryReloadRequired("History source changed during item read")
         return _action_response("ListSessionMessages", {
             **data, "PersistenceDegraded": is_live,
@@ -461,13 +472,11 @@ async def list_session_messages_action(
                 result = await _project_session_message_page(
                     request, service, invocation_identity, epoch, is_live, snapshot_seq)
             if _history_identity(service, session) != (epoch, is_live):
-                from ksadk.sessions.errors import HistoryReloadRequired
                 raise HistoryReloadRequired("History source changed during projection")
             return result["Data"]
 
         body = await cache_for(service).read(key, produce)
         if _history_identity(service, session) != (epoch, is_live):
-            from ksadk.sessions.errors import HistoryReloadRequired
             raise HistoryReloadRequired("History source changed during read")
         # Each request keeps its own envelope/request id. The immutable Data
         # bytes are serialized once, rather than encoding the same MiB of

@@ -11,12 +11,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS_ROOT_URL = "https://kingsoftcloud.github.io/ksadk-python/"
 DOCS_CONTENT_ROOT = ROOT / "docs-site" / "content" / "docs"
 ZH_DOC_URLS = {
+    f"{DOCS_ROOT_URL}cn/docs/framework/guides/memory-knowledge/",
+    f"{DOCS_ROOT_URL}cn/docs/framework/guides/upgrade-0-8-10/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/quickstart/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/why-ksadk/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/architecture/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/comparison/",
     f"{DOCS_ROOT_URL}cn/docs/framework/guides/observability-tracing/",
     f"{DOCS_ROOT_URL}cn/docs/framework/guides/cloud-deployment/",
+    f"{DOCS_ROOT_URL}cn/docs/framework/guides/build-and-package/",
     f"{DOCS_ROOT_URL}cn/docs/framework/guides/hosted-ui-events/",
     f"{DOCS_ROOT_URL}cn/docs/framework/guides/agentkit-local-studio/",
     f"{DOCS_ROOT_URL}cn/docs/framework/guides/channel-connector/",
@@ -32,12 +35,15 @@ ZH_DOC_URLS = {
     f"{DOCS_ROOT_URL}cn/docs/references/agent-web-api/",
 }
 EN_DOC_URLS = {
+    f"{DOCS_ROOT_URL}en/docs/framework/guides/memory-knowledge/",
+    f"{DOCS_ROOT_URL}en/docs/framework/guides/upgrade-0-8-10/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/quickstart/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/why-ksadk/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/architecture/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/comparison/",
     f"{DOCS_ROOT_URL}en/docs/framework/guides/observability-tracing/",
     f"{DOCS_ROOT_URL}en/docs/framework/guides/cloud-deployment/",
+    f"{DOCS_ROOT_URL}en/docs/framework/guides/build-and-package/",
     f"{DOCS_ROOT_URL}en/docs/framework/guides/hosted-ui-events/",
     f"{DOCS_ROOT_URL}en/docs/framework/guides/agentkit-local-studio/",
     f"{DOCS_ROOT_URL}en/docs/framework/guides/channel-connector/",

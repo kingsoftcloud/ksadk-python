@@ -193,3 +193,21 @@ def test_explicit_config_wins_over_scanning(tmp_path: Path) -> None:
     _write(tmp_path / "tests" / "test_x.py", FASTMCP_SERVER)
 
     assert _detect(tmp_path) == "mcp_server.py"
+
+
+def test_configured_entry_keeps_decorated_tools_without_importing(tmp_path: Path) -> None:
+    _write(tmp_path / "agentengine.yaml", "type: mcp\nentry_point: src/shop.py\n")
+    _write(
+        tmp_path / "src/shop.py",
+        "raise RuntimeError('no imports during detection')\n"
+        "@mcp.tool\ndef subtotal(): pass\n@mcp.tool()\nasync def tax(): pass\n",
+    )
+    detection = MCPDetector(str(tmp_path)).detect()
+    assert detection.entry_point == "src/shop.py"
+    assert detection.tools == ["subtotal", "tax"]
+
+
+def test_configured_entry_does_not_scan_outside_the_project(tmp_path: Path) -> None:
+    _write(tmp_path / "external.py", "@mcp.tool\ndef external(): pass\n")
+    _write(tmp_path / "app/ksadk.yaml", "type: mcp\nentry_point: ../external.py\n")
+    assert MCPDetector(str(tmp_path / "app")).detect().tools == []

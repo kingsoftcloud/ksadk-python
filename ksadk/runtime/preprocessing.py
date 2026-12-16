@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -121,7 +122,8 @@ async def prepare_runtime_start(request: StartRequest, runner: Any) -> PreparedR
         request.metadata[CONVERSATION_PREPROCESSING_METADATA_KEY] = {
             **original, "prepared_turn": asdict(prepared),
         }
-    ambient_contexts = _build_runner_ambient_contexts(
+    ambient_contexts = await asyncio.to_thread(
+        _build_runner_ambient_contexts,
         runner=runner,
         user_id=prepared.user_id or request.user_id,
         user_input=prepared.user_input,

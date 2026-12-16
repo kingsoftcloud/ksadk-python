@@ -10,11 +10,27 @@ from jsonschema import Draft202012Validator
 
 from ksadk.interaction.display_values import submission_display_value
 from ksadk.runtime import ResumePayload
-from ksadk.studio.contracts import RunStatus
+from ksadk.studio.contracts import RunEvent, RunStatus
 from ksadk.studio.errors import StudioError
 
 if TYPE_CHECKING:
     from ksadk.studio.run_service import StudioRunService
+
+
+def closed_interaction_ids(events: list[RunEvent]) -> set[str]:
+    return {
+        str(
+            event.data.get("interactionId")
+            or event.data.get("interaction_id")
+            or event.data.get("approvalId")
+            or ""
+        )
+        for event in events
+        if event.type in {
+            "a2ui.action", "interaction.resolved", "approval.resolved",
+            "interaction.cancelled", "interaction.canceled", "interaction.expired",
+        }
+    }
 
 
 async def submit_interaction_locked(
@@ -57,6 +73,11 @@ async def submit_interaction_locked(
         # A receipt replay is read-only. The run may already be waiting
         # for a different interaction; never clear that newer wait state.
         return dict(prior.data.get("receipt") or {})
+
+    # A different request may be keeping this run in WAITING_INPUT. An
+    # expiration or external resolution need not have an a2ui.action receipt.
+    if interaction_id in closed_interaction_ids(events):
+        raise StudioError("INTERACTION_ALREADY_RESOLVED", "该交互已结束", status_code=409)
 
     interaction = next(
         (

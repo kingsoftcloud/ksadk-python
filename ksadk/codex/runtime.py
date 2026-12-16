@@ -387,9 +387,14 @@ class CodexRuntimeAdapter(RuntimeAdapter):
                 if thread.goal_mode
                 else await self._client.interrupt_active_turn(thread.thread_id)
             )
-            if not interrupted and thread.__dict__.get("_recovery") is None:
+            if (not interrupted and not thread.interrupted
+                    and thread.__dict__.get("_recovery") is None):
                 # 无活跃 handle 可 interrupt(竞态:turn 刚好结束)→ 视为未在运行。
                 return CancelResult.NOT_RUNNING
+            # The native stream can finish draining our interrupt before the
+            # RPC looks up its active handle. Its acknowledged interruption is
+            # still a successful cancel: Kernel must close the pending waiter
+            # and persist CANCELLED instead of leaving an INTERRUPTED run open.
             # 被中断的 session 不持久化(goal-09 契约 1)。
             self._do_not_persist.add(thread_id)
             thread.done = True

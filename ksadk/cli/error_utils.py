@@ -424,7 +424,10 @@ def cli_error_from_exception(
             )
         error_code = "resolution_error"
         exit_code = EXIT_CODE_RESOLUTION
-    elif code == 404 and _matches_resource_not_found(msg_lower, args, resource="mcp"):
+    elif (code == 404 and _matches_resource_not_found(msg_lower, args, resource="mcp")) or (
+        details.get("service") == "mcp_console"
+        and (code == 404 or details.get("http_status") == 404)
+    ):
         summary = "未找到 MCP。"
         hints.append(
             "请确认 MCP 名称/ID 是否正确，可先执行 `agentengine mcp list` 查看已部署 MCP。"
@@ -439,6 +442,15 @@ def cli_error_from_exception(
         )
         error_code = "resolution_error"
         exit_code = EXIT_CODE_RESOLUTION
+    elif details.get("service") == "mcp_console" and (
+        code in {401, 403}
+        or details.get("http_status") in {401, 403}
+        or details.get("remote_error_code") == "MissingCredentials"
+        or _looks_like_missing_cloud_credentials(details, msg_lower)
+        or _looks_like_invalid_cloud_credentials(details, msg_lower)
+        or _looks_like_runtime_permission_error(details, msg_lower, code)
+    ):
+        return auth_error(message=summary, details=details, context=context, argv=argv)
     elif _looks_like_missing_cloud_credentials(details, msg_lower):
         return auth_error(
             message="未检测到金山云 AK/SK。",

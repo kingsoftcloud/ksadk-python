@@ -862,6 +862,27 @@ class ResilientSessionService(BaseSessionService):
             self._clean_read_unavailable()
         return result
 
+    def supports_history_timeline(self, session_id: str) -> bool:
+        return (session_id not in self._dirty_session_ids
+                and session_id not in self._deleted_session_ids
+                and callable(getattr(self.primary, "get_history_reasoning_events", None)))
+
+    async def get_history_reasoning_events(self, session_id: str, *args):
+        if not self.supports_history_timeline(session_id):
+            from ksadk.sessions.errors import HistoryReloadRequired
+
+            raise HistoryReloadRequired("Reasoning history source changed")
+        ok, result = await self._call_primary("get_history_reasoning_events", session_id, *args)
+        if not ok:
+            self._clean_read_unavailable()
+        return result
+
+    async def has_history_timeline_events(self, session_id: str, before: int) -> bool:
+        ok, result = await self._call_primary("has_history_timeline_events", session_id, before)
+        if not ok:
+            self._clean_read_unavailable()
+        return result
+
     async def get_message_event_window(
         self, session_id: str, *, limit: int, from_start: bool = False,
         after_seq_id: int | None = None, before_seq_id: int | None = None,

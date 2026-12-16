@@ -7,6 +7,10 @@ AG-UI 是流式交互 transport，A2UI 是组件与用户 action 的表示；两
 框架 checkpoint。本文面向 0.8.7，安装与双持久化配置见
 [功能接入与配置](/cn/docs/framework/guides/integration-0-8-7/)。
 
+## A2A 调用卡片
+
+启用 Kernel 且声明 AgentBlock 展示能力的运行时，其 A2A 调用卡片可在 AG-UI 实时对话中显示，刷新后也可从历史恢复。SDK 内置页面自动协商展示能力，将文字、思考、工具和远程卡片交给同一个事件投影处理；不需要新增环境变量。普通 AG-UI 客户端和无 Kernel Agent 继续使用原有展示方式。
+
 ## 最小可运行表单
 
 安装 `ksadk[langgraph,agui]`。入口 `agent.py` 使用原生 LangGraph 和显式业务 Schema，
@@ -109,11 +113,61 @@ generate_ui = build_ksadk_a2ui_tool({
 | AG-UI | `ag-ui-protocol==1.0.0`；协商协议 `1.0` | 安装 `agui` extra，读取 bootstrap，再选择 `/agentengine/agui` 等声明入口。 |
 | LangGraph bridge | `ag-ui-langgraph==0.0.47`、`copilotkit==0.1.96` | 由 SDK 装配，不直接依赖 bridge 的私有 graph 属性。 |
 | A2UI toolkit | `ag-ui-a2ui-toolkit==0.0.4` | 使用 SDK compatibility helper，保持模型调用在活动事件循环。 |
-| Web companion | `@kingsoftcloud/ksadk-web@0.3.18` | 核对实际前端资源；托管共享 UI 需另行部署兼容版本。 |
+| Web companion | `@kingsoftcloud/ksadk-web@0.3.26` | 核对实际前端资源；托管共享 UI 需另行部署兼容版本。 |
 
 原有 Responses 客户端仍可保留；自建客户端应按 bootstrap 协商，不能假定所有 Agent 都启用
 AG-UI。提交交互使用服务端返回的 `RunId`、`InteractionId`、`ExpectedRevision` 和幂等键；
 不要把输入 JSON 当作普通聊天消息重发，也不要在不确定是否已受理时重新入队原任务。
+
+## 本地验证两次审批和断线恢复
+
+在 KsADK-Web 源码目录安装依赖并执行 `npm run build:ksadk`。回到 Python SDK 源码目录，
+用实际构建目录替换下方路径。示例启动本机随机端口上的 KsADK Host，使用确定性的 LangGraph
+和临时会话目录，不需要模型或云端凭据。
+
+```sh
+uv run --extra langgraph --extra agui python -m scripts.demo_session_recovery \
+  --web-dist /path/to/ksadk-web/dist-ksadk --long
+```
+
+1. 打开终端打印的本机地址，新建对话，发送任意样例文字。同意写入临时回执。
+2. 看到 `save_review` 完成后刷新页面。长模式会替换同一条进度 72 次，随后请求生成摘要。
+3. 在第二次审批时再刷新，确认只显示当前请求。拒绝生成摘要，核对已保留回执的回复。
+4. 重新打开会话并加载更早的消息。应只有一次工具写入、一条最终回复和一条用户输入。
+   另开新对话直接拒绝首次审批，应没有写入。按 Ctrl+C 退出后清除本次临时目录。
+
+交互等待期间，带 `interaction_id` 的 `run.interrupted` 由对应审批接管。处理重复回执时
+保持原请求身份和幂等键。审批拒绝后可继续生成回复，取消则以运行的取消事件为准。
+此示例只验证浏览器重连。跨进程恢复仍需单独验证会话存储和框架 checkpoint。
+
+### KsADK 事件与兼容字段
+
+本地 `SubmitInteraction` 通过 `SessionId`、`RunId`、`InteractionId` 和
+`ExpectedRevision` 指定待处理项。HTTP 202 表示命令已入队，客户端应保留
+`Data.command_id`，继续观察 `interaction.resolved` 或该命令的
+`control.command_rejected` 事件。按原参数和 `IdempotencyKey` 重试会得到
+`duplicate` 回执，仍须核对原命令的执行结果。用同一个键更改决定会返回 HTTP 409。
+
+刷新时，从已获授权的会话历史中读取 `control.command_accepted`。当
+`command_type=submit_interaction` 时，新增的可选字段 `payload.interaction_submission`
+只包含 `run_id`、`interaction_id`、`expected_revision`。三者与当前会话的请求精确匹配时，
+将该项显示为已受理。按 `message_id` 关联 `control.message_claimed` 可显示处理中。
+即使收到 `control.message_completed`，仍须等待交互结果。仅当对应的命令被明确拒绝时，
+允许用户更正并以新键提交。旧事件没有目标字段或修订号为空时，不能按标题猜测关联。
+该字段不包含答复内容或授权引用，现有会话鉴权、请求体和环境变量保持不变。
+
+| Python Host 提供的数据 | Web 客户端的处理 |
+| --- | --- |
+| Responses 的 `mcp_approval_request` | 保留标准 `id`、`name` 和 JSON 字符串 `arguments`。KsADK 扩展 `run_id` 关联原运行，`risk` 和 `previewTruncated` 提示风险和预览不完整。缺少扩展字段时仍可读取原格式。 |
+| 需要审批时的前台响应 | 流式请求收到审批条目后以 `response.incomplete` 暂停。非流式请求在 `status=incomplete` 时从 `output` 读取审批条目。等候决定期间不要将该状态记为失败。 |
+| `conversation.item.plan/v1` | 文本计划按 `operation` 追加或替换。可选的 `payload.steps` 是当前回合的完整步骤列表，元素为 `step` 与 `status`，状态为 `pending`、`inProgress` 或 `completed`。空列表清除该计划。计划条目完成不会结束运行。 |
+
+本地 Responses 兼容入口用 `previous_response_id` 关联原响应，提交
+`mcp_approval_response` 时传入 `approval_request_id` 和布尔值 `approve`。
+找不到请求、身份冲突、审批已失效或决定无效时，重新读取会话和待处理项。
+无效决定会返回校验错误，流式失败会产生 `response.failed`。
+沿用原有鉴权和会话权限，运行 ID 不能代替授权。演示程序自行设置本地会话和 checkpoint，
+不需要修改用户环境变量。
 
 ## 云端 AG-UI 与 MCP OAuth
 
@@ -147,3 +201,5 @@ OAuth 等待不通过普通 `resume` 表单提交。连接中断后，用相同 
 此设置只改变能力接口的 `HostedChat.PreferredTransport`，不会关闭 AG-UI、Kernel、表单或 OAuth 接口。Web 必须包含“表单恢复入口独立于聊天首选协议”的配套改动，才能在切换后继续提交原 AG-UI 表单。正在运行的任务继续按原任务 ID 订阅，OAuth 仍由原等待点恢复；不会把失败请求自动重发到另一协议。
 
 重启 Pod 本身可能中断连接。运行中任务跨 Pod 恢复仍要求已经配置持久化 session、Kernel 和框架 checkpoint；这个变量不增加或替代持久化能力。恢复默认时删除变量并重新启动 Agent、刷新页面。
+
+自建客户端还需处理思考内容的权威替换快照；字段与作用域见 [AG-UI API](/cn/docs/references/agent-web-api#思考内容的权威快照)。内置 Web 0.3.26 已支持，不应把完整快照重复追加为思考增量。

@@ -82,7 +82,14 @@ async def managed_langgraph_events(runner, native_events):
                     yield event
                 finally:
                     acknowledged.set()
-                    await runtime.notify_event()
+                    # Publication progress prevents a false stall while the
+                    # graph is ahead of its durable consumer. Only actual tool
+                    # facts invalidate the proof lookup; tokens never do.
+                    await runtime.notify_event(proof_changed=(
+                        getattr(event, "item_kind", None) == "tool_call"
+                        and event.event_type in {"item.started", "item.completed", "item.snapshot_replaced"}
+                        and event.source.framework == "langgraph"
+                    ))
         finally:
             task.cancel()
             with suppress(asyncio.CancelledError):
