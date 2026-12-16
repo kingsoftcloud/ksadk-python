@@ -533,6 +533,9 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                 )
             return previous.run_id
         adapter = self._adapter_factory()
+        from ksadk.kernel.conversation_input import conversation_input, validate_chat_enqueue
+
+        validate_chat_enqueue(command, adapter.runtime.runtime_type)
         pending = RunRecord(
             run_id=run_id,
             agent_instance_id=command.agent_instance_id,
@@ -618,13 +621,13 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
             command=command,
             defaults=defaults,
             session_service=self._session_service,
+            runtime_type=adapter.runtime.runtime_type,
         )
 
         conversation_metadata = {}
-        from ksadk.kernel.conversation_input import conversation_input
-
         prepared_conversation = conversation_input(
             command, invocation_identity=invocation_identity, invocation_id=run_id,
+            runtime_type=adapter.runtime.runtime_type,
         )
         if prepared_conversation is not None:
             conversation_metadata[CONVERSATION_PREPROCESSING_METADATA_KEY] = prepared_conversation

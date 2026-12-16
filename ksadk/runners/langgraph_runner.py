@@ -1212,7 +1212,17 @@ class LangGraphRunner(
                 attachments,
                 model_metadata=model_metadata if isinstance(model_metadata, dict) else None,
             )
-            if not self._history_tail_matches_user_content(history, user_content):
+            if (
+                isinstance(user_content, list)
+                and normalized_payload.get("has_current_files")
+                and messages
+                and isinstance(messages[-1], HumanMessage)
+                and self._history_tail_matches_user_content(history, user_input)
+            ):
+                # The persisted text echo is this turn. Upgrade it in place to
+                # the multimodal message instead of sending two user messages.
+                messages[-1] = HumanMessage(content=user_content)
+            elif not self._history_tail_matches_user_content(history, user_content):
                 messages.append(HumanMessage(content=user_content))
             state = {k: v for k, v in normalized_payload.items() if k != "input"}
             state["messages"] = messages
@@ -1252,8 +1262,8 @@ class LangGraphRunner(
             return "\n".join(text_parts).strip()
         return None
 
-    @staticmethod
     def _build_langgraph_human_content(
+        self,
         user_input: str,
         attachments: list[dict[str, Any]],
         *,
@@ -1301,7 +1311,9 @@ class LangGraphRunner(
             if not attachment_uri:
                 continue
 
-            raw = read_attachment_uri_bytes(str(attachment_uri))
+            raw = read_attachment_uri_bytes(
+                str(attachment_uri), owner_scope_ref=self._invocation_identity_scope_ref() or None
+            )
             if not raw:
                 continue
 

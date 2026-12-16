@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import time
+from contextlib import nullcontext
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping, Optional, cast
 
@@ -28,6 +29,7 @@ from ksadk.agui._agent_projection import AGUIProjectionMixin
 from ksadk.agui._agent_resume import AGUIResumeMixin, AguiRootNullUnsupported
 from ksadk.agui._agent_types import _PendingInterrupt, _SharedRuntime, _ThreadRun, _WireState
 from ksadk.agui._input import InvalidAttachment, run_started_input
+from ksadk.conversations.normalize import chat_messages
 from ksadk.conversations.runtime_metadata import (
     _update_session_metadata_after_assistant_turn,
     prime_session_metadata_for_user_turn,
@@ -56,6 +58,7 @@ from ksadk.runtime.adapter import (
 )
 from ksadk.runtime.executor import RuntimeExecutor
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, PlatformIdentityContext
+from ksadk.sessions import bind_session_service
 
 if TYPE_CHECKING:
     from ksadk.sessions import Session
@@ -264,6 +267,8 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
                     continue
                 if runtime_event.event_type == "run.failed" and run.native_submissions:
                     run.interrupted = True
+                if isinstance(runtime_event, RunStarted) and not runtime_event.parent_scope_id:
+                    run.root_scope_id = run.root_scope_id or runtime_event.scope_id
                 persisted = await self._persist(
                     self._event_for_persistence(runtime_event, run),
                     session_id=input.thread_id,
@@ -337,9 +342,9 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
             metadata: dict[str, Any] = {"invocation_id": input.run_id, "transport": "ag-ui"}
             if not self._identity.is_empty:
                 metadata[TRUSTED_IDENTITY_METADATA_KEY] = self._identity.to_payload()
-            if isinstance(content, list):
+            if self._shared.launch_context.runtime_type == "langgraph" or isinstance(content, list):
                 metadata[CONVERSATION_PREPROCESSING_METADATA_KEY] = {
-                    "messages": [{"role": "user", "content": content}],
+                    "messages": chat_messages(content),
                     "model_metadata": forwarded.get("modelMetadata") or {},
                     "model_options": forwarded.get("modelOptions") or {},
                     "request_metadata": {"tool_approval_mode": forwarded.get("toolApprovalMode")},
@@ -359,15 +364,22 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
                 config=request_config,
                 metadata=metadata,
             )
-            handle = await self._shared.executor.start(
-                self._shared.launch_context,
-                request,
-            )
+            # Standalone AG-UI apps may only provide an event store. Write the
+            # canonical user turn to its session, not the process default.
+            service = None
+            if CONVERSATION_PREPROCESSING_METADATA_KEY in metadata:
+                if self._shared.session_service_factory is not None:
+                    service = self._shared.session_service_factory()
+                elif self._shared.event_store_factory is not None:
+                    service = getattr(self._shared.event_store_factory(), "session_service", None)
+            with bind_session_service(service) if service is not None else nullcontext():
+                handle = await self._shared.executor.start(self._shared.launch_context, request)
             # Only adapters which prepared the canonical turn already wrote a user echo.
             conversation = request.metadata.get(CONVERSATION_PREPROCESSING_METADATA_KEY, {})
+            run = _ThreadRun(handle=handle)
             if "prepared_turn" not in conversation:
                 await self._persist_user_input(input, request, handle)
-            run = _ThreadRun(handle=handle)
+                run.root_scope_id = f"ksadk:{input.run_id}"
             self._shared.threads[input.thread_id] = run
             return run, False
 
@@ -567,7 +579,14 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
         restore = getattr(adapter, "restore_interaction_context", None)
         if callable(restore):
             await restore(handle, requests, events)
-        return _ThreadRun(handle=handle, interrupted=True, pending=pending), False
+        root_scope_id = next(
+            (event.scope_id for event in events if isinstance(event, RunStarted)
+             and event.run_id == interrupted.run_id and not event.parent_scope_id),
+            "",
+        )
+        return _ThreadRun(
+            handle=handle, interrupted=True, pending=pending, root_scope_id=root_scope_id,
+        ), False
 
     async def _durable_events(self, session_id: str) -> list[RuntimeEvent]:
         factory = self._shared.event_store_factory

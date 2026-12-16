@@ -90,7 +90,12 @@ async def run_agent_action(
 ):
     invocation_identity = coerce_trusted_invocation_identity(invocation_identity)
     executor, launch_context = get_runtime_execution()
-    if kernel_route_active():
+    resume_input = extract_responses_resume_input(request.ResponsesInput)
+    # A legacy reply is never a new enqueue. Kernel-owned waits still require
+    # SubmitInteraction and cannot be answered by starting another execution.
+    if kernel_route_active() and (
+        resume_input is None or launch_context.runtime_type != "langgraph"
+    ):
         return await _kernel_run_agent_action(request, launch_context, invocation_identity)
     api_format = (request.ApiFormat or "responses").strip().lower()
     requested_user_id = _clean_optional_string(request.UserId)
@@ -111,7 +116,7 @@ async def run_agent_action(
     )
     run_user_id = authorized_session.user_id
     run_session_id = authorized_session.id
-    if not request.Background and extract_responses_resume_input(request.ResponsesInput) is None:
+    if not request.Background and resume_input is None:
         # The local native graph uses the same ledger for foreground legacy
         # requests (notably attachment inputs) as for AG-UI. Hosted and explicit
         # opt-out compositions retain their established admission boundary.
@@ -124,11 +129,8 @@ async def run_agent_action(
             )
     from .local_kernel_control import require_idle_local_session
 
-    await require_idle_local_session(launch_context, run_session_id)
-    resume_input = (
-        extract_responses_resume_input(request.ResponsesInput)
-        if request.ResponsesInput is not None
-        else None
+    await require_idle_local_session(
+        launch_context, run_session_id, legacy_resume=resume_input is not None
     )
     resume_input = await _resolve_checkpoint_resume_input_from_session(
         service=service,

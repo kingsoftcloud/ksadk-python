@@ -80,6 +80,7 @@ from ksadk.model_policy import model_policy_options_for_model
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, PlatformIdentityContext
 from ksadk.session_context import split_session_context
 from ksadk.sessions import SessionEvent, resolve_session_service
+from ksadk.sessions.invocation_identity import identity_scope_ref
 from ksadk.sessions.model_history import read_model_history
 
 logger = logging.getLogger(__name__)
@@ -501,7 +502,9 @@ async def build_run_input(
             provider_ref=provider_ref,
         )
 
-    normalized_messages = _normalized_conversation_messages(messages)
+    normalized_messages = _normalized_conversation_messages(
+        messages, owner_scope_ref=identity_scope_ref(invocation_identity) or None,
+    )
     (
         user_input,
         user_display_input,

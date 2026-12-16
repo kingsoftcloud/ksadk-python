@@ -253,7 +253,9 @@ async def _resolve_runtime_model_metadata(
     return resolved
 
 
-def _normalized_conversation_messages(messages: Sequence[Dict[str, Any]]) -> list[dict[str, Any]]:
+def _normalized_conversation_messages(
+    messages: Sequence[Dict[str, Any]], *, owner_scope_ref: str | None = None,
+) -> list[dict[str, Any]]:
     """把不同入口的 message 形态收敛成统一内部格式。"""
 
     normalized_messages: list[dict[str, Any]] = []
@@ -279,7 +281,9 @@ def _normalized_conversation_messages(messages: Sequence[Dict[str, Any]]) -> lis
                 }
             )
             continue
-        normalized_messages.extend(normalize_kop_messages([message]))
+        normalized_messages.extend(
+            normalize_kop_messages([message], owner_scope_ref=owner_scope_ref)
+        )
     return normalized_messages
 
 

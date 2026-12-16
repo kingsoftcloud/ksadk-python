@@ -36,6 +36,7 @@ class _ThreadRun:
     pending: dict[str, _PendingInterrupt] = field(default_factory=dict)
     native_submissions: dict[str, Any] = field(default_factory=dict)
     cancelled: bool = False
+    root_scope_id: str = ""
 
 
 @dataclass

@@ -247,19 +247,25 @@ def perform_ocr(raw: bytes, mime_type: str, display_name: str) -> dict[str, str]
     return {"text": "", "engine": ""}
 
 
-def build_attachment_results(attachments: List[Dict[str, Any]]) -> list[dict[str, Any]]:
-    return [build_attachment_result(attachment) for attachment in attachments or []]
+def build_attachment_results(
+    attachments: List[Dict[str, Any]], *, owner_scope_ref: str | None = None,
+) -> list[dict[str, Any]]:
+    return [
+        build_attachment_result(attachment, owner_scope_ref=owner_scope_ref)
+        for attachment in attachments or []
+    ]
 
 
 def build_attachment_result(
     attachment: Mapping[str, Any], *, capture_full_text: bool = False,
+    owner_scope_ref: str | None = None,
 ) -> dict[str, Any]:
     display_name = str(attachment.get("display_name") or "uploaded_file")
     mime_type = str(attachment.get("mime_type") or "application/octet-stream")
     transport = str(attachment.get("transport") or "")
     file_uri = str(attachment.get("file_uri") or "")
     size_bytes = attachment.get("size_bytes")
-    raw = _load_attachment_bytes(attachment)
+    raw = _load_attachment_bytes(attachment, owner_scope_ref=owner_scope_ref)
     if size_bytes is None and raw is not None:
         size_bytes = len(raw)
 
@@ -619,7 +625,9 @@ def _with_text(
     return result
 
 
-def _load_attachment_bytes(attachment: Mapping[str, Any]) -> Optional[bytes]:
+def _load_attachment_bytes(
+    attachment: Mapping[str, Any], *, owner_scope_ref: str | None = None,
+) -> Optional[bytes]:
     inline_data = attachment.get("data")
     if attachment.get("transport") == "inline" and inline_data:
         try:
@@ -628,12 +636,10 @@ def _load_attachment_bytes(attachment: Mapping[str, Any]) -> Optional[bytes]:
             return None
         return raw if len(raw) <= _MAX_PROCESS_BYTES else None
 
-    stored_raw = read_attachment_uri_bytes(
-        attachment.get("file_uri"), size_limit=_MAX_PROCESS_BYTES
+    # Resolve bytes under the same trusted owner as the metadata lookup.
+    return read_attachment_uri_bytes(
+        attachment.get("file_uri"), size_limit=_MAX_PROCESS_BYTES, owner_scope_ref=owner_scope_ref
     )
-    if stored_raw is not None:
-        return stored_raw
-    return None
 
 
 def _decode_text_bytes(raw: bytes) -> str:

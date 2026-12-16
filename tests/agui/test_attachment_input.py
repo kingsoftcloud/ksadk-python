@@ -122,7 +122,15 @@ async def test_direct_hook_and_history(service, tmp_path):
     events = [e async for e in agent.run(request("继续", "next"))]
     assert events[-1].type == "RUN_FINISHED"
     assert runner.inputs[-1]["input"] == "继续"
-    assert not runner.inputs[-1].get("current_attachments")
+    follow = graph._prepare_state_with_hook(runner.inputs[-1], "thread-1", [])
+    assert follow["input_parts"] == [{"text": "继续"}]
+    assert follow["input_content"] == [{"type": "input_text", "text": "继续"}]
+    assert not follow["has_current_files"]
+    assert follow["current_attachments"] == follow["current_attachment_results"] == []
+    assert (
+        len([e for e in await service.get_events("thread-1") if e.event_type == "user_message"])
+        == 2
+    )
     assert PNG not in events[0].model_dump_json()
 
 

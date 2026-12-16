@@ -233,19 +233,29 @@ re-downloading.
 </Callout>
 
 
-## LangGraph attachment input over AG-UI and RunAgent
+## LangGraph chat input over AG-UI and RunAgent
 
-In SDKs with this support, both transports prepare a single user message for the current
-attachment turn before calling `ksadk_prepare_state(payload, session_context)`.
-Existing hooks use the same fields across transports.
+In SDKs with this support, RunAgent and AG-UI share SDK conversation preparation for new chat messages.
+Text and attachment turns use the fields below with or without Kernel.
+Existing `ksadk_prepare_state(payload, session_context)` hooks use the same fields across transports.
 
-| Field | Contract for an attachment turn |
+| Field | Contract for a new chat message |
 | --- | --- |
 | `input` | A string that supports `.strip()`. It may contain attachment descriptions and extracted document text. Attachments alone are valid |
 | `input_content` | Ordered `input_text`, `input_image`, and `input_file` blocks. Read `input_text.text` for the user's original text |
 | `input_parts` | SDK parts containing `text`, `inlineData`, or `fileData` |
 | `input_messages` | An array of messages. All parts of this turn belong to one `user` message |
 | `has_current_files` | Whether this turn has new attachments. Previous files may remain in context on follow-ups |
+| `current_attachments`, `current_attachment_results` | This turn's attachments and extraction results. Both lists are empty for text-only turns |
+
+For example, sending `Continue` gives the string `Continue` in `input`,
+`[{"text":"Continue"}]` in `input_parts`, and `[{"type":"input_text","text":"Continue"}]` in `input_content`.
+Use `attachments` and `attachment_results` for historical file context.
+
+Form and approval replies resume the original run. Use AG-UI `resume` or Kernel
+`SubmitInteraction` for the corresponding wait. Legacy checkpoints retain their recovery protocol.
+Local compatibility routes return 409 for a legacy reply that cannot target an active Kernel wait.
+Avoid resending the answer as a new user message.
 
 Custom AG-UI clients can send these ordered parts in the latest user message's `content`.
 Plain chat still accepts a string.
