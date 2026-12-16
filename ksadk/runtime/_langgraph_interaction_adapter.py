@@ -98,9 +98,14 @@ class NativeLangGraphInteractionMixin:
                     for event in events)
         unresolved = {request.interaction_id: request for request in requests}
         restored = {}
+        from ksadk.runners._langgraph_interactions import checkpoint_wait_id, wait_positions
+
+        positions = await wait_positions(self._runner, snapshot, waits)
         for wait in waits:
             native = wait.interrupt
-            matches = []
+
+            scoped_id = checkpoint_wait_id(root, wait, positions.get(wait.task_id, 0))
+            matches = [(scoped_id, 0)] if scoped_id in unresolved else []
             for generation in range(count + 1):
                 public_id = stable_item_id(
                     "langgraph", handle.run_id, "wait", native.native_id,

@@ -130,7 +130,9 @@ class _LangGraphCanonicalStreamMixin:
         if is_checkpoint_resume:
             state = resume_value
         elif is_resume and not is_gateway_approval_resume:
-            state = self._unwrap_resume_value(resume_value)
+            from ksadk.runners._langgraph_interactions import resolve_form_resume
+
+            state = await resolve_form_resume(self, config, resume_value, session_id)
         elif self._has_prepare_state_hook():
             state = self._prepare_state_with_hook(payload, session_id, history)
         else:
