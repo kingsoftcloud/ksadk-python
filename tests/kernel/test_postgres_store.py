@@ -1178,3 +1178,18 @@ async def test_public_run_alias_uses_persisted_admission(pg_store, agui):
     scope = dict(agent_instance_id=start.agent_instance_id, session_id=start.session_id, public_ref=wire)
     assert await resolve_public_run_id(pg_store, tenant_id=start.tenant_id, **scope) == execution_grant_run_id(start)
     assert await resolve_public_run_id(pg_store, tenant_id="foreign-tenant", **scope) is None
+
+
+async def test_project_session_admission_is_scoped_to_the_deployment(pg_store):
+    from dataclasses import replace
+
+    from ksadk.kernel.runtime_config import AgentKernelRuntimeConfig
+    from ksadk.kernel.session_storage import has_session_admission
+
+    config = AgentKernelRuntimeConfig(agent_instance_id=AGENT, driver="postgres", pool=pg_store._pool)
+    assert not await has_session_admission(config, SESSION)
+    await pg_store.accept_command(command("project", "scheduled input"), queue_limit=4)
+    assert await has_session_admission(config, SESSION)
+    assert not await has_session_admission(config, "other-session")
+    for field in ("agent_instance_id", "tenant_id", "session_namespace"):
+        assert not await has_session_admission(replace(config, **{field: "other"}), SESSION)

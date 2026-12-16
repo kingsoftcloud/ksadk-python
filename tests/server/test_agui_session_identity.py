@@ -157,3 +157,78 @@ def test_prepare_rejects_missing_authority_before_session_write(monkeypatch, ide
     response = TestClient(app).post('/agentengine/internal/agui/prepare', headers=identity_headers, json=body('unauth'))
     assert response.status_code == 401
     service.create_session.assert_not_awaited()
+
+
+@pytest.mark.parametrize("owner", ["current-instance", "launch-project"])
+async def test_hosted_followup_and_replay_keep_the_admitted_session(monkeypatch, owner):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ag_ui.core import RunAgentInput
+    from fastapi import HTTPException
+
+    from ksadk.agui import hosted
+    from ksadk.agui.agent import KsadkAGUIAgent
+    from ksadk.conversations.runtime_persistence import ensure_conversation_session
+    from ksadk.kernel import bootstrap, session_storage
+    from ksadk.runtime_context import PlatformIdentityContext
+    from ksadk.server.routes.session_identity import _require_identity_action_session
+
+    monkeypatch.setenv("AGENT_RUNTIME_ID", AGENT)
+    monkeypatch.setenv("AGENT_INSTANCE_ID", "current-instance")
+    config = SimpleNamespace(
+        agent_instance_id="current-instance", authority_mode="hosted",
+        start_request_defaults={"agent_id": AGENT, "legacy_project_name": "launch-project"},
+    )
+    admission = AsyncMock(return_value=True)
+    runtime = SimpleNamespace(config=config)
+    monkeypatch.setattr(session_storage, "has_session_admission", admission)
+    monkeypatch.setattr(bootstrap, "get_agent_kernel_runtime", lambda: runtime)
+    monkeypatch.setattr(hosted, "hosted_runtime", lambda: runtime)
+    executor, launch = _runtime_execution()
+    service = InMemorySessionService()
+    agent = KsadkAGUIAgent(name="launch-project", executor=executor, launch_context=launch,
+                           session_service_factory=lambda: service)
+    agent._identity = PlatformIdentityContext.from_payload({
+        "identity_namespace": "test", "tenant_id": "tenant", "subject_type": "user", "subject_id": "alice",
+    })
+    original = await ensure_conversation_session(
+        agent_id=owner, user_id="user", session_id="original",
+        session_service_provider=lambda: service, invocation_identity=agent._identity,
+    )
+    request = RunAgentInput.model_validate(body(original.id))
+    await agent._authorize_session(request)
+    prepared = await hosted.prepare(agent, request, tenant_id="tenant")
+    assert prepared["agent_id"] == prepared["actions"][0]["body"]["AgentId"] == AGENT
+    assert prepared["actions"][0]["body"]["SessionId"] == original.id
+    assert agent._session.agent_id == owner
+
+    async def read():
+        return await _require_identity_action_session(
+            service, session_id=original.id, agent_id=AGENT, user_id=None,
+            invocation_identity=agent._identity, history_only=True,
+        )
+
+    assert (await read()).user_id == original.user_id
+    if owner == "launch-project":
+        admission.assert_awaited_with(config, "original")
+        admission.return_value = False
+        with pytest.raises(HTTPException) as missing:
+            await read()
+        assert missing.value.status_code == 404
+        with pytest.raises(HTTPException):
+            await agent._authorize_session(request)
+        admission.return_value = True
+        monkeypatch.setenv("AGENT_INSTANCE_ID", "another-instance")
+        with pytest.raises(HTTPException):
+            await read()
+        monkeypatch.setenv("AGENT_INSTANCE_ID", "current-instance")
+    else:
+        admission.assert_not_awaited()
+
+    agent._identity = PlatformIdentityContext.from_payload({**agent._identity.to_payload(), "subject_id": "bob"})
+    with pytest.raises(HTTPException) as wrong_owner:
+        await agent._authorize_session(request)
+    assert wrong_owner.value.status_code == 404
+    with pytest.raises(HTTPException):
+        await read()

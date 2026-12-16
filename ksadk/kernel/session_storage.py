@@ -7,9 +7,26 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from ksadk.kernel.runtime_config import AgentKernelRuntimeConfig
 from ksadk.sessions import resolve_session_backend_config
+from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
 from ksadk.sessions.postgres_service import PostgresSessionService
 from ksadk.sessions.topology import StorageTarget, resolve_persistence_topology
+
+
+async def has_session_admission(config: AgentKernelRuntimeConfig, session_id: str) -> bool:
+    """Check deployment-scoped evidence without loading historical commands."""
+    if config.driver != "postgres":
+        return False
+    async with budgeted_pool_connection(config.pool, session_db_budget()) as connection:
+        return await connection.fetchval(
+            """SELECT EXISTS (
+                SELECT FROM kernel_inbox
+                WHERE agent_instance_id=$1 AND session_id=$2 AND tenant_id=$3
+                  AND session_namespace=$4 AND payload->>'command_type'='enqueue'
+            )""",
+            config.agent_instance_id, session_id, config.tenant_id, config.session_namespace,
+        )
 
 
 def postgres_kernel_enabled() -> bool:
