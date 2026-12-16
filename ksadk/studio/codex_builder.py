@@ -14,6 +14,7 @@ from typing import Any, Callable, Literal, cast
 import yaml  # type: ignore[import-untyped]
 from pydantic import ValidationError, model_validator
 
+from ksadk.project.proxy import normalize_proxy_mode, proxy_mode_env_value as proxy_mode_env_value
 from ksadk.builders.managed_runtime_builder import (
     ManagedRuntimeBuilder,
     managed_runtime_lock_path,
@@ -249,24 +250,6 @@ class CodexBuildRepository:
         if artifact.suffix == ".zip":
             return (artifact,)
         return (artifact, managed_runtime_lock_path(artifact))
-
-
-def normalize_proxy_mode(value: Any) -> Literal["forced", "auto", "direct"]:
-    normalized = str(value or "").strip().lower()
-    if normalized in {"1", "forced"}:
-        return "forced"
-    if normalized in {"0", "direct"}:
-        return "direct"
-    return "auto"
-
-
-def proxy_mode_env_value(value: Any) -> str | None:
-    mode = normalize_proxy_mode(value)
-    if mode == "forced":
-        return "1"
-    if mode == "direct":
-        return "0"
-    return None
 
 
 def current_proxy_mode() -> Literal["forced", "auto", "direct"]:

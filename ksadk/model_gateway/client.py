@@ -14,9 +14,9 @@ from ksadk.model_gateway.events import (
     safe_gateway_error_code,
 )
 from ksadk.model_proxy.compat import CompatProfile
-from ksadk.studio.contracts import NetworkPolicy, ResolvedModel
-from ksadk.studio.model_client import OpenAICompatibleModelClient
-from ksadk.studio.model_wire_failure import response_error_usage
+from ksadk.project.contracts import NetworkPolicy, ResolvedModel
+from ksadk.project.model_client import OpenAICompatibleModelClient
+from ksadk.project.model_wire_failure import response_error_usage
 
 
 class ModelGatewayClient(OpenAICompatibleModelClient):

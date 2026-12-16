@@ -12,8 +12,8 @@ from ksadk.model_gateway.events import (
     classify_gateway_error,
     safe_gateway_error_code,
 )
-from ksadk.studio.contracts import ModelParameters, NetworkPolicy, ResolvedModel, Usage
-from ksadk.studio.model_client import CredentialResolver
+from ksadk.project.contracts import ModelParameters, NetworkPolicy, ResolvedModel, Usage
+from ksadk.project.model_client import CredentialResolver
 
 __all__ = [
     "ModelGatewayClient",

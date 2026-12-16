@@ -31,8 +31,8 @@ from ksadk.plugins.resolver import (
     PluginResolutionError,
     ResolvedComposition,
 )
-from ksadk.studio.contracts import AgentDraft, CapabilityBinding, ResourceDescriptor
-from ksadk.studio.errors import StudioError
+from ksadk.project.contracts import AgentDraft, CapabilityBinding, ResourceDescriptor
+from ksadk.project.errors import StudioError
 
 
 class CompositionCompileError(ValueError):

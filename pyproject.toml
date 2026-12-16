@@ -63,7 +63,7 @@ dependencies = [
     "kingsoftcloud-sdk-python>=1.5.8.94",
     "cryptography>=44.0.0",
     "websockets>=12.0,<16.0",
-    # Studio 的默认浏览器工具在干净安装中也必须能导入驱动。
+    # SDK 的浏览器工具在干净安装中也必须能导入驱动。
     # 浏览器可执行文件仍由本机 Chrome 或显式安装的 Chromium 提供。
     "playwright>=1.50.0",
     "qrcode>=7.4.0",
@@ -82,11 +82,10 @@ dependencies = [
     "rapidocr-onnxruntime>=1.2.0",
     "pillow>=11.0.0,<13.0.0",
     # ========= 核心框架依赖 (默认安装) =========
-    # Studio 是基础产品入口；即使只使用 Codex/DSH Provider，启动时也会
-    # 枚举已有 ADK Agent。因此 google-adk 不能再只存在于可选 extra。
+    # 本地运行、框架检测和 ADK Runner 仍需默认安装。
     "google-adk>=1.34.0,<3.0.0",
-    # 非 Studio 默认 registry 仍提供 ManagedHarnessRuntimeAdapter，依赖 LangGraph。
-    # Studio Native 不导入此框架；兼容入口的本地持久化仍需 SQLite saver。
+    # 默认 registry 仍提供 ManagedHarnessRuntimeAdapter，依赖 LangGraph。
+    # 本地持久化仍需 SQLite saver。
     "langgraph==1.2.15",
     "langgraph-checkpoint-sqlite>=2.0.0",
     # ========= 可观测性 (默认安装) =========
@@ -101,6 +100,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Opt-in local Agent Client Protocol stdio agent. No HTTP or WebSocket extras.
+acp = [
+    "agent-client-protocol==1.1.0; python_version < '3.16'",
+]
 # Google ADK 扩展 (基础安装已包含 google-adk；本 extra 增加生成/修复依赖)
 adk = [
     "litellm>=1.0.0; platform_system != 'Windows' or python_version < '3.13'",
@@ -199,7 +202,7 @@ dev = [
 ]
 # 全部依赖
 all = [
-    "ksadk[a2a,adk,agui,codex,langchain,langgraph,deepagents,kb,skills,tracing,judge,dev]",
+    "ksadk[a2a,acp,adk,agui,codex,langchain,langgraph,deepagents,kb,skills,tracing,judge,dev]",
 ]
 
 [project.scripts]
@@ -214,10 +217,10 @@ Documentation = "https://kingsoftcloud.github.io/ksadk-python/"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["ksadk*", "ksadk_runtime_common*"]
-exclude = ["ksadk.server.web-ui*", "ksadk.studio.react-ui*"]
+exclude = ["ksadk.server.web-ui*", "ksadk.studio*"]
 
 [tool.setuptools.package-data]
-ksadk = ["_build_provenance.json", "a2ui/assets/*.json", "server/static/**/*", "studio/static/**/*", "kernel/sql/*.sql", "plugins/providers/bundles/**/*", "mcp_runtime/oauth/contract.json"]
+ksadk = ["_build_provenance.json", "a2ui/assets/*.json", "server/static/**/*", "kernel/sql/*.sql", "plugins/providers/bundles/**/*", "mcp_runtime/oauth/contract.json"]
 ksadk_runtime_common = ["schemas/*.json"]
 
 [tool.black]

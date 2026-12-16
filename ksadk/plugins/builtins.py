@@ -304,7 +304,7 @@ class LocalMemoryProviderRuntime(_BuiltinRuntime):
 
     async def memory_recall(self, bundle: ResolvedPluginBundle, request: MemoryRecallRequest):
         from ksadk.memory.models import MemorySearchResult
-        from ksadk.studio.contracts import MemorySpec
+        from ksadk.project.contracts import MemorySpec
 
         self._config(bundle)
         request = MemoryRecallRequest.model_validate_json(request.model_dump_json())
@@ -381,7 +381,7 @@ class LocalMemoryProviderRuntime(_BuiltinRuntime):
                        retrieval_strategy="keyword")
 
     def _memory_policy(self, bundle, principal):
-        from ksadk.studio.contracts import MemorySpec
+        from ksadk.project.contracts import MemorySpec
 
         self._config(bundle)
         policy = MemorySpec.model_validate(bundle.resolved_agent_spec.get("memory") or {})
@@ -410,7 +410,7 @@ class LocalMemoryProviderRuntime(_BuiltinRuntime):
     async def memory_mutate(self, bundle, request: MemoryMutationRequest):
         from ksadk.memory.models import MemoryCandidate
         from ksadk.memory.policy import MemoryPolicy
-        from ksadk.studio.contracts import ContextSpec
+        from ksadk.project.contracts import ContextSpec
 
         request = MemoryMutationRequest.model_validate_json(request.model_dump_json())
         policy = self._memory_policy(bundle, request.principal)
@@ -482,7 +482,7 @@ class LocalMemoryProviderRuntime(_BuiltinRuntime):
         """Evaluate actual user observations under the locked Native write policy."""
         from ksadk.memory.extraction import native_user_memory_candidate
         from ksadk.memory.policy import MemoryPolicy
-        from ksadk.studio.contracts import ContextSpec
+        from ksadk.project.contracts import ContextSpec
 
         request = MemoryFlushRequest.model_validate_json(request.model_dump_json())
         policy = self._memory_policy(bundle, request.principal)

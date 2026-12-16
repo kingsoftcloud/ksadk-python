@@ -371,7 +371,7 @@ def test_docs_versioned_facts_match_084_source():
     version = tomllib.loads(_read("pyproject.toml"))["project"]["version"]
     assert version in _read("docs-site/app/[lang]/(home)/page.tsx")
     reviewed_web = json.loads(
-        _read("ksadk/studio/react-ui/vendor/ksadk-web-source.json")
+        _read("scripts/web-assets/ksadk-web-source.json")
     )
     web_version = reviewed_web["package_version"]
 
@@ -549,7 +549,7 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
     assert "workflow_dispatch:" in workflow
     assert "publish_target:" in workflow
     assert "alias-only" in workflow
-    reviewed_web = json.loads(_read("ksadk/studio/react-ui/vendor/ksadk-web-source.json"))
+    reviewed_web = json.loads(_read("scripts/web-assets/ksadk-web-source.json"))
     web_version = reviewed_web["package_version"]
     assert f'default: "{web_version}"' in workflow
     assert "approved_source_commit:" in workflow
@@ -628,10 +628,8 @@ def test_ksadk_web_npm_consumers_use_the_configured_registry():
     registry = "https://registry.example.test/npm"
 
     assert 'KSADK_WEB_NPM := npm --registry="$(KSADK_WEB_REGISTRY)"' in makefile
-    # Registry selection applies to dependency installation, never to selection
-    # of another Hosted UI: both applications are pinned by the reviewed archive.
-    assert "studio-react-test: build-studio-static" in makefile
-    assert '$(KSADK_WEB_NPM) --prefix "$(STUDIO_REACT_DIR)" ci' in makefile
+    assert "studio-react-test" not in makefile
+    assert "ksadk/studio/react-ui" not in makefile
     sync_dry_run = subprocess.run(
         ["make", "-n", "sync-ksadk-web-static", f"KSADK_WEB_REGISTRY={registry}"],
         cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE,
@@ -639,16 +637,6 @@ def test_ksadk_web_npm_consumers_use_the_configured_registry():
     assert "reviewed_web_assets.py sync" in sync_dry_run
     assert "npm " not in sync_dry_run
     assert "curl " not in sync_dry_run
-
-    studio_dry_run = subprocess.run(
-        ["make", "-n", "build-studio-static", f"KSADK_WEB_REGISTRY={registry}"],
-        cwd=ROOT,
-        check=True,
-        text=True,
-        stdout=subprocess.PIPE,
-    ).stdout
-    assert f'npm --registry="{registry}" --prefix "ksadk/studio/react-ui" ci' in studio_dry_run
-
 
 def test_public_ci_runs_gitleaks_and_documents_branch_protection():
     ci_workflow = _read(".github/workflows/ci.yml")
@@ -768,13 +756,10 @@ def test_compiled_studio_asset_tracking_matches_release_boundary():
         tracked_static_files = []
 
     assert "ksadk/studio/static/**" in gitignore
-    assert '"studio/static/**/*"' in pyproject
-    if editable_source:
-        assert tracked_static_files == []
-    else:
-        assert (ROOT / "ksadk/studio/static/index.html").is_file()
-        if (ROOT / ".git").exists():
-            assert tracked_static_files
+    assert '"studio/static/**/*"' not in pyproject
+    assert '"ksadk.studio*"' in pyproject
+    assert not editable_source
+    assert tracked_static_files == []
 
 
 def test_public_release_materials_do_not_include_internal_environment_details():

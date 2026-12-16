@@ -35,8 +35,8 @@ from ksadk.resource_runtime.worker import (
     MemoryWorkerBinding,
     WorkerInitialization,
 )
-from ksadk.studio.errors import StudioError
-from ksadk.studio.resource_authority import (
+from ksadk.project.errors import StudioError
+from ksadk.project.resource_authority import (
     AdmittedResourceAccess,
     resource_allowed_operations,
 )

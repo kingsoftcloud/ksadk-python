@@ -155,8 +155,6 @@ STATIC_FILES = {
     "ksadk/_build_provenance.json": _provenance(),
     "ksadk/server/static/index.html": b"<html>Web</html>",
     "ksadk/server/static/assets/app.js": b"web",
-    "ksadk/studio/static/index.html": b'<div id="root"></div>',
-    "ksadk/studio/static/assets/app.js": b"studio",
 }
 
 
@@ -193,12 +191,12 @@ def test_artifact_gate_requires_static_in_wheel_and_sdist(tmp_path: Path) -> Non
     assert len(artifacts) == 2
 
 
-def test_artifact_gate_rejects_missing_studio_static(tmp_path: Path) -> None:
+def test_artifact_gate_rejects_missing_chat_static(tmp_path: Path) -> None:
     dist_dir = tmp_path / "dist"
     files = {
         name: content
         for name, content in STATIC_FILES.items()
-        if not name.startswith("ksadk/studio/static/")
+        if not name.startswith("ksadk/server/static/")
     }
     _write_pair(dist_dir, files)
 

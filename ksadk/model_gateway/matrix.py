@@ -25,8 +25,8 @@ from ksadk.harness.model_capability import (
 )
 from ksadk.model_gateway import ModelGatewayClient
 from ksadk.model_gateway.events import ModelStreamEventType, classify_gateway_error
-from ksadk.studio.contracts import ModelParameters, NetworkPolicy, ResolvedModel
-from ksadk.studio.model_client import CredentialResolver
+from ksadk.project.contracts import ModelParameters, NetworkPolicy, ResolvedModel
+from ksadk.project.model_client import CredentialResolver
 
 _ONE_PIXEL_PNG = (
     "data:image/png;base64,"

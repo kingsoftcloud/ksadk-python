@@ -25,8 +25,8 @@ from ksadk.plugins.providers.legacy_catalog import (
     KSADK_HARNESS_AGENT_PROVIDER_PLUGIN_ID,
     legacy_harness_agent_provider_manifest,
 )
-from ksadk.studio.capabilities import compute_bundle_digest
-from ksadk.studio.contracts import BundleManifest
+from ksadk.project.capabilities import compute_bundle_digest
+from ksadk.project.contracts import BundleManifest
 
 
 class LegacyBundleCompatibilityError(ValueError):

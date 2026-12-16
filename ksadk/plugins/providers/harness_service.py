@@ -26,7 +26,7 @@ from ksadk.plugins.providers.platform_resources import (
     PLATFORM_RESOURCE_MCP_PLUGIN_VERSION,
 )
 from ksadk.runtime import StartRequest
-from ksadk.studio.contracts import ExecutionSpec, MemorySpec
+from ksadk.project.contracts import ExecutionSpec, MemorySpec
 
 if TYPE_CHECKING:
     from ksadk.plugins.providers.harness import HarnessEngineActivationContext

@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from ksadk.plugins.bundle_security import BundleSecurityError, assert_bundle_security
 from ksadk.plugins.contracts import CompositionProfile, PluginLock
 from ksadk.plugins.resolver import PluginRegistry, PluginResolutionError, ResolvedComposition
-from ksadk.studio.contracts import BundleManifest
+from ksadk.project.contracts import BundleManifest
 
 
 class PluginBundleError(ValueError):

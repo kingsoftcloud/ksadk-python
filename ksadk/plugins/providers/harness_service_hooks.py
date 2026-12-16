@@ -13,8 +13,8 @@ from ksadk.harness.native.model import ModelToolCall
 from ksadk.harness.service_runtime import ServiceHook
 from ksadk.plugins.providers.harness_hooks import hook_configuration
 from ksadk.runtime import RunHandle
-from ksadk.studio.native_hook_registration import validate_hook_authorization_policy
-from ksadk.studio.native_scope import native_scope_from_activation
+from ksadk.project.native_hook_registration import validate_hook_authorization_policy
+from ksadk.project.native_scope import native_scope_from_activation
 
 if TYPE_CHECKING:
     from ksadk.harness.native.hook_runtime_contract import HookDefinition

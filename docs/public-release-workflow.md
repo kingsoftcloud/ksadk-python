@@ -8,8 +8,8 @@
 
 公开 `main` 应包含：
 
-- 公开 SDK 源码：`ksadk/`、`ksadk_runtime_common/`，包括 `ksadk/studio/react-ui` 的源码与固定依赖锁。
-- `ksadk/server/static` 和 `ksadk/studio/static` 由构建流程生成，只进入 wheel/sdist，不提交 Git，也不从内部工作树复制到公开候选。
+- 公开 SDK 源码：`ksadk/`、`ksadk_runtime_common/`，配套 Web 来源清单保存在 `scripts/web-assets`。
+- `ksadk/server/static` 由构建流程生成，只进入 wheel/sdist，不提交 Git，也不从内部工作树复制到公开候选。
 - 公开构建与发布门禁：`Makefile`、`scripts/open_source_audit.py`、`scripts/check_*`、`.github/workflows/*`。
 - 公开文档站：`docs-site/`。
 - 公开 README、CHANGELOG、LICENSE、CONTRIBUTING、AGENTS、CLAUDE。
@@ -239,12 +239,12 @@ make public-preflight
 make public-preflight PUBLIC_PREFLIGHT_MODE=source-sync
 ```
 
-默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.26`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `ksadk/studio/react-ui/vendor/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。Studio 通过 `npm ci` 安装同一正式版本；SDK 页面从经摘要校验的官方 npm 归档生成。下载缓存不能替代来源校验，校验失败不会回退到旧包。
+默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.26`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `scripts/web-assets/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。Studio 通过 `npm ci` 安装同一正式版本；SDK 页面从经摘要校验的官方 npm 归档生成。下载缓存不能替代来源校验，校验失败不会回退到旧包。
 
 默认发布包在冷缓存时需要访问 npm registry。受限网络环境可在联网机器提前下载并验证，
 将项目 `.cache/ksadk-web/` 中对应 SHA256 的归档缓存带入构建机；该路径命中后仍执行摘要校验。
 本地联调也可使用下述显式归档入口。离线 CI 还需预备自身的 npm/uv 依赖缓存，
-Web 归档缓存不等于全部依赖已可离线安装；不需要把临时 tarball 重新提交到 vendor。
+Web 归档缓存不等于全部依赖已可离线安装；不要提交临时 tarball。
 
 联合验证尚未发布的 Web 修复时，可显式传入本地 `npm pack` 生成的 tarball：
 

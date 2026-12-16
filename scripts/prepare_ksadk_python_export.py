@@ -87,13 +87,12 @@ REQUIRED_PUBLIC_FILES = {
     ".gitleaks.toml",
     "docs-site/package.json",
     "docs-site/pnpm-lock.yaml",
-    "ksadk/studio/react-ui/package.json",
-    "ksadk/studio/react-ui/package-lock.json",
-    "ksadk/studio/react-ui/vendor/ksadk-web-source.json",
+    "scripts/web-assets/ksadk-web-source.json",
     "pyproject.toml",
 }
 
 SCRIPT_EXPORT_FILES = {
+    "scripts/web-assets/ksadk-web-source.json",
     # Preserve already-reviewed public main inputs in subsequent clean exports.
     'scripts/export_teams_cloud_contracts.py',
     'scripts/generate_teams_completion_fixtures.py',
@@ -122,6 +121,14 @@ SCRIPT_EXPORT_FILES = {
 }
 
 PUBLIC_TEST_FILES = {
+    "tests/cli/test_studio_desktop.py",
+    "tests/acp/fixtures/agent.py",
+    "tests/acp/test_policy.py",
+    "tests/acp/test_projection.py",
+    "tests/acp/test_state.py",
+    "tests/acp/test_stdio.py",
+    "tests/agui/test_attachment_input.py",
+    "tests/agui/test_langgraph_chat_input.py",
     "tests/agui/test_agent_block_projection.py",
     # Preserve both sides of the 0.8.10 Memory / interactive Runtime sync.
     "tests/cli/test_run_interactive.py",
@@ -185,6 +192,7 @@ PUBLIC_TEST_FILES = {
     "tests/mcp_http_fixture.py",
     "tests/studio_fixtures/runtime_adapter_fixtures.py",
     "tests/studio_fixtures/test_api.py",
+    "tests/studio_fixtures/verify_legacy_service.py",
     "tests/studio_fixtures/__init__.py",
     "tests/studio_fixtures/native_recovery_lease_fixture.py",
     "tests/studio_fixtures/test_a2a_orchestration.py",
@@ -650,8 +658,7 @@ EXCLUDED_PREFIXES = (
     "ksadk/server/web-ui/",
     "ksadk/server/static/",
     "ksadk/studio/static/",
-    "ksadk/studio/react-ui/node_modules/",
-    "ksadk/studio/react-ui/dist/",
+    "ksadk/studio/react-ui/",
     "site/",
 )
 

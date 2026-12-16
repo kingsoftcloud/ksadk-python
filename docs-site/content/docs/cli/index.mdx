@@ -36,7 +36,7 @@ agentengine studio --help
 | `config` | 管理模型和项目设置 | 是 |
 | `run` | 运行终端循环或本地 API server | 是 |
 | `web` | 启动本地浏览器 UI | 是 |
-| `studio` | 启动本地 Agent 构建与调试工作区 | 是 |
+| `studio` | 打开独立桌面应用 | 是 |
 | `a2a` | 在配置后暴露 A2A surface | 是 |
 | `replay` | 只读回放 RuntimeEvent 历史 | 是 |
 | `mcp` | 构建或管理 MCP 资源 | 取决于目标 |
@@ -134,24 +134,19 @@ Codex ManagedRuntime 同样使用 `agentengine web . --no-open`。它会校验�
 
 ### `agentengine studio`
 
-启动只监听 loopback 的本地 Agent 构建工作区：
+开发版通过系统打开独立的 [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio)。两个 CLI 别名共用启动器。无图形桌面的服务器可用 `ksadk web . --no-open` 调试单个项目。
 
-```bash title="bash"
+```bash
+ksadk studio --doctor
+agentengine studio --version
+ksadk studio --install
+ksadk studio
 agentengine studio .
-agentengine studio . --port 8081 --no-open
-agentengine studio . --env-file ./model.env --codex-proxy auto
 ```
 
-Studio 使用单一 React shell 承载 Agent、会话、构建、资源、Trace 与任务编排页面，根路径
-直接进入工作区；没有需要单独维护的 `/chat` 前端。模型环境可从当前进程、全局配置或显式
-`--env-file` 解析，浏览器写操作使用本地 session 与 CSRF 双重校验。
+诊断离线运行。裸命令仅请求激活应用。指定目录必须已存在，需要在支持交接的桌面端确认。CLI 收到导航完成回执才报告打开成功。超时后请先核对窗口，避免重复操作。
 
-`studio/static` 是随 Python 包分发的 React 生产构建产物。公开仓、sdist 与 wheel 不包含
-Studio 的 React / TypeScript 可编辑源码；`make build-wheel` 和 `make public-build-check`
-会校验并打包经过审计的静态产物。
-
-从启动工作区到创建、构建和测试 Agent 的完整流程见
-[AgentKit Local Studio](/cn/docs/framework/guides/agentkit-local-studio)。
+旧参数 `--port`、`-p`、`--no-open`、`--env-file`、`--codex-proxy`、`--background-connection-ref` 和 `--background-e2b-domain` 会在启动前报错。需要旧浏览器服务时，请另建隔离环境使用 `ksadk==0.8.10`。
 
 ### `ksadk replay` / `agentengine replay`
 

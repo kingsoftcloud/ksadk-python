@@ -19,8 +19,7 @@ from ksadk.studio.contracts import ContextSpec, MemorySpec
 from ksadk.studio.native_memory_context import _time, selected_memory_binding
 from ksadk.studio.native_memory_tool_port import memory_receipt_request
 
-VERIFIER_REF = "studio.explicit-durable-memory"
-VERIFIER_VERSION = "2"
+from ksadk.project.memory_verifier import VERIFIER_REF, VERIFIER_VERSION
 
 
 def extend_memory_goal(goal, contract, *, provider_ref):

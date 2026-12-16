@@ -44,7 +44,7 @@ PROJECTION_CONTRACT_VERSION = 1
 #: 各投影实现位置的机器可读索引（供文档/校验工具引用；承诺文本见模块 docstring）。
 PROJECTIONS: dict[str, str] = {
     "v1": "ksadk.events.v1_compat:project_to_v1",
-    "studio": "ksadk.studio.run_service:project_runtime_event",
+    "studio": "ksadk.project.event_projection:project_runtime_event",
     "a2ui": "ksadk.agui.a2ui_projection:project_a2ui_operations",
     "session_messages": "ksadk.conversations.message_projection:project_session_messages",
     "responses_history": "ksadk.conversations.context:project_responses_history",

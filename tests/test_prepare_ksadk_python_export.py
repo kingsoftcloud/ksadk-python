@@ -15,7 +15,7 @@ def test_reviewed_web_manifest_survives_public_git_import(tmp_path):
     """A local-only ignored manifest cannot reproduce a public checkout."""
     root = SCRIPT_PATH.parents[1]
     (tmp_path / ".gitignore").write_bytes((root / ".gitignore").read_bytes())
-    vendor = tmp_path / "ksadk/studio/react-ui/vendor"
+    vendor = tmp_path / "scripts/web-assets"
     vendor.mkdir(parents=True)
     manifest = vendor / "ksadk-web-source.json"
     manifest.write_text('{}\n')
@@ -25,8 +25,8 @@ def test_reviewed_web_manifest_survives_public_git_import(tmp_path):
     tracked = set(subprocess.check_output(
         ["git", "ls-files", "-z"], cwd=tmp_path, text=True,
     ).split("\0"))
-    assert "ksadk/studio/react-ui/vendor/ksadk-web-source.json" in tracked
-    assert "ksadk/studio/react-ui/vendor/unreviewed-archive.tgz" not in tracked
+    assert "scripts/web-assets/ksadk-web-source.json" in tracked
+    assert "scripts/web-assets/unreviewed-archive.tgz" not in tracked
 
 
 def _load_module():
@@ -83,9 +83,7 @@ def test_export_plan_includes_public_preflight_contract_files():
         "tests/packaging/test_release_preflight.py",
         "tests/test_config_env_registry.py",
         "tests/runners/test_adapter_contract.py",
-        "ksadk/studio/react-ui/package.json",
-        "ksadk/studio/react-ui/package-lock.json",
-        "ksadk/studio/react-ui/vendor/ksadk-web-source.json",
+        "scripts/web-assets/ksadk-web-source.json",
     }
 
     assert required_paths <= set(plan.export_paths)
@@ -93,8 +91,8 @@ def test_export_plan_includes_public_preflight_contract_files():
 
 def test_export_plan_keeps_build_inputs_and_excludes_generated_assets():
     module = _load_module()
-    assert module.is_excluded("ksadk/studio/react-ui/src/App.tsx") is False
-    assert module.is_excluded("ksadk/studio/react-ui/package-lock.json") is False
+    assert module.is_excluded("ksadk/studio/react-ui/src/App.tsx") is True
+    assert module.is_excluded("ksadk/studio/react-ui/package-lock.json") is True
     for path in ("ksadk/studio/static/index.html", "ksadk/server/static/assets/app.js",
                  "ksadk/studio/react-ui/node_modules/react/index.js"):
         assert module.is_excluded(path) is True

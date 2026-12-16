@@ -184,8 +184,8 @@ async def activate_history(path, database, workspace, server_url, import_id):
     """Switch only after verifying import receipt and unchanged settled source."""
     import fcntl
 
-    from ksadk.studio.configuration import WorkspaceConfiguration
-    from ksadk.studio.workspace import Workspace
+    from ksadk.project.configuration import WorkspaceConfiguration
+    from ksadk.project.workspace import Workspace
 
     envelope = inspect_history(Path(path))
     database, workspace = Path(database).resolve(strict=True), Path(workspace).resolve(strict=True)

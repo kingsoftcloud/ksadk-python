@@ -36,7 +36,7 @@ agentengine studio --help
 | `config` | manage model and project settings | yes |
 | `run` | run terminal loop or local API server | yes |
 | `web` | start local browser UI | yes |
-| `studio` | start the local Agent authoring and debugging workspace | yes |
+| `studio` | open the desktop application | yes |
 | `a2a` | expose A2A surfaces where configured | yes |
 | `replay` | read and project RuntimeEvent history | yes |
 | `mcp` | build or manage MCP resources | depends on target |
@@ -138,27 +138,19 @@ when an offline Runtime version is not explicitly locked.
 
 ### `agentengine studio`
 
-Start the loopback-only local Agent authoring workspace:
+The development build opens [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) as a separate desktop application. Both CLI names use the same launcher. Use `ksadk web . --no-open` to debug a project on a server without a desktop.
 
-```bash title="bash"
+```bash
+ksadk studio --doctor
+agentengine studio --version
+ksadk studio --install
+ksadk studio
 agentengine studio .
-agentengine studio . --port 8081 --no-open
-agentengine studio . --env-file ./model.env --codex-proxy auto
 ```
 
-Studio uses one React shell for Agents, conversations, builds, resources,
-traces, and orchestration. The root URL opens the workspace directly; there is
-no separately maintained `/chat` frontend. Model settings can come from the
-current process, global configuration, or an explicit `--env-file`. Browser
-writes are protected by the local session and CSRF tokens.
+Diagnostics run offline. The bare command requests activation. A path must exist and requires confirmation in a compatible app. The CLI waits for the desktop to confirm navigation. A timeout leaves the outcome unknown. Check the window before retrying.
 
-`studio/static` contains the packaged React production build. The public
-repository, sdist, and wheel do not include editable Studio React / TypeScript
-source. `make build-wheel` and `make public-build-check` validate and package
-the reviewed static payload.
-
-For the full workflow from starting a workspace through creating, building, and
-testing an Agent, see [AgentKit Local Studio](/en/docs/framework/guides/agentkit-local-studio).
+The legacy flags `--port`, `-p`, `--no-open`, `--env-file`, `--codex-proxy`, `--background-connection-ref` and `--background-e2b-domain` stop the command before activation. Keep an isolated `ksadk==0.8.10` environment for the previous browser service.
 
 ### `ksadk replay` / `agentengine replay`
 

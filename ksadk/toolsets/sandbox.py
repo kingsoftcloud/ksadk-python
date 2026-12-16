@@ -206,7 +206,7 @@ def _e2b_background_session(
     # kill the instance while background commands still run.
     from ksadk.sandbox.backends.e2b import E2BSandboxBackend
     from ksadk.sandbox.factory import sandbox_spec_from_env
-    from ksadk.studio.native_background_connection import make_explicit_connection
+    from ksadk.project.native_background_connection import make_explicit_connection
 
     connection = make_explicit_connection(declaration)
     sandbox_backend = E2BSandboxBackend(spec=sandbox_spec_from_env(), connection=connection)

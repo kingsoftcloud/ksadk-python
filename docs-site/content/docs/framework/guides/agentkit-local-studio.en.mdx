@@ -1,45 +1,34 @@
 ---
 title: AgentKit Local Studio
-description: A local workspace for authoring, builds, conversations, and cloud lifecycle operations.
 ---
 
-<Callout type="info" title="Current in 0.8.5">
-  AgentKit Local Studio creates, builds, and tests Agents in the browser and manages cloud lifecycle operations through existing platform APIs. Version 0.8.5 also exposes controlled plugin entry points, one conversation surface, local Scheduler Lite, and a Channel workspace while preserving Provider, permission, and local-runtime boundaries.
-</Callout>
+The development build opens [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) as a separate desktop application. Both CLI names use the same launcher. Use `ksadk web . --no-open` to debug a project on a server without a desktop.
 
-`agentengine studio` is KsADK's local-first workspace. It brings Agent definitions, build history, conversations, resources, traces, and orchestration into one browser surface, while model calls and builds still run through the local KsADK runtime.
+## Open a workspace
 
-It does not replace `agentengine web`: use the Web UI to debug one existing project; use Studio to create and maintain several local Agents from an initial requirement.
-
-## Start a workspace
-
-After installing KsADK, start Studio in a directory that will hold your local Agents:
-
-```bash title="shell"
-pip install -U "ksadk[all]"
-mkdir my-agent-workspace
-agentengine studio ./my-agent-workspace
+```bash
+ksadk studio --doctor
+agentengine studio --version
+ksadk studio --install
+ksadk studio
+agentengine studio .
 ```
 
-Studio binds to `127.0.0.1:8080` by default. The command prints a local session URL and opens it in the browser. That URL is for local use only: do not share its `#session=...` fragment.
+Diagnostics run offline. The bare command requests activation. A path must exist and requires confirmation in a compatible app. The CLI waits for the desktop to confirm navigation. A timeout leaves the outcome unknown. Check the window before retrying.
 
-```bash title="shell"
-# Do not open a browser, and use a different port
-agentengine studio ./my-agent-workspace --port 8081 --no-open
+The legacy flags `--port`, `-p`, `--no-open`, `--env-file`, `--codex-proxy`, `--background-connection-ref` and `--background-e2b-domain` stop the command before activation. Keep an isolated `ksadk==0.8.10` environment for the previous browser service.
 
-# Provide model settings for this launch
-agentengine studio ./my-agent-workspace --env-file ./model.env
-```
+## Installation and data transfer
 
-Run `ksadk studio` and configure the control-plane URL, region, AK/SK and model credentials in Settings. Saved values apply to subsequent runs and survive restarts; a separate `studio.env` is unnecessary. Wait for active runs before saving, and provide both AK/SK when switching accounts.
+The supported targets are Apple Silicon with macOS 13 or newer and x64 Windows 11. Use an interactive local terminal. The installer checks the stable channel, platform, exact byte count, file digest and system signature. Missing metadata or a failed check stops installation. The desktop handles its own updates.
 
-Settings and credentials share `.agentkit/config.yaml`, written with owner-only permissions and excluded from Git. Legacy `settings.yaml` and `secrets.env` are imported once and left intact. Studio never rewrites your `.env`. Ordinary CLI commands also load the current workspace configuration.
+Only the chosen local path goes to the desktop through a private request. No workspace configuration is loaded by the launcher. Review the path before accepting. Older desktop versions may require manual selection.
 
-Precedence: explicit `--env-file` > saved workspace configuration > startup environment > workspace `.env`. The default launch remains compatible with the current directory's `.env`. The explicit file is a process-only override accepting allowlisted model and cloud-control variables; Settings shows the active source. Explicit `--codex-proxy` also overrides saved values.
+For a recognized legacy workspace, review each draft before copying its name and description. The desktop displays conflicts and skips invalid files. Instructions, tools, credentials, accounts, builds, approvals, schedules, attachments and history stay in their original stores. Use the previous version against a backup to inspect them. Reopen the workspace to undo a copy while its new revision is unchanged.
 
-<Callout type="warning" title="Local control client, not a multi-user SaaS">
-  The Studio UI and credential proxy still run locally. Cloud lifecycle management is supported, but shared multi-user workspaces are not. The browser never receives AK/SK; the local service signs cloud requests and sends them to AgentEngine Server.
-</Callout>
+## Browser service reference for 0.8.10
+
+The following sections describe the previous SDK service. Desktop features and releases are maintained separately.
 
 ## Create, build, and chat
 

@@ -30,14 +30,14 @@ from ksadk.plugins.memory_provider import (
     MemoryUserObservation,
 )
 from ksadk.runtime import RunHandle
-from ksadk.studio.contracts import ContextSpec, MemorySpec
-from ksadk.studio.native_memory_acceptance import VERIFIER_REF, VERIFIER_VERSION
-from ksadk.studio.native_memory_context import (
+from ksadk.project.contracts import ContextSpec, MemorySpec
+from ksadk.project.memory_verifier import VERIFIER_REF, VERIFIER_VERSION
+from ksadk.project.native_memory_context import (
     admitted_memory_records,
     memory_record_expiry,
     selected_memory_binding,
 )
-from ksadk.studio.native_scope import native_scope_from_activation
+from ksadk.project.native_scope import native_scope_from_activation
 
 if TYPE_CHECKING:
     from ksadk.plugins.providers.harness import HarnessEngineActivationContext

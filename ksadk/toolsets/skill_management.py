@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from ksadk.studio.errors import StudioError
+from ksadk.project.errors import StudioError
 from ksadk.tools.gateway import ToolPolicy, default_tool_gateway
 from ksadk.toolsets._langchain import as_tool
 
@@ -210,9 +210,9 @@ def _skill_bind_agent_impl(
     resource_id: str | None = None,
     resource_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    from ksadk.studio.contracts import CapabilityBinding
-    from ksadk.studio.repository import AgentDraftRepository
-    from ksadk.studio.resource_catalog import LocalResourceCatalog
+    from ksadk.project.contracts import CapabilityBinding
+    from ksadk.project.repository import AgentDraftRepository
+    from ksadk.project.resource_catalog import LocalResourceCatalog
 
     workspace, agent_id = _studio_context()
     catalog = LocalResourceCatalog(workspace)
@@ -271,7 +271,7 @@ def _skill_bind_agent_impl(
 
 
 def _studio_context() -> tuple[Any, str]:
-    from ksadk.studio.workspace import Workspace
+    from ksadk.project.workspace import Workspace
 
     project = str(os.environ.get("KSADK_PROJECT_DIR") or "").strip()
     agent_id = str(os.environ.get("KSADK_STUDIO_AGENT_ID") or "").strip()
@@ -286,7 +286,7 @@ def _studio_context() -> tuple[Any, str]:
 
 
 def _catalog() -> Any:
-    from ksadk.studio.resource_catalog import LocalResourceCatalog
+    from ksadk.project.resource_catalog import LocalResourceCatalog
 
     workspace, _ = _studio_context()
     return LocalResourceCatalog(workspace)

@@ -26,11 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 REQUIRED_STATIC_FILES = (
     "ksadk/server/static/index.html",
-    "ksadk/studio/static/index.html",
 )
 REQUIRED_STATIC_PREFIXES = (
     "ksadk/server/static/assets/",
-    "ksadk/studio/static/assets/",
 )
 BUILD_PROVENANCE_PATH = "ksadk/_build_provenance.json"
 BUILD_PROVENANCE_SCHEMA_VERSION = 1
@@ -38,7 +36,7 @@ _COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 _DIGEST_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 FORBIDDEN_FRONTEND_SOURCE_PREFIXES = (
     "ksadk/server/web-ui/",
-    "ksadk/studio/react-ui/",
+    "ksadk/studio/",
 )
 RELEASE_CONTRACT_MANIFESTS = (
     "contracts/plugin/v1/manifest.json",
@@ -91,11 +89,9 @@ assert callable(studio)
 package_root = Path(ksadk.__file__).resolve().parent
 required_files = (
     package_root / "server" / "static" / "index.html",
-    package_root / "studio" / "static" / "index.html",
 )
 required_asset_dirs = (
     package_root / "server" / "static" / "assets",
-    package_root / "studio" / "static" / "assets",
 )
 for path in required_files:
     assert path.is_file(), f"missing installed static file: {path}"
@@ -105,7 +101,7 @@ for path in required_asset_dirs:
     )
 for path in (
     package_root / "server" / "web-ui",
-    package_root / "studio" / "react-ui",
+    package_root / "studio",
 ):
     assert not path.exists(), f"frontend source leaked into install: {path}"
 assert not any(package_root.rglob("node_modules")), "node_modules leaked into install"

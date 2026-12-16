@@ -1,7 +1,7 @@
 prune ksadk/server/web-ui
 recursive-exclude ksadk/server/web-ui *
-prune ksadk/studio/react-ui
-recursive-exclude ksadk/studio/react-ui *
+prune ksadk/studio
+recursive-exclude ksadk/studio *
 prune tests
 recursive-exclude tests *
 recursive-include ksadk_runtime_common/schemas *.json

@@ -105,7 +105,7 @@ SHORT_HELP_MAP = {
     "openclaw": "OpenClaw 资源管理",
     "plugin": "插件验证、安装与启停管理",
     "run": "运行 Agent",
-    "studio": "启动本地 Agent 构建控制台",
+    "studio": "打开独立 AgentKit Studio",
     "version": "Agent 版本管理",
     "web": "本地调试 Agent Invoke UI",
     "config": "项目配置与模型设置",
@@ -185,7 +185,7 @@ class ColoredHelpGroup(click.Group):
         _write_colored_help_row(formatter, "agentengine init", "初始化项目")
         _write_colored_help_row(formatter, "agentengine run", "运行 API Server")
         _write_colored_help_row(formatter, "agentengine web", "本地调试 Agent Invoke UI")
-        _write_colored_help_row(formatter, "agentengine studio", "本地 Agent 构建控制台")
+        _write_colored_help_row(formatter, "agentengine studio", "独立 AgentKit Studio")
         _write_colored_help_row(formatter, "agentengine eval", "评测本地、A2A 或 Codex Agent")
         _write_colored_help_row(formatter, "agentengine evalset", "预览或上传 EvalSet 云端快照")
         _write_colored_help_row(formatter, "agentengine observe", "导出本地 Agent 观测数据")
@@ -354,17 +354,6 @@ def _register_commands():
 
     _add_command_once(cli, web)
 
-    # The desktop shell invokes exactly ``ksadk studio``. Avoid importing the
-    # full command registry (A2A, deploy, eval, etc.) on this hot path: those
-    # optional SDKs are unrelated to Studio and their import warnings used to
-    # obscure the real startup error. This also shortens the time to the first
-    # local health check in Electron.
-    if bool(_argv) and _argv[0] == "studio":
-        from ksadk.cli.cmd_studio import studio
-
-        _add_command_once(cli, studio)
-        return
-
     if _runtime_only:
         # Skip create/deploy/run/managed_runtime imports on the runtime path.
         return
@@ -420,6 +409,20 @@ def _register_commands():
 
 
 def _main():
+    # Desktop diagnostics and launches must not read or migrate a project.
+    args = sys.argv[1:]
+    if "studio" in args:
+        # Click validates global flags normally. Only the studio path bypasses
+        # workspace credentials, including invocations such as --no-color studio.
+        prefix = args[:args.index("studio")]
+        if all(flag.startswith("-") or (i and prefix[i - 1] == "--output")
+               for i, flag in enumerate(prefix)):
+            from ksadk.cli.cmd_studio import studio
+
+            _add_command_once(cli, studio)
+            program = os.path.basename(sys.argv[0])
+            return cli.main(prog_name="ksadk" if program == "__main__.py" else program)
+
     # 全局加载 .env 文件
     try:
         from dotenv import find_dotenv, load_dotenv
@@ -471,11 +474,11 @@ def _main():
     except ImportError:
         pass
 
-    # Studio and ordinary CLI commands consume the same saved workspace values.
+    # Retain saved workspace settings for non-desktop CLI commands.
     from pathlib import Path
 
-    from ksadk.studio.configuration import WorkspaceConfiguration
-    from ksadk.studio.workspace import Workspace
+    from ksadk.project.configuration import WorkspaceConfiguration
+    from ksadk.project.workspace import Workspace
 
     try:
         root = Path.cwd()

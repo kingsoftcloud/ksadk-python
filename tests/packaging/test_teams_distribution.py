@@ -54,30 +54,30 @@ def test_archives_include_the_complete_teams_graph_and_python_companion(archives
     for relative in (
         "ksadk/plugins/companions.py", "ksadk/plugins/companion_artifacts.py",
         "ksadk/plugins/dsh_teams.py", "ksadk/plugins/dsh_home.py",
-        "ksadk/plugins/execution_host.py", "ksadk/studio/execution_host.py",
-        "ksadk/studio/kernel_registry.py", "ksadk/studio/teams_installation.py",
-        "ksadk/studio/workspace_plugins.py",
+        "ksadk/plugins/execution_host.py",
+        "ksadk/project/contracts.py", "ksadk/project/workspace.py",
+        "ksadk/cli/studio_desktop.py", "ksadk/cli/cmd_studio.py",
         "ksadk/plugins/providers/bundles/ksadk-dsh-companion-host/index.mjs",
         "ksadk/plugins/providers/bundles/ksadk-dsh-companion-host/client.mjs",
     ):
         _require_exact_file(archives, ROOT / relative)
 
 
-def test_archives_byte_match_the_frozen_studio_static_tree(archives):
+def test_archives_byte_match_the_reviewed_chat_static_tree(archives):
     wheel, sdist, prefix = archives
-    root = ROOT / "ksadk/studio/static"
+    root = ROOT / "ksadk/server/static"
     files = sorted(path for path in root.rglob("*") if path.is_file())
     assert root / "index.html" in files
     assert any(path.suffix == ".js" for path in files)
     expected = {path.relative_to(ROOT).as_posix() for path in files}
     actual = {
         name for name in wheel.namelist()
-        if name.startswith("ksadk/studio/static/") and not name.endswith("/")
+        if name.startswith("ksadk/server/static/") and not name.endswith("/")
     }
     assert actual == expected
     assert {
         member.name.removeprefix(prefix) for member in sdist.getmembers()
-        if member.isfile() and member.name.startswith(prefix + "ksadk/studio/static/")
+        if member.isfile() and member.name.startswith(prefix + "ksadk/server/static/")
     } == expected
     for path in files:
         _require_exact_file(archives, path)

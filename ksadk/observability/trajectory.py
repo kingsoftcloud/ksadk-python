@@ -11,7 +11,7 @@ import json
 from typing import Any
 
 from ksadk.events.canonical import RuntimeEvent, dump_runtime_event
-from ksadk.studio.run_service import project_runtime_event
+from ksadk.project.event_projection import project_runtime_event
 
 PROJECTION_VERSION = 1
 

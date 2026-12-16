@@ -580,7 +580,7 @@ def _bundle_a2a_experts(spec):
         raise PluginHostError("a2a_binding_invalid", "A2A bindings must be a list")
     if not raw:
         return []
-    from ksadk.studio.contracts import RemoteAgentBinding
+    from ksadk.project.contracts import RemoteAgentBinding
     from ksadk.a2a.invocation_types import RemoteAgentSpec
     from ksadk.a2a.codex import compile_codex_experts
 

@@ -1,45 +1,34 @@
 ---
 title: AgentKit Local Studio
-description: 本地创作、构建、对话与云端生命周期工作区。
 ---
 
-<Callout type="info" title="0.8.5 当前能力">
-  AgentKit Local Studio 在浏览器中创建、构建并测试 Agent，并通过平台既有接口管理云端生命周期。0.8.5 同时提供受控插件入口、统一会话表面、本地 Scheduler Lite 和消息渠道工作区；这些能力仍遵守 Provider、权限和本地运行边界。
-</Callout>
+开发版通过系统打开独立的 [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio)。两个 CLI 别名共用启动器。无图形桌面的服务器可用 `ksadk web . --no-open` 调试单个项目。
 
-`agentengine studio` 是 KsADK 的本地优先工作区。它把 Agent 定义、构建记录、会话、资源、Trace 与任务编排放在同一个浏览器界面中；模型调用和构建仍由本机 KsADK 运行时执行。
+## 打开工作区
 
-它不是 `agentengine web` 的替代品：后者用于调试一个已经存在的项目；Studio 用于从需求开始创建和维护多个本地 Agent。
-
-## 启动工作区
-
-安装 KsADK 后，在一个准备存放本地 Agent 的目录启动 Studio：
-
-```bash title="shell"
-pip install -U "ksadk[all]"
-mkdir my-agent-workspace
-agentengine studio ./my-agent-workspace
+```bash
+ksadk studio --doctor
+agentengine studio --version
+ksadk studio --install
+ksadk studio
+agentengine studio .
 ```
 
-默认监听 `127.0.0.1:8080`，命令会打印带本地 session 的访问地址并自动打开浏览器。这个地址只适合本机使用；不要把其中的 `#session=...` 片段分享给其他人。
+诊断离线运行。裸命令仅请求激活应用。指定目录必须已存在，需要在支持交接的桌面端确认。CLI 收到导航完成回执才报告打开成功。超时后请先核对窗口，避免重复操作。
 
-```bash title="shell"
-# 不自动打开浏览器，并改用其他端口
-agentengine studio ./my-agent-workspace --port 8081 --no-open
+旧参数 `--port`、`-p`、`--no-open`、`--env-file`、`--codex-proxy`、`--background-connection-ref` 和 `--background-e2b-domain` 会在启动前报错。需要旧浏览器服务时，请另建隔离环境使用 `ksadk==0.8.10`。
 
-# 为本次启动提供模型配置文件
-agentengine studio ./my-agent-workspace --env-file ./model.env
-```
+## 安装与数据交接
 
-直接运行 `ksadk studio` 后，在「设置 → 云端连接」填写控制面地址、区域和 AK/SK，模型凭证也在设置中管理。保存后立即用于后续运行，重启后保留；不需要另建 `studio.env`。正在运行时请先等待任务结束再保存，切换账号时同时填写对应 AK/SK。
+目标平台为 macOS 13 及以上的 Apple Silicon 和 Windows 11 x64。请使用本机交互终端。安装前会检查稳定渠道、平台、实际字节数、安装文件摘要和系统签名。缺少元数据或校验未通过时停止安装。后续升级由桌面应用负责。
 
-Studio 将设置与凭证统一保存到工作区 `.agentkit/config.yaml`（仅当前用户可读写，并自动加入 `.gitignore`）。旧 `settings.yaml` / `secrets.env` 首次读取时自动迁移，原文件保留但不再写入；已有 `.env` 不会被改写。普通 CLI 命令也会读取当前工作区的统一配置。
+启动器只通过私有本地请求传递选定目录，不加载项目配置。请先检查路径再接受请求。旧版桌面可能需要手动选择目录。
 
-优先级为：显式 `--env-file` > 工作区已保存配置 > 启动环境 > 工作区 `.env`。默认启动仍兼容当前目录 `.env`，设置页显示地址与账号来源。显式文件只覆盖本次进程，不自动持久化，允许模型 `OPENAI_*` 及云端 `KSYUN_*` / `KS3_*` / `AGENTENGINE_*` 白名单字段。显式 `--codex-proxy` 同样优先于已保存值。
+识别到旧工作区后，可逐项确认复制草稿名称和说明。桌面会提示同名冲突并跳过不合规文件。指令、工具、凭据、账号、构建、审批、调度、附件与历史仍归原存储管理，可用旧版在副本中查阅。再次打开工作区可撤销未编辑的新草稿。
 
-<Callout type="warning" title="本地控制端，不是多人 SaaS">
-  Studio 的界面和凭证代理仍运行在本机。它支持云端生命周期管理，但不提供多人共享工作区；浏览器不会接触 AK/SK，所有云端请求由本地服务签名后发送给 AgentEngine Server。
-</Callout>
+## 0.8.10 浏览器工作台参考
+
+下文记录旧版 SDK 的工作流。独立桌面应用的功能和版本由桌面项目维护。
 
 ## 创建、构建并对话
 

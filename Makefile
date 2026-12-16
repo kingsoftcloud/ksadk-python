@@ -1,7 +1,7 @@
 # AgentEngine Makefile
 # 用于同步 KsADK Web static 和管理项目
 
-.PHONY: public-release-version-gate public-preflight-publish help install clean clean-cache clean-dist clean-static clean-offline dev test publish publish-test public-status public-init-worktree public-worktree-status public-sync-check public-secret-audit public-audit public-version-gate docs-site-build docs-site-dev public-test public-build-check public-build-alias-check release-preflight release-candidate-gate public-preflight public-publish-check public-release-approval-check public-publish-gate public-release-tag public-review public-sync-ksadk-web-static open-source-audit-dist open-source-audit-alias-dist openclaw-build openclaw-push openclaw-size hermes-build hermes-push hermes-size sync-ksadk-web-static verify-ksadk-web-static verify-ksadk-web-wheel-static build-studio-static sync-hosted-ui build-frontend build-webui sync-static webui build-wheel build-all clean-frontend print-build-provenance kernel-canary-build kernel-canary-push kernel-canary-deploy kernel-canary-matrix kernel-canary-status kernel-canary-delete
+.PHONY: public-release-version-gate public-preflight-publish help install clean clean-cache clean-dist clean-static clean-offline dev test publish publish-test public-status public-init-worktree public-worktree-status public-sync-check public-secret-audit public-audit public-version-gate docs-site-build docs-site-dev public-test public-build-check public-build-alias-check release-preflight release-candidate-gate public-preflight public-publish-check public-release-approval-check public-publish-gate public-release-tag public-review public-sync-ksadk-web-static open-source-audit-dist open-source-audit-alias-dist openclaw-build openclaw-push openclaw-size hermes-build hermes-push hermes-size sync-ksadk-web-static verify-ksadk-web-static verify-ksadk-web-wheel-static sync-hosted-ui build-frontend build-webui sync-static webui build-wheel build-all clean-frontend print-build-provenance kernel-canary-build kernel-canary-push kernel-canary-deploy kernel-canary-matrix kernel-canary-status kernel-canary-delete
 
 KERNEL_CANARY_NAMESPACE ?= agent-kernel
 # Kernel runtime drills must run beside real Agent workloads in the preprod
@@ -29,8 +29,7 @@ help:
 	@echo "  \033[1;32mWeb UI 构建:\033[0m"
 	@echo "    make sync-ksadk-web-static"
 	@echo "                         从 @kingsoftcloud/ksadk-web npm 包同步 static"
-	@echo "    make build-frontend 准备 ksadk-web 与 React Studio static"
-	@echo "    make build-studio-static 编译 React Studio static"
+	@echo "    make build-frontend 准备并校验 ksadk-web 聊天页面"
 	@echo "    make kernel-canary-push   构建并推送当前合同 PG canary 镜像"
 	@echo "    make kernel-canary-deploy 使用外部云 PostgreSQL 部署隔离验证 runtime"
 	@echo "    make kernel-canary-matrix 执行托管 PG/Pod kill/fencing/rollback 并自动清理"
@@ -181,20 +180,6 @@ kernel-canary-status:
 kernel-canary-delete:
 	$(KERNEL_CANARY_KUBECTL) delete namespace $(KERNEL_CANARY_NAMESPACE) --ignore-not-found --wait=true --timeout=180s
 
-studio-react-install-browser:
-	uv run playwright install chromium
-
-studio-react-test: build-studio-static
-	@set -e; if [ -f "ksadk/studio/react-ui/package.json" ]; then \
-		npm --prefix ksadk/studio/react-ui test; \
-		npm --prefix ksadk/studio/react-ui run test:ui; \
-		(cd ksadk/studio/react-ui && npx tsc --noEmit); \
-		npm --prefix ksadk/studio/react-ui run build; \
-	else \
-		echo "React Studio source is not part of this public candidate; testing reviewed compiled assets"; \
-		test -f "ksadk/studio/static/index.html"; \
-	fi
-
 # MCP 兼容性：在临时 venv 里跑 mcp 1.26 / 2.3 双版本
 test-mcp-compat:
 	@for v in 1.26.0 2.3.0; do \
@@ -279,7 +264,7 @@ subprocess.run(['sed', '-i', '', f's/^version = \".*\"/version = \"{new_v}\"/', 
 check-build-deps:
 	@python -c "import build" 2>/dev/null || (echo "📦 安装构建依赖..." && pip install build twine)
 
-build: check-build-deps sync-ksadk-web-static build-studio-static
+build: check-build-deps sync-ksadk-web-static
 	@$(MAKE) --no-print-directory verify-ksadk-web-static
 	@echo "📦 构建 Python 包 v$(VERSION)..."
 	@python scripts/write_build_provenance.py
@@ -294,7 +279,7 @@ build: check-build-deps sync-ksadk-web-static build-studio-static
 	@ls -la dist/
 
 # 仅构建 Python 包（跳过 npm 同步，使用现有静态文件）
-build-only: check-build-deps build-studio-static
+build-only: check-build-deps
 	@$(MAKE) --no-print-directory verify-ksadk-web-static
 	@echo "📦 构建 Python 包 v$(VERSION)（使用已同步 Web static）..."
 	@if [ ! -f "ksadk/server/static/index.html" ]; then \
@@ -410,6 +395,7 @@ PUBLIC_TEST_TARGETS += tests/a2ui/test_official_wire.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_public_run_cancellation.py
 PUBLIC_TEST_TARGETS += tests/agui/test_interaction_rejection_subscription.py
 PUBLIC_TEST_TARGETS += tests/agui/test_local_approval_recovery.py
+PUBLIC_TEST_TARGETS += tests/cli/test_studio_desktop.py tests/acp tests/agui/test_attachment_input.py tests/agui/test_langgraph_chat_input.py
 PUBLIC_TEST_TARGETS += tests/agui/test_terminal_outcomes.py
 PUBLIC_TEST_TARGETS += tests/agui/test_text_snapshot_projection.py
 PUBLIC_TEST_TARGETS += tests/conversations/test_plan_projection.py
@@ -546,16 +532,16 @@ docs-site-dev:
 		echo "⚠️  docs-site 不存在，无法启动 Fumadocs dev server"; \
 	fi
 
-public-test: sync-ksadk-web-static build-studio-static
+public-test: sync-ksadk-web-static
 	@echo "==> test"
 	@# The compatibility gates exercise Managed engines and Codex A2A transport.
-	@# Native cold-install tests separately reject all agent-framework imports.
-	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a --extra codex
+	@# Native cold-install tests also check runtime imports without Studio.
+	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a --extra codex --extra acp --extra deepagents
 	@uv run --no-sync pytest $(PUBLIC_TEST_TARGETS)
 
 public-sync-ksadk-web-static: sync-ksadk-web-static
 
-public-build-check: clean-dist sync-ksadk-web-static build-studio-static
+public-build-check: clean-dist sync-ksadk-web-static
 	@echo "==> build and twine check"
 	@uv run python scripts/write_build_provenance.py
 	@uv build
@@ -782,9 +768,7 @@ openclaw-build openclaw-push openclaw-size hermes-build hermes-push hermes-size:
 # ============================================================
 
 STATIC_DIR := ksadk/server/static
-STUDIO_REACT_DIR := ksadk/studio/react-ui
-STUDIO_STATIC_DIR := ksadk/studio/static
-# One reviewed source manifest pins the library and both application bundles.
+# One reviewed source manifest pins the library and the embedded chat bundle.
 ifndef KSADK_WEB_VERSION
 KSADK_WEB_VERSION := $(shell python3 scripts/reviewed_web_assets.py identity --field package_version)
 endif
@@ -799,7 +783,7 @@ KSADK_WEB_REGISTRY ?= https://registry.npmjs.org
 KSADK_WEB_NPM := npm --registry="$(KSADK_WEB_REGISTRY)"
 
 # Default builds keep the reviewed source checks. An explicit local npm tarball
-# selects a development build for both applications without changing that pin.
+# selects a development build for embedded chat without changing that pin.
 sync-ksadk-web-static:
 	@python3 scripts/reviewed_web_assets.py sync --expected-version "$(KSADK_WEB_VERSION)" $(if $(KSADK_WEB_TARBALL),--artifact "$(KSADK_WEB_TARBALL)")
 
@@ -809,32 +793,10 @@ verify-ksadk-web-static:
 verify-ksadk-web-wheel-static:
 	@python3 scripts/reviewed_web_assets.py verify --expected-version "$(KSADK_WEB_VERSION)" --wheel "$$(ls dist/ksadk-*.whl)"
 
-build-studio-static:
-	@python3 scripts/reviewed_web_assets.py check-archive --expected-version "$(KSADK_WEB_VERSION)" $(if $(KSADK_WEB_TARBALL),--artifact "$(KSADK_WEB_TARBALL)") >/dev/null
-	@if [ -f "$(STUDIO_REACT_DIR)/package.json" ]; then \
-		set -eu; \
-		echo "Build React Studio static assets from $(STUDIO_REACT_DIR)"; \
-		$(KSADK_WEB_NPM) --prefix "$(STUDIO_REACT_DIR)" ci; \
-		if [ -n "$(KSADK_WEB_TARBALL)" ]; then \
-			WEB_TARBALL_PATH="$(KSADK_WEB_TARBALL)"; \
-			case "$$WEB_TARBALL_PATH" in /*) ;; *) WEB_TARBALL_PATH="$(CURDIR)/$$WEB_TARBALL_PATH" ;; esac; \
-			test -f "$$WEB_TARBALL_PATH" || { echo "ERROR: KSADK_WEB_TARBALL does not exist: $$WEB_TARBALL_PATH" >&2; exit 1; }; \
-			export KSADK_WEB_TARBALL="$$WEB_TARBALL_PATH"; \
-			echo "Install Studio dependencies with the local KsADK Web tarball: $$WEB_TARBALL_PATH"; \
-			$(KSADK_WEB_NPM) --prefix "$(STUDIO_REACT_DIR)" install --no-save --ignore-scripts "$$WEB_TARBALL_PATH"; \
-		fi; \
-		npm --prefix "$(STUDIO_REACT_DIR)" run build; \
-		python3 scripts/reviewed_web_assets.py stamp-studio; \
-	else \
-		echo "React Studio source is intentionally absent; using reviewed compiled assets from $(STUDIO_STATIC_DIR)"; \
-	fi
-	@test -f "$(STUDIO_STATIC_DIR)/index.html" || (echo "ERROR: Studio static index.html missing after build" && exit 1)
-	@test -n "$$(find "$(STUDIO_STATIC_DIR)/assets" -type f -print -quit 2>/dev/null)" || (echo "ERROR: Studio compiled assets are missing" && exit 1)
-
 sync-hosted-ui: sync-ksadk-web-static
 	@echo "sync-hosted-ui is deprecated; static assets now come from $(KSADK_WEB_PACKAGE)."
 
-build-frontend: sync-ksadk-web-static build-studio-static
+build-frontend: sync-ksadk-web-static
 	@$(MAKE) --no-print-directory verify-ksadk-web-static
 	@echo "Frontend static assets prepared for packaging"
 
@@ -849,7 +811,7 @@ build-all: build-wheel
 	@echo "Build complete. Wheel is in dist/"
 
 clean-frontend:
-	rm -rf $(STATIC_DIR) $(STUDIO_STATIC_DIR)
+	rm -rf $(STATIC_DIR)
 
 # ============================================================
 # 清理
@@ -871,7 +833,7 @@ clean-cache:
 
 clean-static:
 	@echo "🧹 清理静态文件..."
-	rm -rf $(STATIC_DIR)/* $(STUDIO_STATIC_DIR)
+	rm -rf $(STATIC_DIR)/*
 	@echo "✅ 清理完成"
 
 clean-offline:
