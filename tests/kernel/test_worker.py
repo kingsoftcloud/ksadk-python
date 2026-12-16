@@ -94,13 +94,10 @@ async def test_worker_preserves_admitted_command_identity_on_run_transition():
     assert {event.causation_id for event in transitions} == {str(submitted.command_id)}
 
 
-@pytest.fixture
-def hosted_defaults(monkeypatch, tmp_path):
+def _launch_defaults(tmp_path):
     from ksadk.runtime.factory import kernel_start_request_defaults
     from ksadk.runtime.launch import RuntimeLaunchContext
 
-    monkeypatch.setenv("AGENT_RUNTIME_ID", "ar-platform-agent")
-    monkeypatch.setenv("AGENT_INSTANCE_ID", AGENT)
     launch = RuntimeLaunchContext(
         runtime_type="langgraph",
         project_dir=tmp_path,
@@ -109,56 +106,91 @@ def hosted_defaults(monkeypatch, tmp_path):
     return kernel_start_request_defaults(launch)
 
 
-@pytest.mark.parametrize(
-    "session_agent_id",
-    [
-        pytest.param("ar-platform-agent", id="platform-agent"),
-        pytest.param(AGENT, id="historical-instance"),
-        pytest.param("source-project", id="historical-project-name"),
-    ],
-)
-async def test_worker_continues_hosted_scheduled_session(session_agent_id, hosted_defaults):
+async def _run_session_turn(stack, defaults, source, subject=None):
     from ksadk.kernel.worker import AgentKernelWorker
 
-    assert hosted_defaults["agent_id"] == "ar-platform-agent"
-    stack = await kernel_stack(sessions=())
-    await stack.session_service.create_session(session_agent_id, "session-owner", session_id="s1")
-    submitted = command(payload={"content": "write report"}).model_copy(
-        update={"source": ControlSource(kind="scheduler", ref="occ_12345678")},
+    payload = {"content": source, "user_id": "ignored", "agent_id": "other-project"}
+    if subject:
+        payload["invocation_identity"] = {
+            "identity_namespace": "kscloud-iam",
+            "tenant_id": "tenant-1",
+            "subject_type": "user",
+            "subject_id": subject,
+        }
+    submitted = command(payload=payload).model_copy(
+        update={"source": ControlSource(kind=source, ref="test")},
     )
-    await stack.kernel.submit(submitted, permit=stack.permit("enqueue"))
+    receipt = await stack.kernel.submit(submitted, permit=stack.permit("enqueue"))
+    assert receipt.status == "accepted"
     worker = AgentKernelWorker(
         stack.store,
         adapter_factory=lambda: stack.adapter,
         session_service=stack.session_service,
-        start_request_defaults=hosted_defaults,
+        start_request_defaults=defaults,
     )
-
-    assert (await worker.run_once(AGENT, await stack.lease())).outcome == "completed"
-    [request] = stack.adapter.start_requests
-    assert (request.session_id, request.agent_id, request.user_id) == (
-        "s1",
-        session_agent_id,
-        "session-owner",
-    )
+    return await worker.run_once(AGENT, await stack.lease())
 
 
-@pytest.mark.parametrize(
-    ("source", "session_agent_id"),
-    [("scheduler", "other-project"), ("studio", "source-project")],
-)
-async def test_worker_rejects_out_of_scope_project_names(source, session_agent_id, hosted_defaults):
-    from ksadk.kernel.worker_identity import prepare_worker_identity
-
+@pytest.mark.parametrize("session_agent_id", ["ar-platform-agent", AGENT, "source-project"])
+@pytest.mark.parametrize("subject", [None, "session-owner"])
+async def test_worker_continues_hosted_scheduled_session(
+    session_agent_id, subject, monkeypatch, tmp_path,
+):
+    monkeypatch.setenv("AGENT_RUNTIME_ID", "ar-platform-agent")
+    monkeypatch.setenv("AGENT_INSTANCE_ID", AGENT)
+    defaults = _launch_defaults(tmp_path)
+    assert defaults["agent_id"] == "ar-platform-agent"
     stack = await kernel_stack(sessions=())
     await stack.session_service.create_session(session_agent_id, "session-owner", session_id="s1")
-    submitted = command(payload={"content": "hello", "agent_id": session_agent_id}).model_copy(
-        update={"source": ControlSource(kind=source, ref="test")},
-    )
-    with pytest.raises(ValueError, match="prepared session Agent differs"):
-        await prepare_worker_identity(
-            command=submitted, defaults=hosted_defaults, session_service=stack.session_service,
+
+    sources = ("scheduler", "system", "responses", "agui", "studio")
+    for source in sources:
+        result = await _run_session_turn(stack, defaults, source, subject)
+        assert result.outcome == "completed", (source, result.error)
+        request = stack.adapter.start_requests[-1]
+        assert (request.session_id, request.agent_id, request.user_id) == (
+            "s1", session_agent_id, "session-owner",
         )
+    assert [request.input for request in stack.adapter.start_requests] == list(sources)
+
+
+@pytest.mark.parametrize("source", ["scheduler", "responses"])
+@pytest.mark.parametrize(
+    ("session_agent_id", "instance_id", "subject"),
+    [
+        ("other-project", AGENT, None),
+        ("other-instance", AGENT, "session-owner"),
+        ("source-project", "other-instance", None),
+        ("source-project", "other-instance", "session-owner"),
+        ("source-project", "", None),
+        (AGENT, "", None),
+        ("source-project", AGENT, "other-user"),
+    ],
+)
+async def test_worker_rejects_out_of_scope_session_before_start(
+    session_agent_id, instance_id, subject, source, monkeypatch, tmp_path,
+):
+    monkeypatch.setenv("AGENT_RUNTIME_ID", "ar-platform-agent")
+    monkeypatch.setenv("AGENT_INSTANCE_ID", instance_id)
+    stack = await kernel_stack(sessions=())
+    await stack.session_service.create_session(session_agent_id, "session-owner", session_id="s1")
+    result = await _run_session_turn(stack, _launch_defaults(tmp_path), source, subject)
+    assert result.outcome == "terminal_failure"
+    assert stack.adapter.start_requests == []
+
+
+@pytest.mark.parametrize("runtime_id", ["", "ar-platform-agent"])
+async def test_worker_without_instance_uses_only_launch_default(runtime_id, monkeypatch, tmp_path):
+    monkeypatch.delenv("AGENT_INSTANCE_ID", raising=False)
+    monkeypatch.delenv("AGENT_RUNTIME_ID", raising=False)
+    if runtime_id:
+        monkeypatch.setenv("AGENT_RUNTIME_ID", runtime_id)
+    owner = runtime_id or "source-project"
+    stack = await kernel_stack(sessions=())
+    await stack.session_service.create_session(owner, "session-owner", session_id="s1")
+    result = await _run_session_turn(stack, _launch_defaults(tmp_path), "studio")
+    assert result.outcome == "completed"
+    assert stack.adapter.start_requests[0].agent_id == owner
 
 
 @pytest.mark.parametrize("runtime_type", ["adk", "fake"])
