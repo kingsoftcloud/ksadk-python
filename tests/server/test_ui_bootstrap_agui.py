@@ -84,7 +84,8 @@ def test_bootstrap_advertises_agui_only_when_endpoint_is_enabled():
         "Runtime": "copilotkit",
         "Endpoint": "/agentengine/agui",
         "Version": "1.0",
-        "Capabilities": {"A2UI": True, "Interrupt": True, "Cancel": True},
+        "Capabilities": {"A2UI": True, "Interrupt": True, "Cancel": True,
+                         "InputImage": True, "InputDocument": True},
     }
     assert data["Transports"][1]["Protocol"] == "responses"
 
@@ -175,6 +176,8 @@ def test_bootstrap_does_not_advertise_agui_interrupt_without_runtime_checkpoint(
     data = response.json()["Data"]
     assert data["HostedChat"]["Transports"][0]["Capabilities"] == {
         "A2UI": True,
+        "InputImage": True,
+        "InputDocument": True,
         "Interrupt": False,
         "Cancel": True,
     }

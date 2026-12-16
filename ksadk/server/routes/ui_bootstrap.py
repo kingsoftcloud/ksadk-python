@@ -136,6 +136,13 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
                     "A2UI": True,
                     "Interrupt": checkpoint_resume_supported,
                     "Cancel": True,
+                    **({
+                        "InputImage": True,
+                        "InputDocument": True,
+                        **({"InputFileReference": True} if (
+                            kernel_runtime is not None and _kernel_ingress.authority_mode() == "hosted"
+                        ) else {}),
+                    } if getattr(state.agui_config, "runtime_type", None) == "langgraph" else {}),
                     **({"SessionEventReplay": True} if (
                         _kernel_ingress.kernel_route_active()
                         # Hosted AG-UI reads the shared Kernel log after

@@ -161,10 +161,10 @@ def json_safe(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
 
-def latest_user_input(input: RunAgentInput) -> Any:
+def latest_user_input(input: RunAgentInput, *, hosted: bool = False) -> Any:
     for message in reversed(input.messages):
         if isinstance(message, UserMessage):
-            return user_content(message)
+            return user_content(message, hosted=hosted)
     return ""
 
 

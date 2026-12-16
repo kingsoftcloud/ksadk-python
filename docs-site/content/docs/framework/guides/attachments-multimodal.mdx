@@ -136,8 +136,9 @@ runner 与 workspace preview 直接从本地 cache 读取真实文件内容，�
 文件名只填写名称。无效编码、外部 URL、未经验证的 `source.type=file` 引用和不支持的媒体会使整轮被拒绝。
 请勿将二进制片段写入日志。含分段用户消息的请求可省略 `RUN_STARTED.input` 回显。
 
-该能力要求执行端和托管准备端使用支持该格式的 SDK。Web 的协议选择与文件上传能力独立协商。
-现有上传引用继续使用原有 RunAgent 路径。接口已接受请求后，不应跨接口重发。模型识图和文档提取能力需单独验证。
+开发版 Web 按当前 AG-UI 通道声明的 `InputImage` 与 `InputDocument` 判断是否支持整轮附件。能力必须为布尔值 `true`。同时声明 `InputFileReference` 时，每个附件只调用一次 UploadFile，将返回的引用原样填入 `source.value`，并设置 `source.type=file`。Server 核验所属账号、Agent 和调用者。本地 AG-UI 只接受内联片段。每轮最多 16 个附件，解码后合计不超过 20,000,000 字节。
+
+旧服务可能不声明这些能力，页面会在提交前提示改走 RunAgent。计划和目标模式保留原通道。已受理请求不能换通道自动重试。审批和表单恢复只提交答复。模型识图和文档提取能力需单独验证。
 
 ## 业务 Agent 消费建议
 

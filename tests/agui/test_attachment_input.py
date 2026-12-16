@@ -316,3 +316,17 @@ def test_kernel_bare_blocks_and_explicit_history():
     aliases = [{"type": "text", "text": "check"}, {"type": "image_url", "image_url": "fixture"}]
     assert convert(aliases, conversation={})["messages"] == [{"role": "user", "content": aliases}]
     assert convert("hello") is None
+
+
+async def test_upload_reference_requires_hosted_scoped_admission(monkeypatch):
+    agent = direct_agent(_CapturingRunner())
+    agent._session = SimpleNamespace(agent_id="agent")
+    agent._identity = SimpleNamespace(is_empty=False)
+    monkeypatch.setattr(hosted, "hosted_runtime", lambda: SimpleNamespace())
+    uri = "ae-upload://" + "a" * 32 + ".txt"
+    wire = request([TEXT, {**DOC, "source": {"type": "file", "value": uri}}])
+    with pytest.raises(ValueError, match="inline AG-UI"):
+        agent._latest_user_input(wire)
+    [action] = (await hosted.prepare(agent, wire, tenant_id="account"))["actions"]
+    assert action["body"]["Messages"][0]["content"][1] == {"type": "input_file", "file_url": uri}
+    assert action["body"]["Extensions"]["ksadk.agui"]["options"]["scoped_uploads"] is True

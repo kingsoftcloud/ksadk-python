@@ -181,6 +181,16 @@ async def prepare(agent, input, *, tenant_id):
                     }
                 )
     else:
+        from ksadk.agui._agent_helpers import latest_user_input
+
+        content = latest_user_input(input, hosted=True)
+        options = dict(agent._request_config(input)["ag-ui"])
+        if isinstance(content, list) and any(
+            str(part.get("image_url") or part.get("file_url") or "").startswith("ae-upload://")
+            for part in content
+        ):
+            # Old admission services reject unknown options before reading a blob.
+            options["scoped_uploads"] = True
         forwarded = input.forwarded_props or {}
         actions.append(
             {
@@ -192,7 +202,7 @@ async def prepare(agent, input, *, tenant_id):
                     "Messages": [
                         {
                             "role": "user",
-                            "content": agent._latest_user_input(input),
+                            "content": content,
                         }
                     ],
                     "Model": forwarded.get("model"),
@@ -206,7 +216,7 @@ async def prepare(agent, input, *, tenant_id):
                         "ksadk.agui": {
                             "schema": "ksadk.agui/v1",
                             "request_digest": request_digest(input),
-                            "options": agent._request_config(input)["ag-ui"],
+                            "options": options,
                         },
                     },
                 },

@@ -28,15 +28,25 @@ def run_started_input(request: RunAgentInput) -> RunAgentInput | None:
     return request
 
 
-def user_content(message: UserMessage) -> str | list[dict[str, Any]]:
+def user_content(message: UserMessage, *, hosted: bool = False) -> str | list[dict[str, Any]]:
     """Map typed parts to the same ordered content blocks used by RunAgent."""
     if isinstance(message.content, str):
         return message.content
     blocks: list[dict[str, Any]] = []
     remaining = _MAX_PROCESS_BYTES
+    if sum(part.type != "text" for part in message.content) > 16:
+        raise InvalidAttachment("Too many AG-UI attachments")
     for part in message.content:
         if part.type == "text":
             blocks.append({"type": "input_text", "text": part.text})
+            continue
+        # Only Server can bind an upload to the authenticated owner and Agent.
+        # Keep this opaque during preparation. Never dereference it locally.
+        if (hosted and part.type in ("image", "document") and part.source.type == "file"
+                and re.fullmatch(r"ae-upload://[a-f0-9]{32}(?:\.[\w-]{1,32})?", part.source.value)):
+            key = "image_url" if part.type == "image" else "file_url"
+            blocks.append({"type": "input_image" if key == "image_url" else "input_file",
+                           key: part.source.value})
             continue
         # A FileSource is a provider-specific opaque ID. The SDK cannot verify
         # its owner here. Do not open paths or fetch arbitrary URLs as the Agent.

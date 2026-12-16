@@ -276,8 +276,9 @@ The combined decoded limit is 20,000,000 bytes per turn. Deployments may impose 
 Use a filename without a path. Invalid encoding, external URLs, unverified `source.type=file` references and unsupported media cause the entire turn to be rejected.
 Keep binary parts out of logs. Requests with multipart user messages may omit the optional `RUN_STARTED.input` echo.
 
-Both hosted preparation and execution need SDK support. Web transport selection and uploads have separate capability checks.
-Existing upload references continue to use RunAgent. Avoid resubmitting accepted requests over another transport. Verify model vision and document extraction separately.
+The development Web client checks the selected AG-UI transport for strict boolean `InputImage` and `InputDocument` capabilities. Every attachment must be supported. If `InputFileReference` is also true, send each file once through UploadFile and use the returned opaque handle as `source.value` with `source.type=file`. Server checks the owning account, Agent and caller. Local AG-UI accepts inline data only. Limit each turn to 16 files and 20,000,000 decoded bytes in total.
+
+Older servers may omit these capabilities. The client announces a RunAgent fallback before submission. Plans and goals retain their previous route. Never retry an admitted turn on a different transport. On approval or form resume send only the answer. Model vision and document extraction remain separate capabilities.
 
 ## Consume Structured Attachment Fields
 
