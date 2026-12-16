@@ -11,6 +11,10 @@ AG-UI 是流式交互 transport，A2UI 是组件与用户 action 的表示；两
 
 启用 Kernel 且声明 AgentBlock 展示能力的运行时，其 A2A 调用卡片可在 AG-UI 实时对话中显示，刷新后也可从历史恢复。SDK 内置页面自动协商展示能力，将文字、思考、工具和远程卡片交给同一个事件投影处理；不需要新增环境变量。普通 AG-UI 客户端和无 Kernel Agent 继续使用原有展示方式。
 
+## 图片和文档输入
+
+LangGraph 的附件轮沿用 RunAgent 的业务钩子字段。见[附件与多模态输入](/cn/docs/framework/guides/attachments-multimodal/)中的内联片段示例、大小限制和上传引用边界。
+
 ## 最小可运行表单
 
 安装 `ksadk[langgraph,agui]`。入口 `agent.py` 使用原生 LangGraph 和显式业务 Schema，

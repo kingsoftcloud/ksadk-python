@@ -6,19 +6,22 @@ from ksadk.runtime.adapter import ConversationPreprocessingRequest
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY
 
 
-def is_responses_attachment_turn(command):
-    content = command.payload.get("content")
-    # RunAgent can enqueue one multipart user turn without a conversation
-    # envelope. Its attachment parts are not individual history messages.
+def _is_attachment_content(content):
+    # A single turn's content blocks are not individual history messages.
     return (
-        command.source.kind == "responses"
-        and isinstance(content, list)
+        isinstance(content, list)
         and all(
             isinstance(row, dict) and "role" not in row
-            and row.get("type") in ("input_text", "input_image", "input_file")
+            and row.get("type") in ("input_text", "text", "input_image", "image_url", "input_file")
             for row in content
         )
-        and any(row["type"] in ("input_image", "input_file") for row in content)
+        and any(row["type"] in ("input_image", "image_url", "input_file") for row in content)
+    )
+
+
+def is_responses_attachment_turn(command):
+    return command.source.kind == "responses" and _is_attachment_content(
+        command.payload.get("content")
     )
 
 
@@ -26,11 +29,12 @@ def conversation_input(command, *, invocation_identity, invocation_id):
     options = command.payload.get("runtime_options")
     raw = options.get("conversation") if isinstance(options, Mapping) else None
     content = command.payload.get("content")
-    multipart = is_responses_attachment_turn(command)
+    multipart = command.source.kind in ("responses", "agui") and _is_attachment_content(content)
     if not isinstance(raw, Mapping):
         if not multipart:
             return None
-        raw = {"request_metadata": {"transport": "responses"}}
+        transport = "ag-ui" if command.source.kind == "agui" else "responses"
+        raw = {"request_metadata": {"transport": transport}}
     messages = (
         list(content)
         if not multipart

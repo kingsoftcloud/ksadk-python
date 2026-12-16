@@ -9,7 +9,7 @@ import logging
 import os
 import time
 from importlib import import_module
-from typing import Any, AsyncIterator, Callable, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping, Optional, cast
 
 from ag_ui.core import (
     BaseEvent,
@@ -27,6 +27,7 @@ from ksadk.agui._agent_kernel import AGUIKernelMixin
 from ksadk.agui._agent_projection import AGUIProjectionMixin
 from ksadk.agui._agent_resume import AGUIResumeMixin, AguiRootNullUnsupported
 from ksadk.agui._agent_types import _PendingInterrupt, _SharedRuntime, _ThreadRun, _WireState
+from ksadk.agui._input import InvalidAttachment, run_started_input
 from ksadk.conversations.runtime_metadata import (
     _update_session_metadata_after_assistant_turn,
     prime_session_metadata_for_user_turn,
@@ -47,6 +48,7 @@ from ksadk.events.canonical import (
     SourceRef,
 )
 from ksadk.runtime.adapter import (
+    CONVERSATION_PREPROCESSING_METADATA_KEY,
     CancelResult,
     RunHandle,
     RuntimeLaunchContext,
@@ -54,6 +56,9 @@ from ksadk.runtime.adapter import (
 )
 from ksadk.runtime.executor import RuntimeExecutor
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, PlatformIdentityContext
+
+if TYPE_CHECKING:
+    from ksadk.sessions import Session
 
 EventStoreFactory = Callable[[], Any]
 SessionServiceFactory = Callable[[], Any]
@@ -94,8 +99,8 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
     ) -> None:
         self.name = name
         self._identity = PlatformIdentityContext()
-        self._admission = None
-        self._session = None
+        self._admission: dict[str, Any] | None = None
+        self._session: Session | None = None
         if _shared is not None:
             self._shared = _shared
         else:
@@ -208,7 +213,7 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
             run_id=input.run_id,
             protocol_version=AGUI_PROTOCOL_VERSION,
             parent_run_id=input.parent_run_id,
-            input=input,
+            input=run_started_input(input),
         )
 
         run: Optional[_ThreadRun] = None
@@ -217,6 +222,9 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
 
             try:
                 run, duplicate = await self._resolve_run(input)
+            except InvalidAttachment as exc:
+                yield RunErrorEvent(message=str(exc), code="INVALID_ATTACHMENT")
+                return
             except InputValidationError:
                 yield RunErrorEvent(
                     message="Response does not satisfy the input schema",
@@ -325,25 +333,40 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
 
             forwarded = input.forwarded_props if isinstance(input.forwarded_props, dict) else {}
             request_config = self._request_config(input)
+            content = self._latest_user_input(input)
+            metadata: dict[str, Any] = {"invocation_id": input.run_id, "transport": "ag-ui"}
+            if not self._identity.is_empty:
+                metadata[TRUSTED_IDENTITY_METADATA_KEY] = self._identity.to_payload()
+            if isinstance(content, list):
+                metadata[CONVERSATION_PREPROCESSING_METADATA_KEY] = {
+                    "messages": [{"role": "user", "content": content}],
+                    "model_metadata": forwarded.get("modelMetadata") or {},
+                    "model_options": forwarded.get("modelOptions") or {},
+                    "request_metadata": {"tool_approval_mode": forwarded.get("toolApprovalMode")},
+                }
             request = StartRequest(
-                input=self._latest_user_input(input),
+                # As in the Worker, native adapters can consume the blocks directly.
+                # RunnerRuntimeAdapter prepares the string and attachment fields together.
+                input=content,
                 user_id=(self._session.user_id if self._session is not None else
                          str(forwarded.get("userId") or forwarded.get("user_id") or "agui-user")),
                 session_id=input.thread_id,
-                agent_id=self._session.agent_id if self._session is not None else self._session_agent_id(),
+                agent_id=(
+                    self._session.agent_id
+                    if self._session is not None else self._session_agent_id()
+                ),
                 model=str(forwarded.get("model") or "") or None,
                 config=request_config,
-                metadata={
-                    "invocation_id": input.run_id, "transport": "ag-ui",
-                    **({TRUSTED_IDENTITY_METADATA_KEY: self._identity.to_payload()}
-                       if not self._identity.is_empty else {}),
-                },
+                metadata=metadata,
             )
             handle = await self._shared.executor.start(
                 self._shared.launch_context,
                 request,
             )
-            await self._persist_user_input(input, request, handle)
+            # Only adapters which prepared the canonical turn already wrote a user echo.
+            conversation = request.metadata.get(CONVERSATION_PREPROCESSING_METADATA_KEY, {})
+            if "prepared_turn" not in conversation:
+                await self._persist_user_input(input, request, handle)
             run = _ThreadRun(handle=handle)
             self._shared.threads[input.thread_id] = run
             return run, False
@@ -391,7 +414,10 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
                         "agent_id": request.agent_id,
                         "user_id": request.user_id,
                         "session_id": input.thread_id,
-                        "input": self._json_safe(request.input),
+                        "input": (
+                            self._input_text(request.input)
+                            if isinstance(request.input, list) else request.input
+                        ),
                         "source": "ag-ui",
                         "runtime_type": handle.runtime_type,
                     },
@@ -652,8 +678,8 @@ def _agui_user_text(input: RunAgentInput) -> str:
         content = getattr(message, "content", "")
         if isinstance(content, str):
             parts.append(content)
-        elif content is not None:
-            parts.append(str(content))
+        elif isinstance(content, list):
+            parts.extend(part.text for part in content if getattr(part, "type", None) == "text")
     return "\n".join(parts)
 
 

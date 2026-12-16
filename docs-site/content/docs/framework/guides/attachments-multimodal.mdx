@@ -94,6 +94,41 @@ runner 与 workspace preview 直接从本地 cache 读取真实文件内容，�
 </Callout>
 
 
+## LangGraph 的 AG-UI 与 RunAgent 附件输入
+
+在支持此能力的 SDK 中，两种入口都把本轮附件整理成一条用户消息，再调用
+`ksadk_prepare_state(payload, session_context)`。已有钩子继续读取相同的字段，无需按接口分支。
+
+| 字段 | 附件轮的约定 |
+| --- | --- |
+| `input` | 字符串，可以调用 `.strip()`。可能包含文件提示和提取的文档正文。纯附件也有效 |
+| `input_content` | 按原顺序保留 `input_text`、`input_image`、`input_file`。只取用户输入的文字时读取 `input_text.text` |
+| `input_parts` | SDK 的 `text`、`inlineData` 或 `fileData` 片段 |
+| `input_messages` | 消息数组。本轮的多个片段属于同一条 `user` 消息 |
+| `has_current_files` | 判断本轮是否有新附件。追问时历史文件可以继续作为上下文 |
+
+自建 AG-UI 客户端可以在最新一条用户消息的 `content` 中按顺序发送以下片段。
+普通聊天仍可直接传字符串。
+
+```json
+[
+  {"type": "text", "text": "Read the total."},
+  {
+    "type": "document",
+    "source": {"type": "data", "mimeType": "text/plain", "value": "dG90YWwgNDI="},
+    "metadata": {"filename": "note.txt"}
+  }
+]
+```
+
+图片使用 `type=image` 和对应的图片 MIME。内联 `source.value` 是原始 Base64，省略 data URL 前缀。
+每轮内联附件解码后合计最多 20,000,000 字节，部署环境可能有更小的请求限制。
+文件名只填写名称。无效编码、外部 URL、未经验证的 `source.type=file` 引用和不支持的媒体会使整轮被拒绝。
+请勿将二进制片段写入日志。含分段用户消息的请求可省略 `RUN_STARTED.input` 回显。
+
+该能力要求执行端和托管准备端使用支持该格式的 SDK。Web 的协议选择与文件上传能力独立协商。
+现有上传引用继续使用原有 RunAgent 路径。接口已接受请求后，不应跨接口重发。模型识图和文档提取能力需单独验证。
+
 ## 业务 Agent 消费建议
 
 业务 Agent 应直接消费 runner payload 里的结构化附件字段，不猜测上传路径或自行解析 `file_uri`：

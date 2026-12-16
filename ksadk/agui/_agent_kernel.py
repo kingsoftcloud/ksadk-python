@@ -7,8 +7,6 @@ import json
 import logging
 from typing import Any
 
-from fastapi import HTTPException
-
 from ag_ui.core import (
     CustomEvent,
     Interrupt,
@@ -17,10 +15,12 @@ from ag_ui.core import (
     RunFinishedInterruptOutcome,
     RunStartedEvent,
 )
+from fastapi import HTTPException
 
 from ksadk.agui._agent_helpers import approval_decision_for_audit
 from ksadk.agui._agent_resume import AguiRootNullUnsupported
 from ksadk.agui._agent_types import _PendingInterrupt, _ThreadRun, _WireState
+from ksadk.agui._input import InvalidAttachment, run_started_input
 from ksadk.agui.config import AGUI_PROTOCOL_VERSION
 from ksadk.events.canonical import parse_runtime_event
 from ksadk.interaction.form_values import normalize_form_answer
@@ -116,7 +116,7 @@ class AGUIKernelMixin:
             run_id=input.run_id,
             protocol_version=AGUI_PROTOCOL_VERSION,
             parent_run_id=input.parent_run_id,
-            input=input,
+            input=run_started_input(input),
         )
         wire = _WireState(
             input.thread_id, input.run_id, f"{input.run_id}:assistant", f"{input.run_id}:reasoning"
@@ -236,7 +236,9 @@ class AGUIKernelMixin:
                         and event.source.metadata.get("conversation_visibility",
                             event.source.metadata.get("visibility")) not in {"internal", "hidden"}
                         and not event.source.metadata.get("native_reconciliation_required")):
-                    yield CustomEvent(name=SESSION_EVENT_NAME, value=envelope.model_dump(mode="json"))
+                    yield CustomEvent(
+                        name=SESSION_EVENT_NAME, value=envelope.model_dump(mode="json")
+                    )
                 if event.source.metadata.get("native_reconciliation_required"):
                     yield RunErrorEvent(
                         message="Submission outcome requires reconciliation before retry",
@@ -277,6 +279,8 @@ class AGUIKernelMixin:
                 message="Use Interaction/v1 to submit a root null answer",
                 code="INPUT_TRANSPORT_UNSUPPORTED",
             )
+        except InvalidAttachment as exc:
+            yield RunErrorEvent(message=str(exc), code="INVALID_ATTACHMENT")
         except InputValidationError:
             yield RunErrorEvent(
                 message="Response does not satisfy the input schema", code="INPUT_RESPONSE_INVALID"

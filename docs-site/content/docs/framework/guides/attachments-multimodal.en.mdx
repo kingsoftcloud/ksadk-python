@@ -233,6 +233,42 @@ re-downloading.
 </Callout>
 
 
+## LangGraph attachment input over AG-UI and RunAgent
+
+In SDKs with this support, both transports prepare a single user message for the current
+attachment turn before calling `ksadk_prepare_state(payload, session_context)`.
+Existing hooks use the same fields across transports.
+
+| Field | Contract for an attachment turn |
+| --- | --- |
+| `input` | A string that supports `.strip()`. It may contain attachment descriptions and extracted document text. Attachments alone are valid |
+| `input_content` | Ordered `input_text`, `input_image`, and `input_file` blocks. Read `input_text.text` for the user's original text |
+| `input_parts` | SDK parts containing `text`, `inlineData`, or `fileData` |
+| `input_messages` | An array of messages. All parts of this turn belong to one `user` message |
+| `has_current_files` | Whether this turn has new attachments. Previous files may remain in context on follow-ups |
+
+Custom AG-UI clients can send these ordered parts in the latest user message's `content`.
+Plain chat still accepts a string.
+
+```json
+[
+  {"type": "text", "text": "Read the total."},
+  {
+    "type": "document",
+    "source": {"type": "data", "mimeType": "text/plain", "value": "dG90YWwgNDI="},
+    "metadata": {"filename": "note.txt"}
+  }
+]
+```
+
+For images use `type=image` with an image MIME type. Inline `source.value` holds raw Base64 without a data URL prefix.
+The combined decoded limit is 20,000,000 bytes per turn. Deployments may impose a lower request limit.
+Use a filename without a path. Invalid encoding, external URLs, unverified `source.type=file` references and unsupported media cause the entire turn to be rejected.
+Keep binary parts out of logs. Requests with multipart user messages may omit the optional `RUN_STARTED.input` echo.
+
+Both hosted preparation and execution need SDK support. Web transport selection and uploads have separate capability checks.
+Existing upload references continue to use RunAgent. Avoid resubmitting accepted requests over another transport. Verify model vision and document extraction separately.
+
 ## Consume Structured Attachment Fields
 
 Business agents should not guess upload paths or parse `file_uri` themselves. Consume the structured attachment fields from the runner payload instead:

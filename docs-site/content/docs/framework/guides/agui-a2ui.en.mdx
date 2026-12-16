@@ -11,6 +11,10 @@ see [Integration and Configuration](/en/docs/framework/guides/integration-0-8-7/
 
 Kernel runtimes that advertise AgentBlock presentation support show A2A execution cards during an AG-UI conversation and restore them from history after a reload. The built-in SDK UI negotiates this presentation automatically and uses one event projection for text, reasoning, tools, and remote cards. No additional environment variables are required. Standard AG-UI clients and agents without Kernel retain their existing rendering path.
 
+## Image and document input
+
+LangGraph attachment turns use the same hook fields as RunAgent. See [Attachments and multimodal input](/en/docs/framework/guides/attachments-multimodal/) for inline parts, size limits and upload reference handling.
+
 ## Minimal runnable form
 
 Install `ksadk[langgraph,agui]`. This `agent.py` uses native LangGraph and an explicit business Schema,

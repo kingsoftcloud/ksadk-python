@@ -192,7 +192,7 @@ async def prepare(agent, input, *, tenant_id):
                     "Messages": [
                         {
                             "role": "user",
-                            "content": agent._json_safe(agent._latest_user_input(input)),
+                            "content": agent._latest_user_input(input),
                         }
                     ],
                     "Model": forwarded.get("model"),
