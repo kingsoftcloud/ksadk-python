@@ -523,6 +523,28 @@ async def test_boundary_probe_uses_no_event_bodies_and_preserves_scope(pg, monke
 
 
 @pytest.mark.asyncio
+async def test_deep_boundary_probe_does_not_scan_preceding_events(pg):
+    # Isolate planner statistics from other sessions in the test database.
+    async with pg.history_read_scope(), pg._connection() as conn, conn.transaction():
+        await conn.execute("""
+            CREATE TEMP TABLE ksadk_events (LIKE ksadk_events INCLUDING ALL) ON COMMIT DROP;
+        """)
+        await conn.execute("""
+            INSERT INTO ksadk_events
+                (namespace, session_id, id, author, event_type, timestamp, seq_id)
+            SELECT $1, 'session', 'event-' || n, 'agent', 'assistant_message', n, n
+            FROM generate_series(1, 10000) n
+        """, pg.namespace)
+        await conn.execute('ANALYZE ksadk_events')
+        assert await pg.has_events('session', after_seq_id=7500, before_seq_id=10001)
+        rows_read = await conn.fetchval("""
+            SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_all_tables
+            WHERE relid = 'ksadk_events'::regclass
+        """)
+        assert rows_read <= 1
+
+
+@pytest.mark.asyncio
 async def test_real_pg_small_history_transfers_complete_under_command_budget(pg):
     from ksadk.sessions.postgres_service import _TimedConnection
     query = 'SELECT i, pg_sleep(0.02) FROM generate_series(1,24) i'

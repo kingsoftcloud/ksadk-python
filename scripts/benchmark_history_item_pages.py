@@ -90,6 +90,8 @@ async def main(max_p95_ms):
                         start,
                         min(size, start + 9999),
                     )
+                # Plan reads against this fixture size, not statistics from earlier CI tests.
+                await connection.execute(f"ANALYZE {KSADK_PG_EVENTS_TABLE}")
                 for concurrency in (1, 8):
                     result = await measure(client, session, size, concurrency)
                     print(

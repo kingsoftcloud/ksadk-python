@@ -1478,10 +1478,13 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         if before_seq_id is not None:
             params.append(before_seq_id)
             clauses.append(f"seq_id<${len(params)}")
+        # An unordered EXISTS can scan from the start of a long session.
+        # Seek from the page boundary on (namespace, session_id, seq_id).
+        direction = "ASC" if after_seq_id is not None else "DESC"
         async with self._connection() as connection:
             return bool(await connection.fetchval(
-                f"SELECT EXISTS(SELECT 1 FROM {KSADK_PG_EVENTS_TABLE} "
-                f"WHERE {' AND '.join(clauses)})", *params,
+                f"SELECT 1 FROM {KSADK_PG_EVENTS_TABLE} "
+                f"WHERE {' AND '.join(clauses)} ORDER BY seq_id {direction} LIMIT 1", *params,
             ))
 
     async def count_events(
