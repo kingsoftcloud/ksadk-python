@@ -1438,7 +1438,9 @@ class LangGraphRunner(
             # interrupt. A custom prepare-state hook is for new user input;
             # applying it here can rewrite an approval decision into ordinary
             # graph state and turn an approved HITL action into a rejection.
-            state = self._unwrap_resume_value(resume_value)
+            from ksadk.runners._langgraph_interactions import resolve_form_resume
+
+            state = await resolve_form_resume(self, config, resume_value, session_id)
         else:
             state = await self._prepare_new_turn_state(payload, session_id, history, config=config)
 

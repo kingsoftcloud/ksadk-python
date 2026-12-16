@@ -77,7 +77,9 @@ class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
         elif is_resume and not is_gateway_approval_resume:
             # Keep the interrupt value intact for ``Command(resume=...)``;
             # prepare-state hooks only shape fresh user turns.
-            state = self._unwrap_resume_value(resume_value)
+            from ksadk.runners._langgraph_interactions import resolve_form_resume
+
+            state = await resolve_form_resume(self, config, resume_value, session_id)
         else:
             state = await self._prepare_new_turn_state(
                 payload,
