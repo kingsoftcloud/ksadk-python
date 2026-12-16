@@ -4363,6 +4363,9 @@ async def test_resume_run_rejects_expired_checkpoint(monkeypatch):
         ("native-ckpt-1", True, "subgraph"),
         ("native-ckpt-1", True, "root"),
         ("native-ckpt-1", True, "legacy"),
+        ("native-ckpt-1", True, "legacy-empty"),
+        ("native-ckpt-1", True, "legacy-null"),
+        ("native-ckpt-1", True, "legacy-subgraph"),
     ],
 )
 async def test_resume_run_action_reuses_checkpoint_and_records_resume(
@@ -4397,9 +4400,13 @@ async def test_resume_run_action_reuses_checkpoint_and_records_resume(
         )
         await state.executor.attach(state.launch_context, handle)
     checkpoint_ref = {"checkpoint_id": native_checkpoint_id}
-    if saved_address != "legacy":
+    if saved_address in ("root", "subgraph"):
         checkpoint_ref["thread_id"] = thread_id
-    if saved_address == "subgraph":
+    elif saved_address == "legacy-empty":
+        checkpoint_ref["thread_id"] = ""
+    elif saved_address == "legacy-null":
+        checkpoint_ref["thread_id"] = None
+    if saved_address in ("subgraph", "legacy-subgraph"):
         checkpoint_ref["checkpoint_ns"] = original_namespace
     await conversation_runtime.append_run_checkpoint_event(
         session_id="sess-resume-action",
@@ -4445,8 +4452,9 @@ async def test_resume_run_action_reuses_checkpoint_and_records_resume(
     # is propagated). Assert the runner still receives run_id via the handle.
     assert runner.calls[-1]["checkpoint_resume"] is True
     expected = dict(checkpoint_ref)
-    if saved_address == "legacy":
-        expected.update(thread_id=thread_id, checkpoint_ns=live_namespace)
+    if saved_address.startswith("legacy"):
+        expected["thread_id"] = thread_id
+        expected.setdefault("checkpoint_ns", live_namespace)
     assert runner.calls[-1]["framework_ref"]["langgraph"] == expected
     assert runner.calls[-1]["metadata"]["stage_key"] == "plan_research"
     assert runner.calls[-1]["metadata"]["stage_index"] == 1

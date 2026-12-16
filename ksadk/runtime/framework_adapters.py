@@ -313,8 +313,11 @@ class LangGraphRuntimeAdapter(NativeLangGraphInteractionMixin, RunnerRuntimeAdap
         # A saved thread without a namespace points to the root graph.
         # Only legacy records without a thread need the live handle's address.
         checkpoint_ref = target._langgraph_checkpoint_ref
-        if not checkpoint_ref.get("thread_id"):
-            checkpoint_ref = {**handle.native_ref, **checkpoint_ref}
+        thread_id = checkpoint_ref.get("thread_id")
+        if not thread_id:
+            thread_id = handle.native_ref.get("thread_id")
+            if "checkpoint_ns" not in checkpoint_ref:
+                checkpoint_ref = handle.native_ref
         return {
             "checkpoint_resume": True,
             "run_id": handle.run_id,
@@ -323,7 +326,7 @@ class LangGraphRuntimeAdapter(NativeLangGraphInteractionMixin, RunnerRuntimeAdap
             "framework_ref": {
                 "langgraph": {
                     "checkpoint_id": target.id,
-                    "thread_id": str(checkpoint_ref.get("thread_id") or handle.session_id),
+                    "thread_id": str(thread_id or handle.session_id),
                     **({"checkpoint_ns": str(checkpoint_ref["checkpoint_ns"])}
                        if "checkpoint_ns" in checkpoint_ref else {}),
                 }
