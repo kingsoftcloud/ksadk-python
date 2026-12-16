@@ -117,11 +117,12 @@ def kernel_start_request_defaults(context: RuntimeLaunchContext) -> dict[str, An
 
     config = dict(context.config)
     defaults: dict[str, Any] = {}
-    agent_id = os.getenv("AGENT_RUNTIME_ID", "").strip() or str(
-        getattr(context.detection, "name", "") or ""
-    ).strip()
+    project_name = str(getattr(context.detection, "name", "") or "").strip()
+    agent_id = os.getenv("AGENT_RUNTIME_ID", "").strip() or project_name
     if agent_id:
         defaults["agent_id"] = agent_id
+    if project_name and project_name != agent_id:
+        defaults["legacy_project_name"] = project_name
     model = str(config.get("model") or "").strip()
     if model:
         defaults["model"] = model

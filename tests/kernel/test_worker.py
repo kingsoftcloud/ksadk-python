@@ -94,15 +94,8 @@ async def test_worker_preserves_admitted_command_identity_on_run_transition():
     assert {event.causation_id for event in transitions} == {str(submitted.command_id)}
 
 
-@pytest.mark.parametrize(
-    "session_agent_id",
-    [
-        pytest.param("ar-platform-agent", id="platform-agent"),
-        pytest.param(AGENT, id="historical-instance"),
-    ],
-)
-async def test_worker_continues_hosted_scheduled_session(session_agent_id, monkeypatch, tmp_path):
-    from ksadk.kernel.worker import AgentKernelWorker
+@pytest.fixture
+def hosted_defaults(monkeypatch, tmp_path):
     from ksadk.runtime.factory import kernel_start_request_defaults
     from ksadk.runtime.launch import RuntimeLaunchContext
 
@@ -113,6 +106,21 @@ async def test_worker_continues_hosted_scheduled_session(session_agent_id, monke
         project_dir=tmp_path,
         detection=SimpleNamespace(name="source-project"),
     )
+    return kernel_start_request_defaults(launch)
+
+
+@pytest.mark.parametrize(
+    "session_agent_id",
+    [
+        pytest.param("ar-platform-agent", id="platform-agent"),
+        pytest.param(AGENT, id="historical-instance"),
+        pytest.param("source-project", id="historical-project-name"),
+    ],
+)
+async def test_worker_continues_hosted_scheduled_session(session_agent_id, hosted_defaults):
+    from ksadk.kernel.worker import AgentKernelWorker
+
+    assert hosted_defaults["agent_id"] == "ar-platform-agent"
     stack = await kernel_stack(sessions=())
     await stack.session_service.create_session(session_agent_id, "session-owner", session_id="s1")
     submitted = command(payload={"content": "write report"}).model_copy(
@@ -123,7 +131,7 @@ async def test_worker_continues_hosted_scheduled_session(session_agent_id, monke
         stack.store,
         adapter_factory=lambda: stack.adapter,
         session_service=stack.session_service,
-        start_request_defaults=kernel_start_request_defaults(launch),
+        start_request_defaults=hosted_defaults,
     )
 
     assert (await worker.run_once(AGENT, await stack.lease())).outcome == "completed"
@@ -133,6 +141,24 @@ async def test_worker_continues_hosted_scheduled_session(session_agent_id, monke
         session_agent_id,
         "session-owner",
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "session_agent_id"),
+    [("scheduler", "other-project"), ("studio", "source-project")],
+)
+async def test_worker_rejects_out_of_scope_project_names(source, session_agent_id, hosted_defaults):
+    from ksadk.kernel.worker_identity import prepare_worker_identity
+
+    stack = await kernel_stack(sessions=())
+    await stack.session_service.create_session(session_agent_id, "session-owner", session_id="s1")
+    submitted = command(payload={"content": "hello", "agent_id": session_agent_id}).model_copy(
+        update={"source": ControlSource(kind=source, ref="test")},
+    )
+    with pytest.raises(ValueError, match="prepared session Agent differs"):
+        await prepare_worker_identity(
+            command=submitted, defaults=hosted_defaults, session_service=stack.session_service,
+        )
 
 
 @pytest.mark.parametrize("runtime_type", ["adk", "fake"])

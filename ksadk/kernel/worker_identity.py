@@ -49,6 +49,11 @@ async def prepare_worker_identity(
             # is its authority scope, not the owner of the persisted session.
             # Only the host-owned record supplies the storage user, never payload.
             allowed_agent_ids = session_agent_ids(fallback_agent_id)
+            # Older scheduled turns stored the launch project's name as AgentId.
+            # Keep this fallback local to already-admitted scheduler commands.
+            project_name = defaults.get("legacy_project_name")
+            if command.source.kind == "scheduler" and project_name:
+                allowed_agent_ids += (str(project_name),)
             if existing.agent_id not in allowed_agent_ids or not existing.user_id:
                 raise ValueError("prepared session Agent differs from the Kernel Build")
             return existing.user_id, None, existing.agent_id
