@@ -154,6 +154,10 @@ This is the core of the demo. ResumeRun is not "run it again"; it is:
 4. Query tool receipts to mark already-succeeded tool calls, avoiding duplicate search, file writes, or report writes.
 5. Only run nodes after the checkpoint, and keep writing new checkpoints.
 
+Session history keeps the public checkpoint ID. LangGraph resumes from the saved native ID and thread. A saved thread without a namespace selects the root graph, even if the live run has entered a subgraph.
+
+To resume a checkpoint directly with `stream_canonical_events`, pass `checkpoint_resume=True`, the original `run_id` and a new `invocation_id`. Without an active run authority, the runner uses the new invocation ID for the resumed events’ `run_id`. The opening event retains the original run ID in `source.native_run_id`.
+
 ```python title="runner.py" {3-5} /[!code highlight]/
 async for update in graph.astream(
     None,

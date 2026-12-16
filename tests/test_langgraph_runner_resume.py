@@ -1465,6 +1465,45 @@ async def test_stream_checkpoint_resume_uses_checkpoint_id_and_none_input():
 
 
 @pytest.mark.asyncio
+async def test_checkpoint_resume_events_belong_to_the_resume_invocation(tmp_path):
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import START, MessagesState, StateGraph
+    from langgraph.types import interrupt
+
+    def ask(state):
+        return {"messages": [("assistant", interrupt("answer"))]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("ask", ask)
+    builder.add_edge(START, "ask")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    runner = LangGraphRunner(SimpleNamespace(), str(tmp_path))
+    runner._agent = graph
+    try:
+        config = await runner._get_session_config("sess-1")
+        await graph.ainvoke({"messages": [("user", "question")]}, config)
+        saved = await graph.aget_state(config)
+        assert saved.interrupts
+        events = [
+            event
+            async for event in runner.stream_canonical_events({
+                "session_id": "sess-1",
+                "run_id": "original-run",
+                "invocation_id": "resume-attempt",
+                "checkpoint_resume": True,
+                "resume_payload_provided": True,
+                "framework_ref": {"langgraph": saved.config["configurable"]},
+                "input": "answer",
+            })
+        ]
+        assert events[-1].event_type == "run.completed"
+        assert {event.run_id for event in events} == {"resume-attempt"}
+        assert events[0].source.native_run_id == "original-run"
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
 async def test_stream_checkpoint_resume_uses_one_event_stream_and_persisted_answer():
     runner = _make_checkpoint_resume_updates_runner()
 

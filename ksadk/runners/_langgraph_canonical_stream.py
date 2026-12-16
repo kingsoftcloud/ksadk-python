@@ -196,12 +196,15 @@ class _LangGraphCanonicalStreamMixin:
         # Do this after preparing state so hooks, checkpoints and child/tool IDs
         # continue to receive the original invocation input.
         native_run_id = run_id
+        invocation_id = str(input_data.get("invocation_id") or "").strip()
         from ksadk.events.run_authority import current_run_event_authority
 
         authority = current_run_event_authority()
         if authority is not None:
             authority.require_session(session_id)
             run_id = authority.run_id
+        elif is_checkpoint_resume and invocation_id:
+            run_id = invocation_id
 
         # --- identity ---
         run_scope_id = stable_scope_id("langgraph", run_id, "$run")
@@ -221,7 +224,6 @@ class _LangGraphCanonicalStreamMixin:
         source_metadata: dict[str, Any] = {}
         if session_id:
             source_metadata["session_id"] = session_id
-        invocation_id = str(input_data.get("invocation_id") or "").strip()
         if invocation_id:
             source_metadata["invocation_id"] = invocation_id
         agent_id = str(input_data.get("agent_id") or "").strip()
