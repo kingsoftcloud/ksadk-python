@@ -142,7 +142,13 @@ def effective_history(context: dict, saved: list) -> list:
         and (
             not rows
             or native_text == session_text
-            or (last_native_turn is not None and last_native_turn == last_session_turn)
+            or (
+                last_native_turn is not None and last_native_turn == last_session_turn
+                # A legacy checkpoint can end on the right turn yet omit earlier
+                # Kernel inputs. Merge those turns from the authorized history.
+                and sum(role == "human" for role, _ in native_text)
+                >= sum(role == "human" for role, _ in session_text)
+            )
         )
     ):
         # Preserve checkpoint-only history as well, e.g. after a local session

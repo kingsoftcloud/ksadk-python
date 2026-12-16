@@ -866,3 +866,27 @@ async def test_hook_transformed_input_is_frozen_across_native_resume(tmp_path, c
     )
     assert calls == ["same question"]
     assert seen[-1][-1].content == content
+
+
+def test_matching_last_turn_does_not_hide_an_earlier_scheduled_question():
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+
+    prior = [{"role": "user", "content": "schedule"}, {"role": "model", "content": "done"}]
+    latest = [{"role": "user", "content": "follow up"}, {"role": "model", "content": "ok"}]
+    context = {
+        "uncompacted": True,
+        "history": prior + latest,
+        "turns": [
+            {"invocation_id": "timer", "history": prior},
+            {"invocation_id": "ui", "history": latest},
+        ],
+    }
+    # A previous AG-UI turn saved the reply but missed the scheduled input.
+    saved = [
+        AIMessage(content="done"),
+        HumanMessage(content="follow up", response_metadata={TURN_KEY: "ui"}),
+        AIMessage(content="ok"),
+    ]
+    restored = effective_history(context, saved)
+    assert [message.content for message in restored] == ["schedule", "done", "follow up", "ok"]
+    assert restored[-2] is saved[-2]
