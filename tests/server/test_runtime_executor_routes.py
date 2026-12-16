@@ -913,13 +913,16 @@ def test_resume_run_routes_checkpoint_to_executor_resume() -> None:
 
     assert response.status_code == 200
     assert response.json()["Data"]["output_text"] == "real adapter answer"
-    assert adapter.resumes == [
-        (
-            original,
-            ResumeTarget(kind="checkpoint_id", id="checkpoint-1"),
-            None,
-        )
-    ]
+    assert len(adapter.resumes) == 1
+    handle, target, payload = adapter.resumes[0]
+    assert handle is original
+    assert isinstance(target, ResumeTarget)
+    assert target.model_dump() == {"kind": "checkpoint_id", "id": "checkpoint-1"}
+    assert target._langgraph_checkpoint_ref == {
+        "checkpoint_id": "checkpoint-1",
+        "thread_id": "session-1",
+    }
+    assert payload is None
 
 
 def test_kernel_responses_projects_usage_once_per_event():
