@@ -29,6 +29,7 @@
     "guides/workspace-files",
     "---[Network]Events and Interoperability---",
     "guides/agui-a2ui",
+    "guides/acp-stdio",
     "guides/mcp-oauth",
     "guides/tool-tunnel",
     "guides/hosted-ui-events",
