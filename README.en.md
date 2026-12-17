@@ -37,6 +37,8 @@ Start the local debugging Web UI:
 agentengine web . --no-open
 ```
 
+**Source checkout**  This development branch requires Python 3.12+ and Pillow 13.x. If your project pins an earlier Pillow, use a separate environment to test the upgrade. Existing deployed agents can keep their SDK and runtime. Code builds apply the Pillow requirement when attachment OCR is enabled.
+
 ## 0.8.10: Capabilities and Integration
 
 0.8.10 requires Python 3.12+ and upgrades Web companion to `0.3.26`. Check GitHub Releases and PyPI for publication status.

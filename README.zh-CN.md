@@ -36,6 +36,8 @@ agentengine run -i
 agentengine web . --no-open
 ```
 
+**源码开发环境**　当前开发分支要求 Python 3.12 及以上和 Pillow 13.x。项目若锁定了旧版 Pillow，请用独立环境验证升级。已部署的 Agent 可保留原 SDK 和镜像。Code 构建仅在启用附件 OCR 时自动加入这项 Pillow 约束。
+
 ## 0.8.10：能力与接入
 
 0.8.10 要求 Python 3.12+，内置 Web companion 升级至 `0.3.26`。实际发布状态以 GitHub Release 和 PyPI 为准，候选准备不触发发布。

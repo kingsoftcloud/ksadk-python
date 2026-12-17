@@ -428,3 +428,32 @@ def test_runtime_templates_initialize_tracing_for_otlp_envs(tmp_path: Path):
             'or os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")'
         ) in normalized_source
         assert "setup_tracing()" in source
+
+
+def test_image_dependency_matches_ocr_build_and_handles_png(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from ksadk.conversations.attachments import _perform_tesseract_ocr
+    from ksadk.toolsets.sandbox import _image_variation_metrics
+
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
+    spec = next(req for req in project["dependencies"] if req.startswith("pillow"))
+    assert spec in CodeBuilder.BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS
+    assert "12.3.0" not in Requirement(spec).specifier
+    assert "13.0.0" in Requirement(spec).specifier
+    stream = BytesIO()
+    Image.new("RGB", (8, 4), "white").save(stream, format="PNG")
+    data = stream.getvalue()
+    assert _image_variation_metrics(data)["visually_uniform"]
+
+    def recognize(image, lang):
+        image.load()
+        assert image.size == (8, 4)
+        return " sample "
+
+    monkeypatch.setitem(sys.modules, "pytesseract", SimpleNamespace(image_to_string=recognize))
+    assert _perform_tesseract_ocr(data) == "sample"
+    assert _perform_tesseract_ocr(b"invalid image") == ""

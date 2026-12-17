@@ -365,7 +365,10 @@ class CodeBuilder(BaseBuilder):
         "pypdf>=6.0.0",
         "beautifulsoup4>=4.12.0",
     )
-    BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS = ("rapidocr-onnxruntime>=1.2.0",)
+    BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS = (
+        "rapidocr-onnxruntime>=1.2.0",
+        "pillow>=13.0.0,<14.0.0",
+    )
     BUNDLED_AGUI_RUNTIME_REQUIREMENTS = (
         "ag-ui-protocol==1.0.0",
         "ag-ui-langgraph[fastapi]==0.0.47",
