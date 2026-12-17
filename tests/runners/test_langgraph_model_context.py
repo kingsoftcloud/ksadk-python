@@ -1000,7 +1000,17 @@ def test_retained_native_tools_and_repeated_turns_survive_compacted_retry(compac
 
 @pytest.mark.parametrize(
     "timer",
-    ["absent", "answer-only", "marked-tools", "unmarked-tools", "progress-tools", "late-tools"],
+    [
+        "absent",
+        "answer-only",
+        "marked-tools",
+        "unmarked-tools",
+        "progress-tools",
+        "late-tools",
+        "early-progress-tools",
+        "late-progress-tools",
+        "equal-progress-tools",
+    ],
 )
 @pytest.mark.parametrize("progress", ["checking", "done"])
 async def test_recover_missing_input_preserves_native_tool_exchanges(tmp_path, timer, progress):
@@ -1049,11 +1059,12 @@ async def test_recover_missing_input_preserves_native_tool_exchanges(tmp_path, t
     event("first", "assistant_message", "done")
     event("timer", "user_message", "timer")
     middle = []
-    if timer == "progress-tools":
-        event("timer", "progress", "preparing")
-        middle.append(AIMessage(content="preparing"))
+    if "progress" in timer:
+        update = "done" if timer == "equal-progress-tools" else "preparing"
+        event("timer", "progress", update)
+        middle.append(AIMessage(content=update))
     if timer.endswith("-tools"):
-        middle.extend(tools("timer", timer == "marked-tools"))
+        middle.extend(tools("timer", timer in ("marked-tools", "early-progress-tools")))
     # Even if a whole turn is absent, its answer may equal the preceding one.
     event("timer", "assistant_message", "done")
     event("ui", "user_message", "ui")
@@ -1061,7 +1072,7 @@ async def test_recover_missing_input_preserves_native_tool_exchanges(tmp_path, t
     last = [human("ui"), AIMessage(content="ok")]
     saved = [*first, *middle]
     if timer != "absent":
-        marker = {TURN_KEY: "timer"} if timer == "late-tools" else {}
+        marker = {TURN_KEY: "timer"} if timer.startswith("late-") else {}
         saved.append(AIMessage(content="done", response_metadata=marker))
     saved.extend(last)
 
@@ -1092,38 +1103,52 @@ async def test_recover_missing_input_preserves_native_tool_exchanges(tmp_path, t
 
 
 @pytest.mark.parametrize("has_prior", [True, False])
-@pytest.mark.parametrize("tool_turn", ["timer", "timer2"])
-def test_consecutive_missing_inputs_use_receipts_to_locate_equal_replies(has_prior, tool_turn):
+@pytest.mark.parametrize(
+    ("tool_turns", "marked"),
+    [
+        ({"timer"}, set()),
+        ({"timer2"}, set()),
+        ({"timer"}, {"timer"}),
+        ({"timer2"}, {"timer2"}),
+        ({"timer", "timer2"}, {"timer"}),
+        ({"timer", "timer2"}, {"timer2"}),
+        ({"timer", "timer2"}, {"timer", "timer2"}),
+    ],
+)
+def test_consecutive_missing_inputs_use_receipts_to_locate_equal_replies(
+    has_prior, tool_turns, marked
+):
     from ksadk.runners._langgraph_context import TURN_KEY, effective_history
 
     turns, saved, expected = [], [], []
     keys = ["first"] if has_prior else []
+    if not has_prior:
+        # With no preceding question or authorized progress event, an
+        # unmarked prefix cannot be attributed to the first retained turn.
+        saved.append(AIMessage(content="unrelated checkpoint prefix"))
     for key in [*keys, "timer", "timer2", "ui"]:
         rows = [{"role": "user", "content": key}]
         question = HumanMessage(content=key, response_metadata={TURN_KEY: key})
         expected.append(question)
         if not key.startswith("timer"):
             saved.append(question)
-        if key == tool_turn:
-            rows.extend(
-                [
-                    {"role": "model", "content": "[tool_call] lookup"},
-                    {"role": "user", "content": "[tool_result] receipt"},
-                ]
-            )
-            pair = [
-                AIMessage(content="", tool_calls=[{"id": "call", "name": "lookup", "args": {}}]),
-                ToolMessage(content="receipt", tool_call_id="call"),
-            ]
-            saved.extend(pair)
-            expected.extend(pair)
+        if key in tool_turns:
+            ids = [key + "-1", key + "-2"]
+            calls = [{"name": "lookup", "args": {}, "id": call_id} for call_id in ids]
+            tools = [AIMessage(content="", tool_calls=calls)]
+            rows.append({"role": "model", "content": "[tool_call] lookup"})
+            for call_id in reversed(ids):
+                rows.append({"role": "user", "content": "[tool_result] " + call_id})
+                tools.append(ToolMessage(content=call_id, tool_call_id=call_id))
+            saved.extend(tools)
+            expected.extend(tools)
         rows.append({"role": "model", "content": "done"})
         turns.append({"invocation_id": key, "history": rows})
-        answer = AIMessage(content="done")
-        if not key.startswith("timer") or key == tool_turn:
+        marker = {TURN_KEY: key} if key in marked else {}
+        answer = AIMessage(content="done", response_metadata=marker)
+        if not key.startswith("timer") or key in tool_turns:
             saved.append(answer)
         expected.append(answer)
-
     context = {
         "uncompacted": True,
         "history": [row for turn in turns for row in turn["history"]],
@@ -1132,3 +1157,35 @@ def test_consecutive_missing_inputs_use_receipts_to_locate_equal_replies(has_pri
     restored = effective_history(context, saved)
     assert restored == expected
     assert effective_history(context, restored) == expected
+
+
+@pytest.mark.parametrize("old_key", ["", "compacted"])
+def test_late_reply_never_imports_tools_from_a_compacted_prefix(old_key):
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+
+    retained = [
+        {"role": "user", "content": "timer"},
+        {"role": "model", "content": "[tool_call] lookup"},
+        {"role": "user", "content": "[tool_result] receipt"},
+        {"role": "model", "content": "done"},
+    ]
+    context = {
+        "uncompacted": False,
+        "history": [{"role": "model", "content": "summary"}, *retained],
+        "turns": [{"invocation_id": "timer", "history": retained}],
+    }
+    saved = [
+        AIMessage(
+            content="",
+            tool_calls=[{"id": "old", "name": "lookup", "args": {}}],
+            response_metadata={TURN_KEY: old_key} if old_key else {},
+        ),
+        ToolMessage(content="old receipt", tool_call_id="old"),
+        AIMessage(content="done", response_metadata={TURN_KEY: "timer"}),
+    ]
+    restored = effective_history(context, saved)
+    assert [(m.type, m.content) for m in restored] == [
+        ("ai", "summary"),
+        ("human", "timer"),
+        ("ai", "done"),
+    ]

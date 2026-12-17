@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import operator
 from collections import Counter
+from itertools import pairwise
 from typing import Any, get_origin
 
 TURN_KEY = "ksadk_invocation_id"
@@ -178,15 +179,26 @@ def _split_unmarked_replies(native: list, rows: list, missing: list[tuple[list, 
     return native[:end]
 
 
-def _attach_leading_tools(groups: dict, turns: list) -> None:
+def _attach_leading_tools(groups: dict, turns: list, *, allow_prefix: bool) -> None:
     """A missing input can leave the turn marker only on the final reply."""
-    for left, right in zip(turns, turns[1:]):
-        previous = groups.get(left["invocation_id"])
-        native = groups.get(right["invocation_id"])
-        if not native or native[0].type != "ai" or not previous or previous[-1].type != "tool":
+    retained = {t["invocation_id"]: t["history"] for t in turns}
+    # A missing turn need not have a group at all. Only adjacent checkpoint
+    # groups can share a pair, and never reach across a compacted prefix.
+    for left, right in pairwise(groups):
+        if right not in retained or not (left in retained or (not left and allow_prefix)):
             continue
-        count = _receipt_count(right["history"]) - sum(m.type == "tool" for m in native)
+        previous, native = groups[left], groups[right]
+        if native[0].type != "ai" or previous[-1].type != "tool":
+            continue
+        count = _receipt_count(retained[right])
+        # A later turn without an input can append its tools *after* this
+        # marked answer. Only count results for calls starting in this group.
+        if native[0].tool_calls:
+            count -= sum(m.type == "tool" for m in native)
         if count <= 0:
+            continue
+        reserved = _receipt_count(retained[left]) if left else 0
+        if sum(m.type == "tool" for m in previous) < count + reserved:
             continue
         # Only move complete, unmarked call/result sets. A parallel call
         # must not be split even when the history has fewer receipts.
@@ -208,6 +220,26 @@ def _attach_leading_tools(groups: dict, turns: list) -> None:
                 del previous[index:]
             if count <= 0:
                 break
+
+
+def _restore_progress(previous: list, rows: list, following: list) -> None:
+    """Keep progress before a recovered tool call but after its question."""
+    if len(following) < 2 or not getattr(following[1], "tool_calls", None):
+        return
+    # An answer immediately after the previous turn's last receipt gives us
+    # a boundary even when the next progress update repeats that answer.
+    index = len(previous)
+    while index and previous[index - 1].type == "ai" and not previous[index - 1].tool_calls:
+        index -= 1
+    if not index or previous[index - 1].type != "tool" or index + 1 >= len(previous):
+        return
+    replies = [m.text.strip() for m in text_history(rows) if m.type == "ai"]
+    updates = previous[index + 1 :]
+    if replies == [previous[index].text.strip()] and not any(
+        m.response_metadata.get(TURN_KEY) for m in updates
+    ):
+        following[1:1] = updates
+        del previous[index + 1 :]
 
 
 def effective_history(context: dict, saved: list) -> list:
@@ -261,12 +293,13 @@ def effective_history(context: dict, saved: list) -> list:
     # Application-owned system messages may live in checkpoint state; they are
     # not part of the SDK transcript summary and must remain available.
     result = [m for m in previous if isinstance(m, SystemMessage)]
-    _attach_leading_tools(groups, turns)
+    _attach_leading_tools(groups, turns, allow_prefix=bool(context.get("uncompacted")))
     # Align from the latest turn so an identical, compacted prefix cannot
     # claim a retained turn. Consume its rows even when no checkpoint survived.
     cursor = len(rows)
     chunks = []
     missing = []
+    recovered = []
     for retained in reversed(turns):
         expected = retained["history"]
         if not cursor:
@@ -283,6 +316,9 @@ def effective_history(context: dict, saved: list) -> list:
             if native and missing:
                 native = _split_unmarked_replies(native, expected, missing)
                 missing.clear()
+            if recovered and end == cursor:
+                _restore_progress(native, expected, recovered)
+            recovered = []
             if key not in input_turns:
                 projected = text_history(expected)
                 inputs = [m for m in projected if m.type == "human"]
@@ -294,6 +330,7 @@ def effective_history(context: dict, saved: list) -> list:
                 else:
                     native = projected
                     missing.append((expected, native))
+                recovered = native
             chunks.append(native)
             cursor = index
             break
