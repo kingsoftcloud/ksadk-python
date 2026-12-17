@@ -79,7 +79,9 @@ dependencies = [
     # ========= 附件处理（默认安装，hosted/local 统一能力） =========
     "pypdf>=6.0.0",
     "beautifulsoup4>=4.12.0",
-    "rapidocr-onnxruntime>=1.2.0",
+    "rapidocr-onnxruntime>=1.2.0; python_version < '3.13'",
+    "rapidocr>=3.10.1,<4; python_version >= '3.13'",
+    "onnxruntime>=1.20.1,<2; python_version >= '3.13'",
     "pillow>=13.0.0,<14.0.0",
     # ========= 核心框架依赖 (默认安装) =========
     # 本地运行、框架检测和 ADK Runner 仍需默认安装。

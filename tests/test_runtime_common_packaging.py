@@ -1,6 +1,4 @@
 import importlib
-import json
-import re
 import shutil
 import subprocess
 import sys
@@ -39,7 +37,9 @@ def test_public_native_runtime_without_studio_or_framework_imports(streaming):
 
 def test_legacy_source_only_reference_still_replays_file_tools():
     script = REPO_ROOT / "tests/studio_fixtures/verify_legacy_service.py"
-    subprocess.run([sys.executable, str(script), "--streaming"], cwd=REPO_ROOT, check=True, timeout=60)
+    subprocess.run(
+        [sys.executable, str(script), "--streaming"], cwd=REPO_ROOT, check=True, timeout=60
+    )
 
 
 def _build_wheel_in_isolated_source(tmp_path: Path, *, include_static: bool = False) -> Path:
@@ -457,3 +457,48 @@ def test_image_dependency_matches_ocr_build_and_handles_png(monkeypatch):
     monkeypatch.setitem(sys.modules, "pytesseract", SimpleNamespace(image_to_string=recognize))
     assert _perform_tesseract_ocr(data) == "sample"
     assert _perform_tesseract_ocr(b"invalid image") == ""
+
+
+@pytest.mark.parametrize("version", ["3.12", "3.13", "3.14"])
+def test_ocr_dependencies_match_the_target_interpreter(version):
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
+    requirements = CodeBuilder.BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS
+    assert set(requirements) <= set(project["dependencies"])
+    names = {
+        req.name
+        for spec in requirements
+        if (req := Requirement(spec)).marker is None
+        or req.marker.evaluate({"python_version": version})
+    }
+    if version == "3.12":
+        assert names == {"rapidocr-onnxruntime", "pillow"}
+    else:
+        assert names == {"rapidocr", "onnxruntime", "pillow"}
+
+
+def test_ocr_preserves_output_with_either_onnx_adapter(monkeypatch):
+    from types import SimpleNamespace
+
+    from ksadk.conversations.attachments import perform_ocr
+
+    legacy = SimpleNamespace(RapidOCR=lambda: lambda raw: ([[[], " lot "], [[], "73"]], []))
+    modern = SimpleNamespace(
+        RapidOCR=lambda **kwargs: lambda raw: SimpleNamespace(txts=(" lot ", "", "73"))
+    )
+    expected = {"text": "lot\n73", "engine": "rapidocr_onnxruntime"}
+    for old, new in ((legacy, None), (None, modern)):
+        monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", old)
+        monkeypatch.setitem(sys.modules, "rapidocr", new)
+        assert perform_ocr(b"sample", "image/png", "receipt.png") == expected
+
+
+def test_rapidocr_empty_output_keeps_the_existing_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    from ksadk.conversations import attachments
+
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", None)
+    module = SimpleNamespace(RapidOCR=lambda **kwargs: lambda raw: SimpleNamespace(txts=None))
+    monkeypatch.setitem(sys.modules, "rapidocr", module)
+    monkeypatch.setattr(attachments, "_perform_tesseract_ocr", lambda _: "fallback")
+    assert attachments.perform_ocr(b"sample", "image/png", "receipt.png")["text"] == "fallback"

@@ -782,13 +782,18 @@ def _pdf_text_quality_is_poor(text: str) -> bool:
 
 def _perform_rapidocr(raw: bytes) -> str:
     try:
-        rapidocr_module = importlib.import_module("rapidocr_onnxruntime")
-    except Exception:
-        return ""
-
-    try:
-        engine = rapidocr_module.RapidOCR()
-        result, _ = engine(raw)
+        try:
+            rapidocr_module = importlib.import_module("rapidocr_onnxruntime")
+        except ImportError:
+            # The legacy distribution only supports Python < 3.13. RapidOCR 3
+            # also runs on ONNX Runtime but returns an object, not a tuple.
+            modern = importlib.import_module("rapidocr")
+            engine = modern.RapidOCR(params={"Global.log_level": "error"})
+            lines = engine(raw).txts or ()
+            return "\n".join(
+                line.strip() for line in lines if isinstance(line, str) and line.strip()
+            )
+        result, _ = rapidocr_module.RapidOCR()(raw)
     except Exception:
         return ""
 

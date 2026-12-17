@@ -366,7 +366,9 @@ class CodeBuilder(BaseBuilder):
         "beautifulsoup4>=4.12.0",
     )
     BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS = (
-        "rapidocr-onnxruntime>=1.2.0",
+        "rapidocr-onnxruntime>=1.2.0; python_version < '3.13'",
+        "rapidocr>=3.10.1,<4; python_version >= '3.13'",
+        "onnxruntime>=1.20.1,<2; python_version >= '3.13'",
         "pillow>=13.0.0,<14.0.0",
     )
     BUNDLED_AGUI_RUNTIME_REQUIREMENTS = (

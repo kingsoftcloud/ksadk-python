@@ -39,7 +39,9 @@ agentengine run -i
 agentengine web . --no-open
 ```
 
-**源码开发环境**　当前开发分支要求 Python 3.12 及以上和 Pillow 13.x。项目若锁定了旧版 Pillow，请用独立环境验证升级。已部署的 Agent 可保留原 SDK 和镜像。Code 构建仅在启用附件 OCR 时自动加入这项 Pillow 约束。
+**源码开发环境**　当前开发分支要求 Python 3.12 及以上和 Pillow 13.x。项目若锁定了旧版 Pillow，请用独立环境验证升级。已部署的 Agent 可保留原 SDK 和镜像。Code 和容器构建仅在启用附件 OCR 时加入这组识别依赖。
+
+附件 OCR 在 Python 3.12 上沿用 `rapidocr-onnxruntime`。Python 3.13 及以上使用 `rapidocr` 和 `onnxruntime`。安装器会按目标 Python 版本选择依赖，已有 Agent 读取识别文本的方式保持不变。
 
 ## 0.8.10：能力与接入
 
