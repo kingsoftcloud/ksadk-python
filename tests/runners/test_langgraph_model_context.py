@@ -890,3 +890,109 @@ def test_matching_last_turn_does_not_hide_an_earlier_scheduled_question():
     restored = effective_history(context, saved)
     assert [message.content for message in restored] == ["schedule", "done", "follow up", "ok"]
     assert restored[-2] is saved[-2]
+
+
+@pytest.mark.parametrize("middle", ["unmarked", "marked", "absent", "complete", "consecutive"])
+async def test_missing_middle_scheduled_input_reaches_graph_once(tmp_path, middle):
+    from ksadk.runners._langgraph_context import TURN_KEY
+
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: seen.append(state["messages"]) or {})
+    builder.add_edge(START, "chat")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    turns, saved = [], []
+    ids = ["first", "timer", "ui"]
+    if middle == "consecutive":
+        ids.insert(2, "timer2")
+    for key in ids:
+        turns.append(
+            {
+                "invocation_id": key,
+                "history": [
+                    {"role": "user", "content": key},
+                    {"role": "model", "content": f"answer-{key}"},
+                ],
+            }
+        )
+        missing = key.startswith("timer") and middle != "complete"
+        if not missing:
+            saved.append(HumanMessage(content=key, response_metadata={TURN_KEY: key}))
+        if not missing or middle != "absent":
+            tagged = missing and middle == "marked"
+            saved.append(
+                AIMessage(
+                    content=f"answer-{key}", response_metadata={TURN_KEY: key} if tagged else {}
+                )
+            )
+
+    await graph.aupdate_state(config, {"messages": saved})
+    original = await graph.aget_state(config)
+    rows = [row for turn in turns for row in turn["history"]]
+    data = {
+        "session_id": "session",
+        "invocation_id": "next",
+        "input": "next",
+        "langgraph_model_context": {
+            "version": 1,
+            "invocation_id": "next",
+            "uncompacted": True,
+            "history": rows,
+            "turns": turns,
+        },
+    }
+    await active.invoke({**data, "_ksadk_force_graph_invoke": True})
+    assert [(m.type, m.content) for m in seen[-1]] == [
+        pair for key in ids for pair in (("human", key), ("ai", f"answer-{key}"))
+    ] + [("human", "next")]
+    if middle == "complete":
+        assert seen[-1][:-1] == original.values["messages"]
+    assert (await graph.aget_state(original.config)).values == original.values
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+def test_retained_native_tools_and_repeated_turns_survive_compacted_retry(compacted):
+    from langchain_core.messages import SystemMessage
+
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+
+    def native(key):
+        return [
+            HumanMessage(
+                content=[{"type": "text", "text": "same"}], response_metadata={TURN_KEY: key}
+            ),
+            AIMessage(content="", tool_calls=[{"id": key, "name": "lookup", "args": {}}]),
+            ToolMessage(content=key, tool_call_id=key),
+            AIMessage(content="same answer"),
+        ]
+
+    rows = [{"role": "user", "content": "same"}, {"role": "model", "content": "same answer"}]
+    turns = [{"invocation_id": key, "history": rows} for key in ("first", "timer", "ui")]
+    policy = SystemMessage(content="app policy")
+    first, ui = native("first"), native("ui")
+    first.insert(1, AIMessage(content="checking"))
+    prefix = native("old") if compacted else []
+    if compacted:
+        turns.insert(0, {"invocation_id": "old", "history": rows})
+    summary = [{"role": "model", "content": "summary"}] if compacted else []
+    context = {
+        "invocation_id": "next",
+        "uncompacted": not compacted,
+        "history": summary + rows * 3,
+        "turns": turns,
+    }
+    saved = [policy, *prefix, *first, AIMessage(content="same answer"), *ui, *native("next")]
+    restored = effective_history(context, saved)
+    assert restored[0] is policy
+    offset = 1
+    if compacted:
+        assert restored[1].content == "summary"
+        offset += 1
+    assert restored[offset : offset + len(first)] == first
+    assert [(m.type, m.content) for m in restored[offset + len(first) : -len(ui)]] == [
+        ("human", "same"),
+        ("ai", "same answer"),
+    ]
+    assert restored[-len(ui) :] == ui

@@ -108,6 +108,22 @@ def current_hook_messages(messages: list, histories: list[list], user_input: Any
     return messages
 
 
+def _before_missing_turn(native: list, rows: list) -> list:
+    """Bound a native group that may have inherited the next turn's unmarked reply."""
+    projected = text_history(rows)
+    replies = [m for m in projected if m.type == "ai"]
+    answers = [i for i, m in enumerate(native) if m.type == "ai" and not m.tool_calls]
+    if len(answers) <= len(replies):
+        return native
+    # A graph can emit progress before a tool call. Find the end of this
+    # turn locally, keeping the original tool pairs and structured messages.
+    if replies:
+        for index in answers[len(replies) - 1 :]:
+            if native[index].text == replies[-1].content:
+                return native[: index + 1]
+    return projected
+
+
 def effective_history(context: dict, saved: list) -> list:
     """Keep native tool/content blocks for retained turns when a saver has them."""
     from langchain_core.messages import SystemMessage
@@ -124,12 +140,13 @@ def effective_history(context: dict, saved: list) -> list:
         if turn == context.get("invocation_id"):
             break  # A retry must not append its current input again.
         previous.append(message)
-        if turn:
+        if turn and not isinstance(message, SystemMessage):
             groups.setdefault(turn, []).append(message)
     rows = context.get("history") or []
     turns = context.get("turns") or []
-    last_native_turn = next(reversed(groups), None)
-    last_session_turn = turns[-1]["invocation_id"] if turns else None
+    input_turns = {
+        key for key, messages in groups.items() if any(m.type == "human" for m in messages)
+    }
     native_text = [
         (m.type, m.content)
         for m in previous
@@ -143,9 +160,9 @@ def effective_history(context: dict, saved: list) -> list:
             not rows
             or native_text == session_text
             or (
-                last_native_turn is not None and last_native_turn == last_session_turn
-                # A legacy checkpoint can end on the right turn yet omit earlier
-                # Kernel inputs. Merge those turns from the authorized history.
+                turns
+                and next(reversed(groups), None) == turns[-1]["invocation_id"]
+                and all(t["invocation_id"] in input_turns for t in turns)
                 and sum(role == "human" for role, _ in native_text)
                 >= sum(role == "human" for role, _ in session_text)
             )
@@ -158,19 +175,35 @@ def effective_history(context: dict, saved: list) -> list:
     # Application-owned system messages may live in checkpoint state; they are
     # not part of the SDK transcript summary and must remain available.
     result = [m for m in previous if isinstance(m, SystemMessage)]
-    cursor = 0
-    for retained in turns:
+    # Align from the latest turn so an identical, compacted prefix cannot
+    # claim a retained turn. Consume its rows even when no checkpoint survived.
+    cursor = len(rows)
+    chunks = []
+    missing_next = False
+    for retained in reversed(turns):
         expected = retained["history"]
-        native = groups.get(retained["invocation_id"])
-        if not native or not expected:
+        if not cursor:
+            break
+        if not expected:
             continue
-        for index in range(cursor, len(rows) - len(expected) + 1):
-            if rows[index : index + len(expected)] == expected:
-                result.extend(text_history(rows[cursor:index]))
-                result.extend(m for m in native if not isinstance(m, SystemMessage))
-                cursor = index + len(expected)
-                break
-    result.extend(text_history(rows[cursor:]))
+        key = retained["invocation_id"]
+        for index in range(cursor - len(expected), -1, -1):
+            end = index + len(expected)
+            if rows[index:end] != expected:
+                continue
+            chunks.append(text_history(rows[end:cursor]))
+            native = groups.get(key, [])
+            if key not in input_turns:
+                native = text_history(expected)
+            elif missing_next:
+                native = _before_missing_turn(native, expected)
+            chunks.append(native)
+            cursor = index
+            break
+        missing_next = key not in groups
+    result.extend(text_history(rows[:cursor]))
+    for chunk in reversed(chunks):
+        result.extend(chunk)
     return result
 
 
