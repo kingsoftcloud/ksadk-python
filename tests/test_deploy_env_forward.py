@@ -124,3 +124,24 @@ def test_build_openclaw_env_vars_does_not_forward_unrelated(monkeypatch):
 
     assert "AWS_ACCESS_KEY_ID" not in env
     assert "KSADK_UPDATED_AT" not in env
+
+
+@pytest.mark.parametrize("source", ["global", "project", "shell", "explicit"])
+def test_serverless_deployment_keeps_platform_timestamp_out_of_env(tmp_path, monkeypatch, source):
+    from ksadk.deployment.providers import serverless
+
+    reserved = {"KSADK_UPDATED_AT": "old"}
+    monkeypatch.setattr(
+        serverless, "get_env_from_global_config", lambda: reserved if source == "global" else {}
+    )
+    if source == "project":
+        (tmp_path / ".env").write_text("KSADK_UPDATED_AT=old\n")
+    if source == "shell":
+        monkeypatch.setenv("KSADK_UPDATED_AT", "old")
+    explicit = {"BUSINESS_FLAG": "new"}
+    if source == "explicit":
+        explicit.update(reserved)
+    env, _, _ = serverless.ServerlessProvider._load_deploy_env_vars(tmp_path, explicit)
+    assert "KSADK_UPDATED_AT" not in env
+    assert env["BUSINESS_FLAG"] == "new"
+    assert reserved == {"KSADK_UPDATED_AT": "old"}

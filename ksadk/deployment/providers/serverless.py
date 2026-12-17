@@ -193,6 +193,9 @@ class ServerlessProvider(BaseDeployProvider):
                 env_vars.pop(key, None)
         # explicit --env/--env-file (显式 CLI 意图最高，可选择性注入运行时凭证)
         env_vars.update(explicit)
+        # The control plane owns this field. Sending it in an environment
+        # patch rejects the entire update, including the new artifact digest.
+        env_vars.pop("KSADK_UPDATED_AT", None)
         env_vars.setdefault("TZ", DEFAULT_RUNTIME_TIMEZONE)
         env_vars.setdefault("KSADK_DEPLOYMENT_MODE", "ksadk_managed_cloud")
         return env_vars, env_file.exists(), project_env_count
@@ -952,18 +955,6 @@ class ServerlessProvider(BaseDeployProvider):
                         storage_config = self._serialize_storage_config(target)
                         if storage_config:
                             update_data["storage"] = storage_config
-
-                        # 注入更新时间戳，强制触发 Rolling Update (Pod 重启)
-                        if "env_vars" not in update_data:
-                            update_data["env_vars"] = {}
-
-                        import time
-
-                        update_data["env_vars"]["KSADK_UPDATED_AT"] = str(int(time.time()))
-
-                        # DEBUG: 打印 Payload 确认 trigger 是否存在
-                        updated_at_value = update_data["env_vars"]["KSADK_UPDATED_AT"]
-                        click.echo(f"   🔄 更新 Trigger: KSADK_UPDATED_AT={updated_at_value}")
 
                         res = await client.update_agent(existing_agent_id, update_data)
                         latest_access = {}

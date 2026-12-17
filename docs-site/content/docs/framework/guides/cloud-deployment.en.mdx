@@ -157,6 +157,8 @@ force a new package.
 
 ## Build And Deploy Separately
 
+Deploy a new code artifact or use an immutable image tag. The platform owns `KSADK_UPDATED_AT`, so the SDK ignores a local value with that name. An unchanged artifact and configuration may reuse the existing instance.
+
 For CI or artifact review, build first and deploy the saved artifact reference:
 
 ```bash title="shell"
