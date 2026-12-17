@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from ksadk.conversations.runtime_persistence import require_conversation_session
+from ksadk.conversations.runtime_persistence import require_conversation_session, session_agent_matches
 from ksadk.runtime_context import PlatformIdentityContext
 from ksadk.sessions.invocation_identity import (
     bind_or_validate_session_identity,
@@ -32,11 +32,10 @@ async def _require_identity_action_session(
             service, "get_session_header", service.get_session_metadata
         )
         session = await loader(session_id)
-        from ksadk.sessions.agent_identity import session_agent_ids
 
         if (
             session is None
-            or (agent_id is not None and session.agent_id not in session_agent_ids(agent_id))
+            or (agent_id is not None and not await session_agent_matches(agent_id, session, invocation_identity))
             or (user_id is not None and invocation_identity.is_empty and session.user_id != user_id)
         ):
             raise HTTPException(status_code=404, detail="Session not found")

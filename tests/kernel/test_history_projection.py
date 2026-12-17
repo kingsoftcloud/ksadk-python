@@ -205,3 +205,53 @@ async def test_split_item_pages_bind_inbox_fallback_to_native_command_without_te
     assert older == {1: {"InboxInput": {"CommandId": "command-1", "Text": "original question"}}}
     assert newer == {2: {"InputCommandId": "command-1"}}
     assert await item_input_annotations([accepted], **{**options, "tenant_id": "other"}) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior", ["inbox", "native", "pending", "wrong-tenant"])
+async def test_langgraph_follow_up_recovers_completed_kernel_input_once(monkeypatch, prior):
+    from ksadk.conversations.runtime_preparation import build_run_input
+    from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY
+    from ksadk.sessions.base import SessionEvent
+    from ksadk.sessions.in_memory import InMemorySessionService
+
+    runtime, command, rows = fixture()
+    runtime.config.authority_mode = "hosted"
+    monkeypatch.setattr("ksadk.kernel.bootstrap.get_agent_kernel_runtime", lambda: runtime)
+    service = InMemorySessionService()
+    await service.create_session("agent", "owner", session_id="session-1")
+    if prior == "wrong-tenant":
+        command.tenant_id = "another-tenant"
+    if prior == "native":
+        rows.insert(1, {"EventId": "native", "InvocationId": "run-1",
+                        "EventType": "user_message", "Content": {"text": "native question"}})
+    if prior == "pending":
+        rows.pop()
+        runtime.kernel_store.load_run.return_value = None
+    rows.append({
+        "EventId": "done", "EventType": "run.completed", "Content": {},
+        "InvocationId": "unrelated-run" if prior == "pending" else "run-1",
+    })
+    for row in rows:
+        await service.append_event("session-1", SessionEvent(
+            id=row["EventId"], session_id="session-1", event_type=row["EventType"],
+            invocation_id=row.get("InvocationId"), content=row["Content"],
+        ))
+    prepared = await build_run_input(
+        agent_id="agent", session_id="session-1", user_id="owner", runtime_type="langgraph",
+        messages=[{"role": "user", "content": "follow up"}], invocation_id="run-2",
+        session_service_provider=lambda: service,
+        request_metadata={TRUSTED_IDENTITY_METADATA_KEY: {
+            "identity_namespace": "kscloud-iam", "tenant_id": "tenant-1",
+            "subject_type": "user", "subject_id": "owner",
+        }},
+    )
+    expected = {"inbox": ["original question"], "native": ["native question"]}.get(prior, [])
+    history = prepared.langgraph_model_context["history"]
+    assert [m["content"] for m in history if m["role"] == "user"] == expected
+    assert [m["content"] for m in history if m["role"] == "model"] == (
+        [] if prior == "pending" else ["42"]
+    )
+    stored = await service.get_events("session-1")
+    assert len(stored) == len(rows) + 1
+    assert stored[0].event_type == "control.command_accepted"

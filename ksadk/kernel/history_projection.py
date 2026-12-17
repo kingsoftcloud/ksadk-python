@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 from ksadk.conversations.message_projection import project_session_messages
+from ksadk.sessions.base import SessionEvent
 
 
 def _input_text(value: Any) -> str:
@@ -159,6 +161,36 @@ async def project_inbox_inputs(
             "Content": {"parts": [{"text": _input_text(command.payload.get("content"))}]},
         })
     return projected
+
+
+async def project_completed_inputs(
+    events: list[SessionEvent], *, session_id: str, tenant_id: str,
+) -> list[SessionEvent]:
+    """Recover earlier Kernel questions for model context without writing new events."""
+    from ksadk.kernel.bootstrap import get_agent_kernel_runtime
+
+    runtime = get_agent_kernel_runtime()
+    if runtime is None or runtime.config.authority_mode != "hosted":
+        return events
+    completed = {e.invocation_id for e in events if e.event_type == "run.completed" and e.invocation_id}
+    if not completed:
+        return events
+
+    # Reuse the same scoped Inbox lookup and native-input deduplication as replay.
+    # Current and queued commands can already have an acceptance but no completed run.
+    rows = await project_inbox_inputs(
+        [{"EventId": e.id, "SessionId": e.session_id, "SeqId": e.seq_id,
+          "InvocationId": e.invocation_id, "EventType": e.event_type, "Content": e.content}
+         for e in events],
+        runtime=runtime, session_id=session_id, tenant_id=tenant_id,
+    )
+    return [
+        replace(event, event_type="user_message", author="user", content=row["Content"],
+                invocation_id=row["InvocationId"], metadata={})
+        if event.event_type == "control.command_accepted" and row["EventType"] == "user_message"
+        and row["InvocationId"] in completed else event
+        for event, row in zip(events, rows)
+    ]
 
 
 async def item_inbox_chunks(events, *, runtime, session_id, tenant_id, offset, limit):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -212,11 +213,13 @@ async def prepare(agent, input, *, tenant_id):
                 },
             }
         )
+    # The Gateway admits the public Agent; the Worker retains the stored owner.
+    agent_id = os.getenv("AGENT_RUNTIME_ID", "").strip() or agent._session.agent_id
     for item in actions:
-        item["body"].update(AgentId=agent._session.agent_id, SessionId=input.thread_id)
+        item["body"].update(AgentId=agent_id, SessionId=input.thread_id)
     return {
         "schema": SCHEMA,
-        "agent_id": agent._session.agent_id,
+        "agent_id": agent_id,
         "session_id": input.thread_id,
         "tenant_id": tenant_id,
         "request_digest": request_digest(input),
