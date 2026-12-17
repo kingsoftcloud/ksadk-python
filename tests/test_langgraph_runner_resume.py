@@ -780,7 +780,7 @@ class _CheckpointResumeLatestStateAgent(_CheckpointResumeUpdatesAgent):
         self.state_configs = []
 
     async def aget_state(self, config):
-        self.state_configs.append(config)
+        self.state_configs.append((self.astream_events_called, config))
         checkpoint_id = (config.get("configurable") or {}).get("checkpoint_id")
         if checkpoint_id:
             return SimpleNamespace(values={"answer": "a,b"})
@@ -1014,7 +1014,7 @@ async def test_invoke_checkpoint_resume_uses_checkpoint_id_and_none_input():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("namespace", ["inner", "inner:1f2e3d4c-5b6a-4789-9abc-def012345678"])
-async def test_subgraph_resume_reads_exact_address_and_invokes_its_root(namespace):
+async def test_subgraph_resume_validates_task_head_and_pins_only_its_root(namespace):
     runner = _make_runner()
     runner._agent.get_subgraphs = lambda: [("inner", object())]
     ref = {"thread_id": "thread", "checkpoint_ns": namespace, "checkpoint_id": "child-id"}
@@ -1030,12 +1030,11 @@ async def test_subgraph_resume_reads_exact_address_and_invokes_its_root(namespac
         {"session_id": "sess-1", "checkpoint_resume": True, "framework_ref": {"langgraph": ref}}
     )
 
-    assert reads[0] == ref
+    assert reads[0] == {"thread_id": "thread", "checkpoint_ns": namespace}
     assert runner._agent.last_ainvoke_config["configurable"] == {
         "thread_id": "thread",
         "checkpoint_ns": "",
-        "checkpoint_id": "root-id",
-        "checkpoint_map": checkpoints,
+        "checkpoint_map": {"": "root-id"},
     }
 
 
@@ -1542,11 +1541,12 @@ async def test_stream_checkpoint_resume_reads_latest_state_after_continuation():
     final = next(chunk for chunk in chunks if chunk["type"] == "final")
     assert final["output"] == "a,b,c"
     assert runner._agent.astream_events_called is True
-    assert runner._agent.state_configs
-    assert all(
-        "checkpoint_id" not in (config.get("configurable") or {})
-        for config in runner._agent.state_configs
-    )
+    reads = runner._agent.state_configs
+    assert [cfg["configurable"]["checkpoint_id"] for started, cfg in reads if not started] == [
+        "checkpoint-before"
+    ]
+    after = [cfg for started, cfg in reads if started]
+    assert after and all("checkpoint_id" not in cfg["configurable"] for cfg in after)
 
 
 @pytest.mark.asyncio

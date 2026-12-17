@@ -63,7 +63,7 @@ class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
             invoke_payload["resume_payload_provided"] = resume_payload_provided
             invoke_payload["resume_interrupt_id"] = resume_interrupt_id
 
-        config = await self._graph_execution_config(
+        config, root_interrupt = await self._graph_execution_config(
             session_id, checkpoint_ref if is_checkpoint_resume else None
         )
 
@@ -418,7 +418,9 @@ class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
                 yield {"type": "final", "output": failure.message, "metadata": failure.metadata}
                 return
             if "Interrupt" in type(e).__name__:
-                state, error = await self._read_graph_state(config, include_subgraphs=True)
+                state, error = await self._read_graph_state(
+                    self._latest_checkpoint_config(config, root_interrupt), include_subgraphs=True
+                )
                 if state is None:
                     # 图已经抛出 interrupt 但状态读不回来：显性失败，不返回空信息。
                     raise RuntimeError(
@@ -439,7 +441,7 @@ class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
         #   "读不到"当成"没有待审批"继续走 completed(审批卡会无声消失)。
         # - 没配 checkpointer 的图不可能有 interrupt,读不到属于正常情况。
         pending_approval = None
-        latest_config = self._latest_checkpoint_config(config)
+        latest_config = self._latest_checkpoint_config(config, root_interrupt)
         state, error = await self._read_graph_state(latest_config, include_subgraphs=True)
         if state is None:
             agent = getattr(self, "_agent", None)
@@ -503,7 +505,7 @@ class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
                 yield {"output": "", "type": "final"}
         else:
             final_chunk = {"output": accumulated_text, "type": "final", **final_result_fields}
-            state_usage = await self._latest_state_usage(config)
+            state_usage = await self._latest_state_usage(latest_config)
             usage = (
                 accumulated_model_usage()
                 or state_usage

@@ -131,8 +131,9 @@ class _LangGraphCanonicalStreamMixin:
             context_schema=getattr(self._agent, "context_schema", None),
         )
 
-        config = await self._graph_execution_config(
-            session_id, checkpoint_ref if is_checkpoint_resume else None
+        config, root_interrupt = await self._graph_execution_config(
+            session_id, checkpoint_ref if is_checkpoint_resume else None,
+            resume_context=resume_context,
         )
 
         if payload.pop("_ksadk_managed_takeover", False):
@@ -147,7 +148,7 @@ class _LangGraphCanonicalStreamMixin:
             ):
                 raise ValueError("A2A_NATIVE_TAKEOVER_CONTEXT_REQUIRED")
             authority.require_session(session_id)
-            expected_checkpoint = config["configurable"]["checkpoint_id"]
+            expected_checkpoint = checkpoint_ref["checkpoint_id"]
             latest_config = self._latest_checkpoint_config(config)
             latest, error = await self._read_graph_state(latest_config)
             latest_ref = self._checkpoint_ref_from_state(latest).get("langgraph", {})
@@ -160,9 +161,7 @@ class _LangGraphCanonicalStreamMixin:
 
         if resume_context.get("submitted"):
             from ksadk.interaction.langgraph_observer import with_resume_observer
-            from ksadk.runners._langgraph_interactions import live_resume_config
 
-            config = await live_resume_config(self, config, resume_context)
             config, observer = with_resume_observer(
                 config, resume_context["submitted"], resume_context["attempt_key"]
             )
@@ -290,11 +289,8 @@ class _LangGraphCanonicalStreamMixin:
             return
 
         # --- build adapter context ---
-        adapter_checkpoint_ref: dict[str, Any] | None = None
-        if checkpoint_ref:
-            adapter_checkpoint_ref = dict(checkpoint_ref)
-            adapter_checkpoint_ref.setdefault("checkpoint_ns", "")
-
+        # The input checkpoint names the source of this run. Only publish
+        # a continuation after reading the root that actually interrupted.
         publication_epoch = authority.publication_epoch if authority is not None else None
         # Replaying without a new instruction also reuses native task IDs.
         # Managed takeovers already carry the authority's publication epoch.
@@ -311,7 +307,6 @@ class _LangGraphCanonicalStreamMixin:
             run_id=run_id,
             graph_run_id=native_run_id,
             initial_seq=1,
-            checkpoint_ref=adapter_checkpoint_ref,
             publication_epoch=publication_epoch,
         )
         from ksadk.events.adapters._langgraph_model_tasks import NativeModelTasks
@@ -478,7 +473,8 @@ class _LangGraphCanonicalStreamMixin:
                 # branches; their waits must not hide that real failure.
                 # Read the persisted root before confirming a rejected branch.
                 waiting = await persisted_interactions(
-                    self, config, adapter_context, run_scope_id, run_source, resume_context
+                    self, config, adapter_context, run_scope_id, run_source, resume_context,
+                    root_interrupt=root_interrupt,
                 )
             progress = submission_progress(adapter_context, run_scope_id, run_source, observer)
             if progress is not None:
@@ -511,6 +507,7 @@ class _LangGraphCanonicalStreamMixin:
                         status="interrupted",
                         reason="input_response_invalid",
                         interaction_id=waiting[-1].interaction_id,
+                        continuation_id=waiting[0].continuation_id,
                     )
                     return
             from ksadk.common.diagnostics import safe_exception_locations
@@ -566,7 +563,8 @@ class _LangGraphCanonicalStreamMixin:
             yield progress
         if was_interrupted:
             events = await persisted_interactions(
-                self, config, adapter_context, run_scope_id, run_source, resume_context
+                self, config, adapter_context, run_scope_id, run_source, resume_context,
+                root_interrupt=root_interrupt,
             )
             if not events:
                 raise RuntimeError("Native interrupt has no persisted waiting task")
@@ -579,6 +577,7 @@ class _LangGraphCanonicalStreamMixin:
                         "seq": adapter_context.allocate_placeholder_seq(),
                         "timestamp": _time.time(),
                         "interaction_id": events[-1].interaction_id,
+                        "continuation_id": events[0].continuation_id,
                     }
                 )
                 yield interrupted_event

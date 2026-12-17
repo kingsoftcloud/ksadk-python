@@ -154,7 +154,7 @@ def fan_out_reviewers(state: AnalysisState):
 4. 查询 tool receipt,标记已成功的工具调用,避免重复检索、重复写文件、重复写报告。
 5. 只执行 checkpoint 之后的节点,并继续写入新的 checkpoint。
 
-会话历史保留对外的检查点 ID。LangGraph 使用已保存的原生检查点 ID 和线程恢复。如果记录里有线程但没有命名空间，即使当前运行已经进入子图，也从根图恢复。选中子图检查点时，Runner 会从该快照读取父子检查点映射，再从对应的历史根图恢复。映射缺失或与所选地址不符时，恢复失败，不会把指令交给最新的任务。
+会话历史保留对外的检查点 ID。LangGraph 使用已保存的原生检查点 ID 和线程恢复。如果记录里有线程但没有命名空间，即使当前运行已经进入子图，也从根图恢复。选中子图时，Runner 校验该任务当前的检查点，再从对应的根分支继续执行，保留已提交的答案和已完成的任务。其他分支产生的新会话轮次不影响本次恢复。如果所选子任务本身已推进到新的检查点，旧地址会被拒绝。再次中断时，等待提示和续接标识都指向实际暂停的分支。
 
 直接调用 `stream_canonical_events` 恢复检查点时，传入 `checkpoint_resume=True`、原始 `run_id` 和新的 `invocation_id`。没有运行授权上下文时，Runner 将恢复事件的 `run_id` 设为本次 `invocation_id`。首个事件的 `source.native_run_id` 仍保留原运行 ID。
 

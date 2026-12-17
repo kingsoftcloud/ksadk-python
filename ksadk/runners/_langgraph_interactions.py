@@ -182,11 +182,12 @@ async def resolve_form_resume(runner, config, envelope, session_id, targets=None
     raise ValueError("表单已失效或不属于当前会话，请重新发起交互")
 
 
-async def persisted_interactions(runner, config, context, scope_id, source, resume_context):
-    # Explicit checkpoint IDs select history. Read the latest root after the
-    # invocation has drained, otherwise a resumed parent can still appear to
-    # contain the old wait while its child is finishing a checkpoint write.
-    latest = runner._latest_checkpoint_config(config)
+async def persisted_interactions(
+    runner, config, context, scope_id, source, resume_context, *, root_interrupt=None
+):
+    # Drain first, then read the root LangGraph actually paused on. An older
+    # branch can advance inside a child without replacing the thread's head.
+    latest = runner._latest_checkpoint_config(config, root_interrupt)
     snapshot, error = await runner._read_graph_state(latest, include_subgraphs=True)
     if error:
         raise RuntimeError("Native interaction checkpoint could not be read") from error
