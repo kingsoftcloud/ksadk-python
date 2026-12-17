@@ -531,6 +531,12 @@ async def build_run_input(
     if normalized_instructions:
         event_metadata["instructions"] = normalized_instructions
     previous_events = await read_model_history(service, resolved_session_id)
+    if integrated_model_context and invocation_identity.is_complete:
+        from ksadk.kernel.history_projection import project_completed_inputs
+
+        previous_events = await project_completed_inputs(
+            previous_events, session_id=resolved_session_id, tenant_id=invocation_identity.tenant_id,
+        )
     deferred_tool_names = _latest_deferred_tool_names(previous_events)
     if deferred_tool_names and "deferred_tool_names" not in normalized_request_metadata:
         normalized_request_metadata["deferred_tool_names"] = deferred_tool_names

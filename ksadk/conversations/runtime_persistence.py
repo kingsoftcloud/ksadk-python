@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 import uuid
 from typing import Any, Callable, Mapping, Optional, Sequence, cast
@@ -31,6 +32,33 @@ from ksadk.sessions.invocation_identity import (
 )
 
 
+async def session_agent_matches(
+    agent_id: str, session: Session, identity: PlatformIdentityContext,
+) -> bool:
+    """Resolve the deployment only. Callers must still validate the session owner."""
+    if session.agent_id in session_agent_ids(agent_id):
+        return True
+    # A project name can be shared by multiple deployments. Only reuse it
+    # after this hosted instance admitted a turn on this exact session.
+    if not identity.is_complete or not session.user_id or not agent_id:
+        return False
+    if agent_id != os.getenv("AGENT_RUNTIME_ID", "").strip():
+        return False
+    from ksadk.kernel.bootstrap import get_agent_kernel_runtime
+    from ksadk.kernel.session_storage import has_session_admission
+
+    runtime = get_agent_kernel_runtime()
+    if runtime is None or runtime.config.authority_mode != "hosted":
+        return False
+    instance_id = runtime.config.agent_instance_id
+    if (
+        not instance_id or instance_id != os.getenv("AGENT_INSTANCE_ID", "").strip()
+        or session.agent_id != runtime.config.start_request_defaults.get("legacy_project_name")
+    ):
+        return False
+    return await has_session_admission(runtime.config, session.id)
+
+
 async def ensure_conversation_session(
     *,
     agent_id: str,
@@ -48,26 +76,19 @@ async def ensure_conversation_session(
         existing = await service.get_session_metadata(session_id)
         if existing:
             if existing.agent_id != agent_id:
-                if allow_agent_alias and not identity.is_empty:
-                    # Hosted workers receive an internal instance alias while
-                    # the control plane persists the public AgentId. The
-                    # worker is already scoped to this session store; adopt
-                    # the persisted owner before validating business identity.
-                    agent_id = existing.agent_id
-                elif not identity.is_empty:
-                    raise HTTPException(status_code=404, detail="Session not found")
-                else:
+                if identity.is_empty:
                     raise HTTPException(
                         status_code=409,
                         detail="Session id belongs to a different agent or user",
                     )
-            if existing.agent_id == agent_id:
-                return await bind_or_validate_session_identity(
-                    service=service,
-                    session=existing,
-                    identity=identity,
-                    requested_user_id=user_id,
-                )
+                if not allow_agent_alias and not await session_agent_matches(agent_id, existing, identity):
+                    raise HTTPException(status_code=404, detail="Session not found")
+            return await bind_or_validate_session_identity(
+                service=service,
+                session=existing,
+                identity=identity,
+                requested_user_id=user_id,
+            )
         native_user_id = identity_native_user_id(identity) or user_id
         created = await service.create_session(agent_id, native_user_id, session_id=session_id)
         if created.agent_id != agent_id:
@@ -103,7 +124,7 @@ async def require_conversation_session(
     existing = await service.get_session_metadata(session_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    if existing.agent_id not in session_agent_ids(agent_id):
+    if not await session_agent_matches(agent_id, existing, identity):
         if not identity.is_empty:
             raise HTTPException(status_code=404, detail="Session not found")
         raise HTTPException(

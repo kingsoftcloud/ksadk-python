@@ -866,3 +866,326 @@ async def test_hook_transformed_input_is_frozen_across_native_resume(tmp_path, c
     )
     assert calls == ["same question"]
     assert seen[-1][-1].content == content
+
+
+def test_matching_last_turn_does_not_hide_an_earlier_scheduled_question():
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+
+    prior = [{"role": "user", "content": "schedule"}, {"role": "model", "content": "done"}]
+    latest = [{"role": "user", "content": "follow up"}, {"role": "model", "content": "ok"}]
+    context = {
+        "uncompacted": True,
+        "history": prior + latest,
+        "turns": [
+            {"invocation_id": "timer", "history": prior},
+            {"invocation_id": "ui", "history": latest},
+        ],
+    }
+    # A previous AG-UI turn saved the reply but missed the scheduled input.
+    saved = [
+        AIMessage(content="done"),
+        HumanMessage(content="follow up", response_metadata={TURN_KEY: "ui"}),
+        AIMessage(content="ok"),
+    ]
+    restored = effective_history(context, saved)
+    assert [message.content for message in restored] == ["schedule", "done", "follow up", "ok"]
+    assert restored[-2] is saved[-2]
+
+
+@pytest.mark.parametrize("middle", ["unmarked", "marked", "absent", "complete", "consecutive"])
+async def test_missing_middle_scheduled_input_reaches_graph_once(tmp_path, middle):
+    from ksadk.runners._langgraph_context import TURN_KEY
+
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: seen.append(state["messages"]) or {})
+    builder.add_edge(START, "chat")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    turns, saved = [], []
+    ids = ["first", "timer", "ui"]
+    if middle == "consecutive":
+        ids.insert(2, "timer2")
+    for key in ids:
+        turns.append(
+            {
+                "invocation_id": key,
+                "history": [
+                    {"role": "user", "content": key},
+                    {"role": "model", "content": f"answer-{key}"},
+                ],
+            }
+        )
+        missing = key.startswith("timer") and middle != "complete"
+        if not missing:
+            saved.append(HumanMessage(content=key, response_metadata={TURN_KEY: key}))
+        if not missing or middle != "absent":
+            tagged = missing and middle == "marked"
+            saved.append(
+                AIMessage(
+                    content=f"answer-{key}", response_metadata={TURN_KEY: key} if tagged else {}
+                )
+            )
+
+    await graph.aupdate_state(config, {"messages": saved})
+    original = await graph.aget_state(config)
+    rows = [row for turn in turns for row in turn["history"]]
+    data = {
+        "session_id": "session",
+        "invocation_id": "next",
+        "input": "next",
+        "langgraph_model_context": {
+            "version": 1,
+            "invocation_id": "next",
+            "uncompacted": True,
+            "history": rows,
+            "turns": turns,
+        },
+    }
+    await active.invoke({**data, "_ksadk_force_graph_invoke": True})
+    assert [(m.type, m.content) for m in seen[-1]] == [
+        pair for key in ids for pair in (("human", key), ("ai", f"answer-{key}"))
+    ] + [("human", "next")]
+    if middle == "complete":
+        assert seen[-1][:-1] == original.values["messages"]
+    assert (await graph.aget_state(original.config)).values == original.values
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+def test_retained_native_tools_and_repeated_turns_survive_compacted_retry(compacted):
+    from langchain_core.messages import SystemMessage
+
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+
+    def native(key):
+        return [
+            HumanMessage(
+                content=[{"type": "text", "text": "same"}], response_metadata={TURN_KEY: key}
+            ),
+            AIMessage(content="", tool_calls=[{"id": key, "name": "lookup", "args": {}}]),
+            ToolMessage(content=key, tool_call_id=key),
+            AIMessage(content="same answer"),
+        ]
+
+    rows = [{"role": "user", "content": "same"}, {"role": "model", "content": "same answer"}]
+    turns = [{"invocation_id": key, "history": rows} for key in ("first", "timer", "ui")]
+    policy = SystemMessage(content="app policy")
+    first, ui = native("first"), native("ui")
+    first.insert(1, AIMessage(content="checking"))
+    prefix = native("old") if compacted else []
+    if compacted:
+        turns.insert(0, {"invocation_id": "old", "history": rows})
+    summary = [{"role": "model", "content": "summary"}] if compacted else []
+    context = {
+        "invocation_id": "next",
+        "uncompacted": not compacted,
+        "history": summary + rows * 3,
+        "turns": turns,
+    }
+    saved = [policy, *prefix, *first, AIMessage(content="same answer"), *ui, *native("next")]
+    restored = effective_history(context, saved)
+    assert restored[0] is policy
+    offset = 1
+    if compacted:
+        assert restored[1].content == "summary"
+        offset += 1
+    assert restored[offset : offset + len(first)] == first
+    assert [(m.type, m.content) for m in restored[offset + len(first) : -len(ui)]] == [
+        ("human", "same"),
+        ("ai", "same answer"),
+    ]
+    assert restored[-len(ui) :] == ui
+
+
+@pytest.mark.parametrize(
+    "timer",
+    [
+        "absent",
+        "answer-only",
+        "marked-tools",
+        "unmarked-tools",
+        "progress-tools",
+        "late-tools",
+        "early-progress-tools",
+        "late-progress-tools",
+        "equal-progress-tools",
+    ],
+)
+@pytest.mark.parametrize("progress", ["checking", "done"])
+async def test_recover_missing_input_preserves_native_tool_exchanges(tmp_path, timer, progress):
+    from ksadk.conversations.runtime_preparation import _langgraph_model_context
+    from ksadk.runners._langgraph_context import TURN_KEY
+    from ksadk.sessions.base import SessionEvent
+
+    events = []
+
+    def event(turn, kind, text):
+        seq = len(events) + 1
+        events.append(
+            SessionEvent(
+                id=str(seq),
+                seq_id=seq,
+                session_id="session",
+                invocation_id=turn,
+                event_type=kind,
+                content={"text": text},
+            )
+        )
+
+    def human(key):
+        return HumanMessage(content=key, response_metadata={TURN_KEY: key})
+
+    def tools(key, marked=False):
+        event(key, "tool_call", "lookup")
+        event(key, "tool_result", "receipt-" + key)
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[{"id": key, "name": "lookup", "args": {}}],
+                response_metadata={TURN_KEY: key} if marked else {},
+            ),
+            ToolMessage(content="receipt-" + key, tool_call_id=key),
+        ]
+
+    event("first", "user_message", "first")
+    event("first", "progress", progress)
+    first = [
+        human("first"),
+        AIMessage(content=progress),
+        *tools("first"),
+        AIMessage(content="done"),
+    ]
+    event("first", "assistant_message", "done")
+    event("timer", "user_message", "timer")
+    middle = []
+    if "progress" in timer:
+        update = "done" if timer == "equal-progress-tools" else "preparing"
+        event("timer", "progress", update)
+        middle.append(AIMessage(content=update))
+    if timer.endswith("-tools"):
+        middle.extend(tools("timer", timer in ("marked-tools", "early-progress-tools")))
+    # Even if a whole turn is absent, its answer may equal the preceding one.
+    event("timer", "assistant_message", "done")
+    event("ui", "user_message", "ui")
+    event("ui", "assistant_message", "ok")
+    last = [human("ui"), AIMessage(content="ok")]
+    saved = [*first, *middle]
+    if timer != "absent":
+        marker = {TURN_KEY: "timer"} if timer.startswith("late-") else {}
+        saved.append(AIMessage(content="done", response_metadata=marker))
+    saved.extend(last)
+
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: seen.append(state["messages"]) or {})
+    builder.add_edge(START, "chat")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    await graph.aupdate_state(config, {"messages": saved})
+    original = await graph.aget_state(config)
+    await active.invoke(
+        {
+            "session_id": "session",
+            "invocation_id": "next",
+            "input": "next",
+            "langgraph_model_context": _langgraph_model_context(events, [], "next"),
+            "_ksadk_force_graph_invoke": True,
+        }
+    )
+    expected = [*first, human("timer"), *middle, AIMessage(content="done"), *last, human("next")]
+    assert [(m.type, m.content) for m in seen[-1]] == [(m.type, m.content) for m in expected]
+    assert [m for m in seen[-1] if m.type == "tool" or getattr(m, "tool_calls", None)] == [
+        m for m in original.values["messages"] if m.type == "tool" or getattr(m, "tool_calls", None)
+    ]
+    assert (await graph.aget_state(original.config)).values == original.values
+
+
+@pytest.mark.parametrize("has_prior", [True, False])
+@pytest.mark.parametrize(
+    ("tool_turns", "marked"),
+    [
+        ({"timer"}, set()),
+        ({"timer2"}, set()),
+        ({"timer"}, {"timer"}),
+        ({"timer2"}, {"timer2"}),
+        ({"timer", "timer2"}, {"timer"}),
+        ({"timer", "timer2"}, {"timer2"}),
+        ({"timer", "timer2"}, {"timer", "timer2"}),
+    ],
+)
+def test_consecutive_missing_inputs_use_receipts_to_locate_equal_replies(
+    has_prior, tool_turns, marked
+):
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+
+    turns, saved, expected = [], [], []
+    keys = ["first"] if has_prior else []
+    if not has_prior:
+        # With no preceding question or authorized progress event, an
+        # unmarked prefix cannot be attributed to the first retained turn.
+        saved.append(AIMessage(content="unrelated checkpoint prefix"))
+    for key in [*keys, "timer", "timer2", "ui"]:
+        rows = [{"role": "user", "content": key}]
+        question = HumanMessage(content=key, response_metadata={TURN_KEY: key})
+        expected.append(question)
+        if not key.startswith("timer"):
+            saved.append(question)
+        if key in tool_turns:
+            ids = [key + "-1", key + "-2"]
+            calls = [{"name": "lookup", "args": {}, "id": call_id} for call_id in ids]
+            tools = [AIMessage(content="", tool_calls=calls)]
+            rows.append({"role": "model", "content": "[tool_call] lookup"})
+            for call_id in reversed(ids):
+                rows.append({"role": "user", "content": "[tool_result] " + call_id})
+                tools.append(ToolMessage(content=call_id, tool_call_id=call_id))
+            saved.extend(tools)
+            expected.extend(tools)
+        rows.append({"role": "model", "content": "done"})
+        turns.append({"invocation_id": key, "history": rows})
+        marker = {TURN_KEY: key} if key in marked else {}
+        answer = AIMessage(content="done", response_metadata=marker)
+        if not key.startswith("timer") or key in tool_turns:
+            saved.append(answer)
+        expected.append(answer)
+    context = {
+        "uncompacted": True,
+        "history": [row for turn in turns for row in turn["history"]],
+        "turns": turns,
+    }
+    restored = effective_history(context, saved)
+    assert restored == expected
+    assert effective_history(context, restored) == expected
+
+
+@pytest.mark.parametrize("old_key", ["", "compacted"])
+def test_late_reply_never_imports_tools_from_a_compacted_prefix(old_key):
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+
+    retained = [
+        {"role": "user", "content": "timer"},
+        {"role": "model", "content": "[tool_call] lookup"},
+        {"role": "user", "content": "[tool_result] receipt"},
+        {"role": "model", "content": "done"},
+    ]
+    context = {
+        "uncompacted": False,
+        "history": [{"role": "model", "content": "summary"}, *retained],
+        "turns": [{"invocation_id": "timer", "history": retained}],
+    }
+    saved = [
+        AIMessage(
+            content="",
+            tool_calls=[{"id": "old", "name": "lookup", "args": {}}],
+            response_metadata={TURN_KEY: old_key} if old_key else {},
+        ),
+        ToolMessage(content="old receipt", tool_call_id="old"),
+        AIMessage(content="done", response_metadata={TURN_KEY: "timer"}),
+    ]
+    restored = effective_history(context, saved)
+    assert [(m.type, m.content) for m in restored] == [
+        ("ai", "summary"),
+        ("human", "timer"),
+        ("ai", "done"),
+    ]
