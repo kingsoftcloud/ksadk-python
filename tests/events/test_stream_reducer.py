@@ -590,3 +590,43 @@ def test_usage_reduces_deltas_replaces_snapshots_and_ignores_exact_replay(mode):
         "input_tokens": 5, "output_tokens": 5, "total_tokens": 10,
         "cached_tokens": 5, "reasoning_tokens": 5,
     }
+
+
+def test_preview_does_not_commit_items_or_consume_ids_and_sequences():
+    reducer = StreamReducer()
+    reducer.apply(started("one"))
+    initial = reducer.snapshot()
+    update = appended("one", "visible")
+    assert reducer.preview(update).applied
+    assert reducer.snapshot() == initial
+    assert reducer.recent_event_count == 1
+    assert reducer.last_seq == 1
+    assert reducer.apply(update).applied
+    assert reducer.flat_output_text() == "visible"
+    assert not reducer.is_reasoning_item("scope-1", "one")
+    assert not reducer.preview(update).applied
+    assert reducer.preview(completed("one", "replacement")).reconciled
+    assert reducer.flat_output_text() == "visible"
+    assert reducer.last_seq == 2
+    with pytest.raises(StreamConformanceError):
+        reducer.preview(started("one", seq=3))
+    reducer.apply(completed("one", "replacement"))
+    exposed = reducer.snapshot()
+    exposed.items[0].parts[0].text = "external"
+    assert reducer.flat_output_text() == "replacement"
+
+
+def test_preview_and_flat_output_do_not_copy_earlier_tool_payloads(monkeypatch):
+    reducer = StreamReducer()
+    reducer.apply(started("tool", item_kind="tool_result"))
+    reducer.apply(started("answer", seq=2))
+    from ksadk.events.reducer import ItemProjection
+
+    def fail_copy(*args, **kwargs):
+        pytest.fail("copied an unrelated item during streaming")
+
+    monkeypatch.setattr(ItemProjection, "__deepcopy__", fail_copy)
+    event = appended("answer", "next", seq=3)
+    assert reducer.preview(event).applied
+    reducer.apply(event)
+    assert reducer.flat_output_text() == "next"

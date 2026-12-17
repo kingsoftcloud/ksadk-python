@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -202,6 +203,44 @@ class StreamReducer:
         self._output_refs: tuple[OutputRef, ...] = ()
         self._recent_events: OrderedDict[int, _RecentEvent] = OrderedDict()
         self._recent_event_ids: dict[str, int] = {}
+
+    @property
+    def last_seq(self) -> int | None:
+        """Read the cursor without materializing the full tool transcript."""
+        return self._last_seq
+
+    def preview(self, event: RuntimeEvent) -> ProjectionPatch:
+        """Validate one event without committing any reducer mutation.
+
+        Reducer transitions replace entries, never mutate stored models in place.
+        Own all mutable containers while sharing their read-only values for this
+        synchronous call. Public snapshots still deep-copy the complete state.
+        """
+        if type(self) is not StreamReducer:
+            return copy.deepcopy(self).apply(event)
+        trial = copy.copy(self)
+        trial._managed_scopes = self._managed_scopes.copy()
+        trial._items = self._items.copy()
+        trial._interactions = self._interactions.copy()
+        trial._continuations = self._continuations.copy()
+        trial._context_compactions = self._context_compactions.copy()
+        trial._recent_events = self._recent_events.copy()
+        trial._recent_event_ids = self._recent_event_ids.copy()
+        return trial.apply(event)
+
+    def is_reasoning_item(self, scope_id: str, item_id: str) -> bool:
+        item = self._items[(scope_id, item_id)]
+        return item.item_kind == "reasoning" or item.phase == "commentary"
+
+    def flat_output_text(self) -> str:
+        """Read just the text used by the flat compatibility transports."""
+        return "".join(
+            part.text
+            for item in self._items.values()
+            if item.item_kind != "reasoning" and item.phase != "commentary"
+            for part in item.parts
+            if isinstance(part, TextContent)
+        )
 
     @property
     def recent_event_count(self) -> int:

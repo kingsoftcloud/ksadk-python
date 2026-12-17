@@ -618,19 +618,12 @@ async def _project_runtime_conversation_semantic_events(
         patch = reducer.apply(event)
         if not patch.applied:
             continue
-        projection = reducer.snapshot()
         if isinstance(event, (ItemStarted, ItemUpdated, ItemSnapshotReplaced, ItemCompleted)):
             # Flat compatibility transports expose one output text buffer,
             # while native snapshots replace only one identified item/part.
             # Fold through the canonical reducer before emitting suffixes/edits;
             # repeated snapshots must not replay text or erase an earlier item.
-            current = "".join(
-                part.text
-                for item in projection.items
-                if item.item_kind != "reasoning" and item.phase != "commentary"
-                for part in item.parts
-                if isinstance(part, TextContent)
-            )
+            current = reducer.flat_output_text()
             if current != emitted_text:
                 append = current.startswith(emitted_text)
                 yield {
@@ -659,11 +652,7 @@ async def _project_runtime_conversation_semantic_events(
                 semantic["compacted_until_seq_id"] = event.compacted_until_seq
             yield semantic
         elif isinstance(event, ItemUpdated) and isinstance(event.update, TextContent):
-            item = next(
-                item for item in projection.items
-                if item.scope_id == event.scope_id and item.item_id == event.item_id
-            )
-            if item.item_kind == "reasoning" or item.phase == "commentary":
+            if reducer.is_reasoning_item(event.scope_id, event.item_id):
                 key = (event.scope_id, event.item_id, event.update.part_id)
                 previous = reasoning_parts.get(key, "")
                 current = previous + event.update.text if event.op == "append" else event.update.text
@@ -805,7 +794,7 @@ async def _project_runtime_conversation_semantic_events(
             }
             yield {
                 "type": "completed",
-                "output_text": _selected_output_text(projection, event),
+                "output_text": _selected_output_text(reducer.snapshot(), event),
                 "session_id": execution_context.get("session_id", ""),
                 "usage": usage.model_dump() if usage is not None else None,
                 "metadata": completion_metadata,
