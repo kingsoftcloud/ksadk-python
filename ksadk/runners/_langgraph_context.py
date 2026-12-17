@@ -242,6 +242,77 @@ def _restore_progress(previous: list, rows: list, following: list) -> None:
         del previous[index + 1 :]
 
 
+def _align_complete_replies(groups: dict, turns: list, *, allow_prefix: bool) -> dict | None:
+    """Restore missing question boundaries when every retained reply is present.
+
+    A delayed marker can be on the second call, after progress, or on the answer.
+    Counting all receipts in that marker's group also counts unmarked *later*
+    turns. Walk the retained sequence once instead, stopping at each confirmed
+    answer. Never split a tool batch or cross a conflicting turn marker.
+    """
+    if not turns:
+        return None
+    first = turns[0]["invocation_id"]
+    keys = list(groups)
+    if first in groups and groups[first][0].type == "human":
+        start = keys.index(first)
+    elif allow_prefix and keys and keys[0] in ("", first):
+        start = 0
+    else:
+        return None  # Never recover an unmarked prefix behind a summary.
+
+    native = [m for key in keys[start:] for m in groups[key]]
+    aligned = {}
+    cursor = 0
+    for turn in turns:
+        key, rows = turn["invocation_id"], turn["history"]
+        projected = text_history(rows)
+        if [m.type for m in projected] != ["human", "ai"] or cursor == len(native):
+            return None
+        receipts = _receipt_count(rows)
+        if native[cursor].type == "human":
+            if native[cursor].response_metadata.get(TURN_KEY) != key:
+                return None
+            messages = [native[cursor]]
+            cursor += 1
+        else:
+            question = projected[0]
+            question.response_metadata[TURN_KEY] = key
+            messages = [question]
+        pending = Counter()
+        while cursor < len(native):
+            m = native[cursor]
+            if m.response_metadata.get(TURN_KEY) not in (None, "", key):
+                return None
+            cursor += 1
+            if m.type == "tool":
+                if not pending[m.tool_call_id]:
+                    return None
+                pending[m.tool_call_id] -= 1
+                if not pending[m.tool_call_id]:
+                    del pending[m.tool_call_id]
+                receipts -= 1
+            elif m.type != "ai" or pending:
+                return None
+            elif m.tool_calls:
+                if len(m.tool_calls) > receipts:
+                    return None
+                pending.update(call["id"] for call in m.tool_calls)
+            elif not receipts:
+                if m.text.strip() != projected[-1].text.strip():
+                    return None
+                messages.append(m)
+                break
+            elif not aligned and not native[0].response_metadata.get(TURN_KEY):
+                # No preceding anchor distinguishes progress from unrelated text.
+                return None
+            messages.append(m)
+        else:
+            return None
+        aligned[key] = messages
+    return aligned if cursor == len(native) else None
+
+
 def effective_history(context: dict, saved: list) -> list:
     """Keep native tool/content blocks for retained turns when a saver has them."""
     from langchain_core.messages import SystemMessage
@@ -293,6 +364,13 @@ def effective_history(context: dict, saved: list) -> list:
     # Application-owned system messages may live in checkpoint state; they are
     # not part of the SDK transcript summary and must remain available.
     result = [m for m in previous if isinstance(m, SystemMessage)]
+    if turns and any(t["invocation_id"] not in input_turns for t in turns):
+        aligned = _align_complete_replies(
+            groups, turns, allow_prefix=bool(context.get("uncompacted"))
+        )
+        if aligned is not None:
+            groups = aligned
+            input_turns = set(aligned)
     _attach_leading_tools(groups, turns, allow_prefix=bool(context.get("uncompacted")))
     # Align from the latest turn so an identical, compacted prefix cannot
     # claim a retained turn. Consume its rows even when no checkpoint survived.

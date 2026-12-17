@@ -1189,3 +1189,82 @@ def test_late_reply_never_imports_tools_from_a_compacted_prefix(old_key):
         ("human", "timer"),
         ("ai", "done"),
     ]
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+@pytest.mark.parametrize("second_marker", [False, True])
+@pytest.mark.parametrize("progress", [None, "done"])
+async def test_late_tool_marker_does_not_steal_next_turn_receipts(
+    tmp_path, compacted, second_marker, progress
+):
+    """Two missing inputs, same final replies, a late marker and parallel receipts."""
+    from ksadk.runners._langgraph_context import TURN_KEY
+
+    saved, turns, expected = [], [], []
+    if compacted:
+        saved.extend(
+            [
+                HumanMessage(content="private old", response_metadata={TURN_KEY: "old"}),
+                AIMessage(content="done"),
+            ]
+        )
+        expected.append(("ai", "summary"))
+    for key, batches in (("first", 0), ("timer", 2), ("timer2", 1), ("ui", 0)):
+        marker = {TURN_KEY: key}
+        rows = [{"role": "user", "content": key}]
+        expected.append(("human", key))
+        if not batches:
+            saved.append(HumanMessage(content=key, response_metadata=marker))
+        elif progress:
+            saved.append(AIMessage(content=progress))
+            expected.append(("ai", progress))
+        for batch in range(batches):
+            ids = [f"{key}-{batch}-{i}" for i in range(2)]
+            calls = [{"name": "lookup", "id": cid, "args": {}} for cid in ids]
+            saved.append(
+                AIMessage(
+                    content="", tool_calls=calls, response_metadata=marker if batch == 1 else {}
+                )
+            )
+            rows.append({"role": "model", "content": "[tool_call] lookup"})
+            expected.append(("ai", ""))
+            for cid in reversed(ids):
+                saved.append(ToolMessage(content=cid, tool_call_id=cid))
+                rows.append({"role": "user", "content": "[tool_result] " + cid})
+                expected.append(("tool", cid))
+        tagged = second_marker and key == "timer2"
+        saved.append(AIMessage(content="done", response_metadata=marker if tagged else {}))
+        rows.append({"role": "model", "content": "done"})
+        expected.append(("ai", "done"))
+        turns.append({"invocation_id": key, "history": rows})
+
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: seen.append(state["messages"]) or {})
+    builder.add_edge(START, "chat")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    await graph.aupdate_state(config, {"messages": saved})
+    original = await graph.aget_state(config)
+    history = [{"role": "model", "content": "summary"}] if compacted else []
+    history.extend(row for t in turns for row in t["history"])
+    await active.invoke(
+        {
+            "session_id": "session",
+            "input": "next",
+            "_ksadk_force_graph_invoke": True,
+            "langgraph_model_context": {
+                "version": 1,
+                "invocation_id": "next",
+                "uncompacted": not compacted,
+                "history": history,
+                "turns": turns,
+            },
+        }
+    )
+    assert [(m.type, m.content) for m in seen[-1]] == [*expected, ("human", "next")]
+    assert [m for m in seen[-1] if m.type == "tool" or getattr(m, "tool_calls", None)] == [
+        m for m in original.values["messages"] if m.type == "tool" or getattr(m, "tool_calls", None)
+    ]
+    assert (await graph.aget_state(original.config)).values == original.values
