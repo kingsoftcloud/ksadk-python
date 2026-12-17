@@ -690,7 +690,41 @@ def test_api_local_session_origin_host_and_csrf_security(tmp_path: Path):
         assert bad_host.status_code == 403
 
 
-def test_root_navigation_establishes_current_browser_session(tmp_path: Path):
+@pytest.fixture
+def legacy_studio_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep the source-only compatibility tests independent of a local Studio build."""
+    from ksadk.studio import api as studio_api
+
+    root = tmp_path / "legacy-provider"
+    assets = root / "static" / "assets"
+    assets.mkdir(parents=True)
+    (assets / "entry.js").write_text("export {};", encoding="utf-8")
+    (root / "static" / "index.html").write_text(
+        '<title>AgentKit Studio</title><div id="root"></div>'
+        '<script type="module" src="/static/assets/entry.js"></script>',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(studio_api, "__file__", str(root / "api.py"))
+    monkeypatch.setenv("KSADK_STUDIO_LAZY_START", "1")
+    return root / "static"
+
+
+def test_source_only_studio_without_legacy_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from ksadk.studio import api as studio_api
+
+    monkeypatch.setattr(studio_api, "__file__", str(tmp_path / "api.py"))
+    monkeypatch.setenv("KSADK_STUDIO_LAZY_START", "1")
+    with TestClient(create_studio_app(tmp_path)) as client:
+        for path in ("/", "/studio-shell/"):
+            response = client.get(path)
+            assert response.status_code == 404
+            assert "ksadk studio" in response.text
+            assert response.headers["cache-control"] == "no-store"
+        assert client.get("/static/assets/entry.js").status_code == 404
+        assert client.get("/studio-recovery/").status_code == 200
+
+
+def test_root_navigation_establishes_current_browser_session(tmp_path: Path, legacy_studio_assets: Path):
     app = create_studio_app(
         tmp_path,
         session_token="session-token-that-is-long-enough",
@@ -715,10 +749,11 @@ def test_root_navigation_establishes_current_browser_session(tmp_path: Path):
         assert str(tmp_path.resolve()) not in str(payload["operationScope"])
 
 
-def test_static_studio_shell_is_served(tmp_path: Path):
+def test_static_studio_shell_is_served(tmp_path: Path, legacy_studio_assets: Path):
     app = create_studio_app(tmp_path, security_enabled=False)
     with TestClient(app) as client:
         response = client.get("/")
+        script = client.get("/static/assets/entry.js")
         legacy_stylesheet = client.get("/static/app.css")
         legacy_script = client.get("/static/app.js")
 
@@ -727,6 +762,8 @@ def test_static_studio_shell_is_served(tmp_path: Path):
     assert '<div id="root"></div>' in response.text
     assert 'type="module"' in response.text
     assert "/static/assets/" in response.text
+    assert script.status_code == 200
+    assert script.content == (legacy_studio_assets / "assets" / "entry.js").read_bytes()
     assert legacy_stylesheet.status_code == 404
     assert legacy_script.status_code == 404
 
