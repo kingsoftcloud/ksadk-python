@@ -1161,8 +1161,8 @@ async def test_history_item_inbox_chunks_verify_command_and_keep_private_fields_
         assert await pg_store.history_input_chunks(**{**options, **mismatch}, offset=0) == {}
 
 
-@pytest.mark.parametrize("agui", [False, True])
-async def test_public_run_alias_uses_persisted_admission(pg_store, agui):
+@pytest.mark.parametrize(("agui", "hosted"), [(False, False), (True, True), (False, True)])
+async def test_public_run_alias_uses_persisted_admission(pg_store, agui, hosted):
     import hashlib
     from ksadk.kernel.contracts import ControlSource
     from ksadk.kernel.execution_grants import execution_grant_run_id
@@ -1170,7 +1170,7 @@ async def test_public_run_alias_uses_persisted_admission(pg_store, agui):
     from tests.kernel.store_conformance import command
 
     wire = "persisted-wire-run"
-    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if agui else wire
+    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if hosted else wire
     start = command(key, "hello").model_copy(
         update={"source": ControlSource(kind="agui" if agui else "responses", ref=wire)}
     )
