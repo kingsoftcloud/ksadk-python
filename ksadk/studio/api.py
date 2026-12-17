@@ -516,7 +516,12 @@ def create_studio_app(
     register_activity_routes(app, studio, resolve_run_id=shared_web.resolve_run_reference)
     cloud_web = CloudSharedWebBridge(studio)
     app.state.shared_web_bridge = shared_web
-    app.mount("/static", StaticFiles(directory=static_root), name="studio-static")
+    # Source-only compatibility APIs can run without the retired React bundle.
+    if static_root.is_dir():
+        app.mount("/static", StaticFiles(directory=static_root), name="studio-static")
+    else:
+        # Keep retired asset requests out of the catch-all DSH proxy.
+        app.mount("/static", Response(status_code=404), name="studio-static")
 
     @app.middleware("http")
     async def local_security(request: Request, call_next):

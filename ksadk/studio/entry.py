@@ -46,7 +46,15 @@ async def studio_entry_response(
         response = RedirectResponse(target, status_code=307)
     else:
         path = static_root / "index.html"
-        html = path.read_text(encoding="utf-8")
+        try:
+            html = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return Response(
+                content="The legacy Studio UI is not installed. Use ksadk studio.",
+                status_code=404,
+                media_type="text/plain",
+                headers={"Cache-Control": "no-store"},
+            )
         # Keep hashed module URLs identical to internal lazy imports.
         response = Response(content=html, media_type="text/html")
     response.headers["Cache-Control"] = "no-store"

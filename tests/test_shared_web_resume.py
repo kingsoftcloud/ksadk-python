@@ -169,14 +169,13 @@ async def test_slow_reader_does_not_reopen_a_decided_wait(tmp_path):
 
 @pytest.mark.asyncio
 async def test_http_resume_checks_owner_and_replays_the_receipt(tmp_path, monkeypatch):
-    from fastapi.staticfiles import StaticFiles
     from httpx import ASGITransport, AsyncClient
 
     from ksadk.studio import api
 
     bridge, decisions = scenario(tmp_path)
     bridge.studio.dsh_capabilities = SimpleNamespace()
-    monkeypatch.setattr(api, "StaticFiles", lambda **_: StaticFiles(directory=tmp_path))
+    monkeypatch.setattr(api, "__file__", str(tmp_path / "api.py"))
     app = api.create_studio_app(tmp_path, service=bridge.studio)
     headers = {
         "X-AgentKit-Session": app.state.session_token,
@@ -188,6 +187,8 @@ async def test_http_resume_checks_owner_and_replays_the_receipt(tmp_path, monkey
         "metadata": {"invocation_id": "resp_first", "agent_id": "demo", "session_id": "other"},
     }
     async with AsyncClient(transport=ASGITransport(app), base_url="http://127.0.0.1") as client:
+        assert (await client.get("/studio-shell/", headers=headers)).status_code == 404
+        assert (await client.get("/static/index.html", headers=headers)).status_code == 404
         wrong = await client.post("/v1/responses", headers=headers, json=body)
         assert wrong.status_code == 404
         assert decisions == []
