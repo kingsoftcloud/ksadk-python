@@ -181,7 +181,9 @@ def eval(
     exit_code = _report_exit_code(report)
     _render_report(report, report_dir=request.report_dir)
     if exit_code:
-        raise click.exceptions.Exit(exit_code)
+        # The SDK entry points use standalone_mode=False. Click converts its
+        # own Exit into a return value there, losing the process exit status.
+        raise SystemExit(exit_code)
 
 
 def _build_request(
