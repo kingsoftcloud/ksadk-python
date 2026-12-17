@@ -208,3 +208,189 @@ async def test_live_wait_uses_resume_invocation(runtime):
     history = await app.resolve_session_service().get_events(SESSION)
     assert [e.invocation_id for e in history if e.event_type == "run_resume"] == ["resume-A"]
     assert [e.invocation_id for e in history if e.event_type == "run.completed"] == ["resume-A"]
+
+
+async def start_wait(app, runner, client):
+    app.set_runner(runner, loaded=True)
+    response = await client.post(
+        "/agentengine/api/v1/RunAgent",
+        json={
+            "AgentId": AGENT,
+            "UserId": USER,
+            "SessionId": SESSION,
+            "Messages": [{"role": "user", "content": "go"}],
+            "Stream": True,
+        },
+    )
+    assert "event: response.incomplete" in response.text
+    return await latest_wait(app)
+
+
+async def latest_wait(app):
+    events = await app.resolve_session_service().get_events(SESSION)
+    continuation = next(
+        e.content["runtime_event"]
+        for e in reversed(events)
+        if e.event_type == "continuation.created"
+    )
+    return {"RunId": continuation["run_id"], "CheckpointId": continuation["continuation_id"]}
+
+
+async def reply(client, wait, attempt, answer, stream):
+    return await client.post(
+        "/agentengine/api/v1/ResumeRun",
+        json={
+            "AgentId": AGENT,
+            "SessionId": SESSION,
+            **wait,
+            "Stream": stream,
+            "ResumeAttemptId": attempt,
+            "ResumeInstructionEnabled": True,
+            "ResumeInstruction": answer,
+        },
+    )
+
+
+@pytest.mark.parametrize("stream", [True, False])
+async def test_consumed_wait_never_repeats_a_write(runtime, stream):
+    app, runner, saver, client = runtime
+    writes = []
+
+    def approve(state):
+        return {"messages": [("assistant", interrupt("approve?"))]}
+
+    def commit(state):
+        if state["messages"][-1].content == "yes":
+            writes.append("created")
+        return {"messages": [("assistant", "done")]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_sequence([approve, commit])
+    graph.add_edge(START, "approve")
+    runner._agent = graph.compile(checkpointer=saver)
+    wait = await start_wait(app, runner, client)
+    first = await reply(client, wait, "one", "yes", stream)
+    assert first.status_code == 200 and writes == ["created"]
+    retry = await reply(client, wait, "one", "yes", stream)
+    assert retry.json()["Data"]["AlreadyProcessed"]
+    # Discard in-process deduplication, keep the session log and native saver.
+    app.set_runner(runner, loaded=True)
+    stale = await reply(client, wait, "two", "no", stream)
+    assert writes == ["created"]
+    assert stale.status_code == 409
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("same_node", [False, True])
+async def test_resume_run_can_answer_the_followup_after_reattach(runtime, stream, same_node):
+    app, runner, saver, client = runtime
+    answers = []
+
+    def first(state):
+        one = interrupt("first")
+        if same_node:
+            answers.append((one, interrupt("second")))
+        return {"messages": [("assistant", one)]}
+
+    def second(state):
+        answers.append((state["messages"][-1].content, interrupt("second")))
+        return {"messages": [("assistant", "finished")]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("first", first)
+    graph.add_edge(START, "first")
+    if not same_node:
+        graph.add_node("second", second)
+        graph.add_edge("first", "second")
+    runner._agent = graph.compile(checkpointer=saver)
+    initial = await start_wait(app, runner, client)
+    pending = await reply(client, initial, "one", "answer-1", stream)
+    assert pending.status_code == 200
+    followup = await latest_wait(app)
+    assert followup["RunId"] == "one" and followup != initial
+    if stream:
+        assert "event: response.incomplete" in pending.text
+    else:
+        data = pending.json()["Data"]
+        assert data["status"] == "incomplete"
+        info = data["incomplete_details"]["ksadk_interrupt"]
+        assert info["continuation_id"] == followup["CheckpointId"]
+        assert info["run_id"] == followup["RunId"]
+        assert info["interaction_id"] and "thread_id" not in info
+    app.set_runner(runner, loaded=True)
+    completed = await reply(client, followup, "two", "answer-2", stream)
+    assert completed.status_code == 200
+    if stream:
+        assert "event: response.completed" in completed.text
+    else:
+        assert completed.json()["Data"]["status"] == "completed"
+    assert answers == [("answer-1", "answer-2")]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+async def test_invalid_instruction_reissues_a_correctable_wait(runtime, stream):
+    from typing import Literal
+
+    app, runner, saver, client = runtime
+    accepted = []
+
+    def ask(state):
+        answer = interrupt("pick", response_schema=Literal["yes", "no"])
+        accepted.append(answer)
+        return {"messages": [("assistant", answer)]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("ask", ask)
+    graph.add_edge(START, "ask")
+    runner._agent = graph.compile(checkpointer=saver)
+    first = await start_wait(app, runner, client)
+    rejected = await reply(client, first, "invalid", "maybe", stream)
+    assert not accepted
+    if stream:
+        assert "event: response.incomplete" in rejected.text
+    else:
+        assert rejected.json()["Data"]["status"] == "incomplete"
+    current = await latest_wait(app)
+    assert current["RunId"] == "invalid"
+    corrected = await reply(client, current, "correction", "yes", stream)
+    assert corrected.status_code == 200
+    assert accepted == ["yes"]
+
+
+async def test_nonstream_claim_excludes_racing_stream_before_audit(runtime, monkeypatch):
+    import asyncio
+
+    from ksadk.server.routes import control
+
+    app, runner, saver, client = runtime
+    writes = []
+
+    def approve(state):
+        writes.append(interrupt("confirm"))
+        return {"messages": [("assistant", "done")]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("approve", approve)
+    graph.add_edge(START, "approve")
+    runner._agent = graph.compile(checkpointer=saver)
+    wait = await start_wait(app, runner, client)
+    entered, release = asyncio.Event(), asyncio.Event()
+    invoke = control.invoke_runtime_conversation_once
+
+    async def paused(**kwargs):
+        entered.set()
+        await release.wait()
+        return await invoke(**kwargs)
+
+    monkeypatch.setattr(control, "invoke_runtime_conversation_once", paused)
+    first = asyncio.create_task(reply(client, wait, "one", "yes", False))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        second = await reply(client, wait, "two", "no", True)
+    finally:
+        release.set()
+        result = await first
+    assert result.status_code == 200
+    assert second.status_code == 409
+    assert writes == ["yes"]
+    assert not app.app.state.runtime.stream_registry.active_resume_invocation_by_key

@@ -857,6 +857,8 @@ def _selected_output_text(projection: RunProjection, completed: RunCompleted) ->
 
 @transient_skill_connection
 async def invoke_runtime_conversation_once(
+    *,
+    return_interrupt: bool = False,
     **kwargs: Any,
 ) -> tuple[str, dict[str, Any]]:
     """Collect one RuntimeExecutor turn for non-streaming protocol responses."""
@@ -865,9 +867,12 @@ async def invoke_runtime_conversation_once(
     output_text = ""
     usage: dict[str, Any] = {}
     metadata: dict[str, Any] = {}
-    completed = False
+    finished = False
     timing: dict[str, Any] = {}
     result_fields: dict[str, Any] = {}
+    if return_interrupt:
+        kwargs["_include_control_events"] = True
+    interactions: dict[str, Any] = {}
     async for event in iter_runtime_conversation_semantic_events(**kwargs):
         event_type = event.get("type")
         if event_type == "started":
@@ -876,7 +881,7 @@ async def invoke_runtime_conversation_once(
             delta = str(event.get("delta") or "")
             output_text = delta if event.get("replace") else output_text + delta
         elif event_type == "completed":
-            completed = True
+            finished = True
             session_id = str(event.get("session_id") or session_id)
             output_text = str(event.get("output_text") or output_text)
             usage = dict(event.get("usage") or {})
@@ -887,9 +892,26 @@ async def invoke_runtime_conversation_once(
             raise RuntimeError(str(event.get("message") or "Agent 运行失败"))
         elif event_type == "cancelled":
             raise asyncio.CancelledError
+        elif event_type == "interaction" and return_interrupt:
+            interactions[event["interaction_id"]] = event["request"]
         elif event_type == "interrupt":
-            raise RuntimeError("runtime input is required before this run can complete")
-    if not completed:
+            if not return_interrupt:
+                raise RuntimeError("runtime input is required before this run can complete")
+            # A second wait is a normal outcome of ResumeRun. Drain the stream
+            # and return only the public identifiers for the next submission.
+            info = dict(event.get("interrupt_info") or {})
+            for key in ("run_id", "continuation_id", "interaction_id"):
+                if event.get(key):
+                    info[key] = event[key]
+            request = interactions.get(info.get("interaction_id"))
+            if request and request.get("request_type") == "structured_input":
+                info.update(prompt=request.get("prompt"), schema=request.get("schema"))
+            finished = True
+            result_fields = {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "approval_required", "ksadk_interrupt": info},
+            }
+    if not finished:
         raise RuntimeError("runtime did not produce a completed result")
     return session_id, {
         "output_text": output_text,

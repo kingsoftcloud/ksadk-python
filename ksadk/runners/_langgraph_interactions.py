@@ -52,12 +52,20 @@ async def native_resume_root(runner, config, resume_context):
         )
     ):
         raise ValueError("Native interaction checkpoint changed; reconciliation is required")
-    waits = {(wait.task_id, wait.interrupt.native_id) for wait in collect_native_waits(snapshot)}
-    if any(
-        (target["task_id"], target["call_id"]) not in waits
-        for target in resume_context["submitted"].values()
-    ):
-        raise ValueError("Native interaction is no longer waiting at its recorded task")
+    waits = collect_native_waits(snapshot)
+    positions = await wait_positions(runner, snapshot, waits)
+    pending = {(wait.task_id, wait.interrupt.native_id): wait for wait in waits}
+    for public_id, target in resume_context["submitted"].items():
+        wait = pending.get((target["task_id"], target["call_id"]))
+        if wait is None:
+            raise ValueError("Native interaction is no longer waiting at its recorded task")
+        # A node can call interrupt() twice with the same task and native ID.
+        # Legacy IDs are bound to their verified occurrence during restoration.
+        position = positions.get(wait.task_id, 0)
+        if target.get("legacy_wait_position") != position and (
+            public_id != checkpoint_wait_id(root, wait, position)
+        ):
+            raise ValueError("Native interaction is no longer waiting at its recorded occurrence")
     return root["checkpoint_id"]
 
 
@@ -175,14 +183,17 @@ async def resolve_form_resume(runner, config, envelope, session_id, targets=None
 
 
 async def persisted_interactions(
-    runner, config, context, scope_id, source, resume_context, *, root_interrupt=None
+    runner, config, context, scope_id, source, resume_context, *,
+    root_interrupt=None, rejected=False,
 ):
     # Drain first, then read the root LangGraph actually paused on. An older
     # branch can advance inside a child without replacing the thread's head.
     # A validator can reject an answer without emitting a new root interrupt.
     # In that case the submitted wait still belongs to its original root.
     latest = config
-    if not resume_context.get("submitted") or (root_interrupt and root_interrupt.checkpoint_id):
+    if (root_interrupt and root_interrupt.checkpoint_id) or (
+        not rejected and not resume_context.get("submitted")
+    ):
         latest = runner._latest_checkpoint_config(config, root_interrupt)
     snapshot, error = await runner._read_graph_state(latest, include_subgraphs=True)
     if error:
@@ -221,6 +232,9 @@ async def persisted_interactions(
                 "metadata": {
                     **source.metadata,
                     "checkpoint": True,
+                    # A wait is a single decision. A follow-up publishes its own
+                    # continuation. Ordinary time-travel checkpoints are unchanged.
+                    "replay_allowed": False,
                     "capability": {
                         "backend": capability.get("Backend", "unknown"),
                         "scope": capability.get("Scope", "unknown"),

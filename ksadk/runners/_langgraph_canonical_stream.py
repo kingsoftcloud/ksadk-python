@@ -131,7 +131,7 @@ class _LangGraphCanonicalStreamMixin:
             context_schema=getattr(self._agent, "context_schema", None),
         )
 
-        config, root_interrupt, child_interrupt_id = await self._graph_execution_config(
+        config, root_interrupt, child_interrupt_ids = await self._graph_execution_config(
             session_id, checkpoint_ref if is_checkpoint_resume else None,
             resume_context=resume_context,
         )
@@ -188,7 +188,7 @@ class _LangGraphCanonicalStreamMixin:
                 state,
                 payload_provided=resume_payload_provided,
                 interrupt_id=resume_interrupt_id,
-                child_interrupt_id=child_interrupt_id,
+                child_interrupt_ids=child_interrupt_ids,
             )
             if is_checkpoint_resume
             else (Command(resume=state) if is_resume and not is_gateway_approval_resume else state)
@@ -460,57 +460,60 @@ class _LangGraphCanonicalStreamMixin:
             )
 
             waiting = []
-            if observer is not None and is_invalid_resume(exc):
-                resume_context = {
-                    **resume_context,
-                    "consumed": [
-                        outcome.interaction_id
-                        for outcome in observer.outcomes()
-                        if outcome.status == "consumed"
-                    ],
-                }
-                # Only a native validator rejection makes this a correctable
-                # wait. A later business error can coexist with other pending
-                # branches; their waits must not hide that real failure.
-                # Read the persisted root before confirming a rejected branch.
-                waiting = await persisted_interactions(
-                    self, config, adapter_context, run_scope_id, run_source, resume_context,
-                    root_interrupt=root_interrupt,
-                )
             progress = submission_progress(adapter_context, run_scope_id, run_source, observer)
             if progress is not None:
                 yield progress
-                if (
+            if is_invalid_resume(exc) and (
+                progress is not None or (is_checkpoint_resume and resume_payload_provided)
+            ):
+                # ResumeRun submits a free-text answer without a native observer.
+                # A validator rejection must return a fresh, correctable wait,
+                # pinned to the same branch even if the thread head has moved.
+                if progress is not None:
+                    resume_context = {
+                        **resume_context,
+                        "consumed": [
+                            outcome.interaction_id
+                            for outcome in progress._outcomes
+                            if outcome.status == "consumed"
+                        ],
+                    }
+                waiting = await persisted_interactions(
+                    self, config, adapter_context, run_scope_id, run_source, resume_context,
+                    root_interrupt=root_interrupt, rejected=True,
+                )
+            if waiting and (
+                progress is None or (
                     any(outcome.status == "rejected" for outcome in progress._outcomes)
                     and all(
                         outcome.status in {"consumed", "rejected"} for outcome in progress._outcomes
                     )
-                    and waiting
-                ):
-                    for event in waiting:
-                        yield event
-                    yield RunInterrupted(
-                        schema_version=2,
-                        event_id=stable_event_id(
-                            "langgraph",
-                            run_scope_id,
-                            run_item_id,
-                            "run.interrupted",
-                            "validation",
-                            observer.attempt_key,
-                            0,
-                        ),
-                        seq=adapter_context.allocate_placeholder_seq(),
-                        timestamp=_time.time(),
-                        run_id=run_id,
-                        scope_id=run_scope_id,
-                        source=run_source,
-                        status="interrupted",
-                        reason="input_response_invalid",
-                        interaction_id=waiting[-1].interaction_id,
-                        continuation_id=waiting[0].continuation_id,
-                    )
-                    return
+                )
+            ):
+                for event in waiting:
+                    yield event
+                yield RunInterrupted(
+                    schema_version=2,
+                    event_id=stable_event_id(
+                        "langgraph",
+                        run_scope_id,
+                        run_item_id,
+                        "run.interrupted",
+                        "validation",
+                        observer.attempt_key if observer is not None else invocation_id or run_id,
+                        0,
+                    ),
+                    seq=adapter_context.allocate_placeholder_seq(),
+                    timestamp=_time.time(),
+                    run_id=run_id,
+                    scope_id=run_scope_id,
+                    source=run_source,
+                    status="interrupted",
+                    reason="input_response_invalid",
+                    interaction_id=waiting[-1].interaction_id,
+                    continuation_id=waiting[0].continuation_id,
+                )
+                return
             from ksadk.common.diagnostics import safe_exception_locations
 
             logger.error("LangGraph execution failed; locations=%s", safe_exception_locations(exc))

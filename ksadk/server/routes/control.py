@@ -427,26 +427,44 @@ async def resume_run_action(
             raise
 
     response_id = f"resp_{uuid.uuid4().hex}"
-    resolved_session_id, result = await invoke_runtime_conversation_once(
-        executor=executor,
-        launch_context=launch_context,
-        agent_id=request.AgentId,
-        user_id=user_id,
-        messages=[],
-        session_id=request.SessionId,
-        model=request.Model,
-        model_metadata=request.ModelMetadata,
-        model_options=request.ModelOptions,
-        request_metadata=resume_request_metadata,
-        custom_metadata=custom_metadata,
-        resume_input=resume_input,
-        response_id=response_id,
-        invocation_id=str(resume_input["resume_attempt_id"]),
-        session_service_provider=deps.resolve_session_service,
-        run_mode=RUN_MODE_FOREGROUND,
-    )
+    # Protect the interval between reading an active wait and persisting
+    # its receipt, including a streaming client racing this request.
+    langgraph = resume_input["framework"] == "langgraph"
+    resume_invocation_id = str(resume_input["resume_attempt_id"])
+    resume_key = None
+    if langgraph:
+        resume_invocation_id = str(request.InvocationId or resume_invocation_id)
+        resume_key = _detached_resume_key_from_input(request.SessionId, resume_input)
+        await _claim_detached_resume_key(resume_key, resume_invocation_id, pascal_case_detail=True)
+    try:
+        resolved_session_id, result = await invoke_runtime_conversation_once(
+            return_interrupt=langgraph,
+            executor=executor,
+            launch_context=launch_context,
+            agent_id=request.AgentId,
+            user_id=user_id,
+            messages=[],
+            session_id=request.SessionId,
+            model=request.Model,
+            model_metadata=request.ModelMetadata,
+            model_options=request.ModelOptions,
+            request_metadata=resume_request_metadata,
+            custom_metadata=custom_metadata,
+            resume_input=resume_input,
+            response_id=response_id,
+            invocation_id=resume_invocation_id,
+            session_service_provider=deps.resolve_session_service,
+            run_mode=RUN_MODE_FOREGROUND,
+        )
+    finally:
+        if resume_key:
+            _clear_detached_resume_key(
+                get_state().stream_registry, resume_invocation_id, resume_key
+            )
     payload = build_responses_payload(
         output_text=result["output_text"],
+        status=result.get("status", "completed"),
+        incomplete_details=result.get("incomplete_details"),
         model=request.Model,
         session_id=resolved_session_id,
         response_id=response_id,

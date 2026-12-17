@@ -506,8 +506,9 @@ class LangGraphRunner(
             or (langgraph_ref.get("checkpoint_ns") if isinstance(langgraph_ref, Mapping) else "")
             or ""
         ).strip()
-        if checkpoint_ns:
-            configurable["checkpoint_ns"] = checkpoint_ns
+        # Explicit SQLite lookups reuse this config when rebuilding the parent
+        # map. The root namespace must be present even though its value is "".
+        configurable["checkpoint_ns"] = checkpoint_ns
         config = {"configurable": configurable}
 
         if callable(
@@ -784,7 +785,7 @@ class LangGraphRunner(
         checkpoint_ref: dict[str, Any] | None,
         *,
         resume_context: dict[str, Any] | None = None,
-    ) -> tuple[dict[str, Any], RootInterrupt | None, str | None]:
+    ) -> tuple[dict[str, Any], RootInterrupt | None, frozenset[str] | None]:
         config = await self._get_session_config(session_id)
         if checkpoint_ref is not None:
             config = self._apply_checkpoint_resume_config(
@@ -794,7 +795,7 @@ class LangGraphRunner(
                 enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
             )
         address = config["configurable"]
-        child_interrupt_id = None
+        child_interrupt_ids = None
         if resume_context and resume_context.get("submitted"):
             from ksadk.runners._langgraph_interactions import native_resume_root
 
@@ -816,12 +817,12 @@ class LangGraphRunner(
                 or not checkpoints.get("")
                 or checkpoints.get(namespace) != address["checkpoint_id"]
             ):
-                raise ValueError("Cannot resolve the saved LangGraph subgraph checkpoint") from error
+                raise ValueError(
+                    "Cannot resolve the saved LangGraph subgraph checkpoint"
+                ) from error
 
             root_id = checkpoints[""]
-            interrupts = getattr(child, "interrupts", ())
-            if len(interrupts) == 1:
-                child_interrupt_id = interrupts[0].id
+            child_interrupt_ids = frozenset(i.id for i in getattr(child, "interrupts", ()))
         else:
             # A root waiting on a child may also have completed parallel tasks.
             # Keep ordinary (non-waiting) time travel on its explicit snapshot.
@@ -829,6 +830,12 @@ class LangGraphRunner(
             if error:
                 raise ValueError("Cannot read the saved LangGraph checkpoint") from error
             root_id = address["checkpoint_id"] if getattr(root, "interrupts", ()) else None
+            if root_id and not any(
+                task.interrupts and task.result is None for task in root.tasks
+            ):
+                # Historical snapshots retain interrupts after their tasks
+                # commit. Reusing their writes would run successors again.
+                raise ValueError("LangGraph checkpoint is no longer waiting for input")
 
         if root_id:
             # Pin only the root. Explicit replay IDs (including child entries
@@ -839,7 +846,7 @@ class LangGraphRunner(
         from langchain_core.runnables.config import merge_configs
 
         interrupt = RootInterrupt()
-        return merge_configs(config, {"callbacks": [interrupt]}), interrupt, child_interrupt_id
+        return merge_configs(config, {"callbacks": [interrupt]}), interrupt, child_interrupt_ids
 
     def _apply_checkpoint_resume_config(
         self,
@@ -924,16 +931,27 @@ class LangGraphRunner(
         *,
         payload_provided: bool,
         interrupt_id: str,
-        child_interrupt_id: str | None = None,
+        child_interrupt_ids: frozenset[str] | None = None,
     ) -> Command | None:
         if not payload_provided:
             return None
-        # A scalar resume is stored on the root and can answer a later child
-        # interrupt again. Address just the selected wait, preserving ID maps.
-        if not interrupt_id and child_interrupt_id and not (
-            isinstance(value, dict) and child_interrupt_id in value
-        ):
-            interrupt_id = child_interrupt_id
+        if child_interrupt_ids is not None:
+            # The command runs at the root. Restrict both explicit IDs and
+            # LangGraph's 32-hex-key resume maps to the selected child.
+            addressed = isinstance(value, dict) and bool(value) and all(
+                isinstance(key, str) and re.fullmatch(r"[0-9a-f]{32}", key) for key in value
+            )
+            if interrupt_id and interrupt_id not in child_interrupt_ids:
+                raise ValueError("Interrupt does not belong to the selected subgraph")
+            if addressed:
+                allowed = {interrupt_id} if interrupt_id else child_interrupt_ids
+                if not value.keys() <= allowed:
+                    raise ValueError("Resume map does not belong to the selected subgraph")
+                return Command(resume=value)
+            if not interrupt_id and len(child_interrupt_ids) == 1:
+                (interrupt_id,) = child_interrupt_ids
+            if not interrupt_id:
+                raise ValueError("A single pending interrupt is required in the selected subgraph")
         resume_value = {interrupt_id: value} if interrupt_id else value
         return Command(resume=resume_value)
 
@@ -1497,7 +1515,7 @@ class LangGraphRunner(
             payload.get("platform_context"),
             context_schema=getattr(self._agent, "context_schema", None),
         )
-        config, root_interrupt, child_interrupt_id = await self._graph_execution_config(
+        config, root_interrupt, child_interrupt_ids = await self._graph_execution_config(
             session_id, checkpoint_ref if is_checkpoint_resume else None
         )
 
@@ -1525,7 +1543,7 @@ class LangGraphRunner(
                         state,
                         payload_provided=resume_payload_provided,
                         interrupt_id=resume_interrupt_id,
-                        child_interrupt_id=child_interrupt_id,
+                        child_interrupt_ids=child_interrupt_ids,
                     ),
                     config=config,
                     context=native_context,
