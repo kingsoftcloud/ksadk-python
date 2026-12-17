@@ -131,14 +131,9 @@ class _LangGraphCanonicalStreamMixin:
             context_schema=getattr(self._agent, "context_schema", None),
         )
 
-        config = await self._get_session_config(session_id)
-        if is_checkpoint_resume:
-            config = self._apply_checkpoint_resume_config(
-                config,
-                session_id=session_id,
-                checkpoint_ref=checkpoint_ref,
-                enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
-            )
+        config = await self._graph_execution_config(
+            session_id, checkpoint_ref if is_checkpoint_resume else None
+        )
 
         if payload.pop("_ksadk_managed_takeover", False):
             from ksadk.events.run_authority import current_run_event_authority
@@ -152,8 +147,8 @@ class _LangGraphCanonicalStreamMixin:
             ):
                 raise ValueError("A2A_NATIVE_TAKEOVER_CONTEXT_REQUIRED")
             authority.require_session(session_id)
-            latest_config = {**config, "configurable": dict(config["configurable"])}
-            expected_checkpoint = latest_config["configurable"].pop("checkpoint_id")
+            expected_checkpoint = config["configurable"]["checkpoint_id"]
+            latest_config = self._latest_checkpoint_config(config)
             latest, error = await self._read_graph_state(latest_config)
             latest_ref = self._checkpoint_ref_from_state(latest).get("langgraph", {})
             if error or latest_ref.get("checkpoint_id") != expected_checkpoint:
@@ -301,7 +296,9 @@ class _LangGraphCanonicalStreamMixin:
             adapter_checkpoint_ref.setdefault("checkpoint_ns", "")
 
         publication_epoch = authority.publication_epoch if authority is not None else None
-        if is_checkpoint_resume and resume_payload_provided:
+        # Replaying without a new instruction also reuses native task IDs.
+        # Managed takeovers already carry the authority's publication epoch.
+        if is_checkpoint_resume and (resume_payload_provided or authority is None):
             publication_epoch = stable_item_id(
                 "langgraph",
                 publication_epoch or run_id,
@@ -637,8 +634,7 @@ class _LangGraphCanonicalStreamMixin:
 
             completed = NativeCheckpointCompleted(**completed.model_dump())
             expected = config.get("configurable") or {}
-            latest = {**config, "configurable": dict(expected)}
-            latest["configurable"].pop("checkpoint_id", None)
+            latest = self._latest_checkpoint_config(config)
             try:
                 async with asyncio.timeout(session_db_budget().checkpoint_read_operation_seconds):
                     snapshot, error = await self._read_graph_state(latest)

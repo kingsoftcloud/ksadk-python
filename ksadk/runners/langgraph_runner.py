@@ -777,6 +777,42 @@ class LangGraphRunner(
         """当前图里真实存在的子图 namespace 集合（无法探测时返回空集）。"""
         return known_subgraph_namespaces(self._agent)
 
+    async def _graph_execution_config(
+        self, session_id: str, checkpoint_ref: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        config = await self._get_session_config(session_id)
+        if checkpoint_ref is None:
+            return config
+        config = self._apply_checkpoint_resume_config(
+            config,
+            session_id=session_id,
+            checkpoint_ref=checkpoint_ref,
+            enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
+        )
+        address = config["configurable"]
+        namespace = address["checkpoint_ns"]
+        if not namespace:
+            return config
+
+        # A child namespace is a state-reader address. At top level LangGraph
+        # clears it and the checkpoint ID, which would resume the latest turn.
+        # Replay the saved root with its exact path down to the selected child.
+        snapshot, error = await self._read_graph_state(config)
+        saved = (getattr(snapshot, "config", None) or {}).get("configurable") or {}
+        checkpoints = saved.get("checkpoint_map") or {}
+        if (
+            error
+            or any(
+                saved.get(key) != address[key]
+                for key in ("thread_id", "checkpoint_ns", "checkpoint_id")
+            )
+            or not checkpoints.get("")
+            or checkpoints.get(namespace) != address["checkpoint_id"]
+        ):
+            raise ValueError("Cannot resolve the saved LangGraph subgraph checkpoint") from error
+        address.update(checkpoint_ns="", checkpoint_id=checkpoints[""], checkpoint_map=checkpoints)
+        return config
+
     def _apply_checkpoint_resume_config(
         self,
         config: dict[str, Any],
@@ -975,6 +1011,7 @@ class LangGraphRunner(
         latest_config = dict(config)
         configurable = dict(latest_config.get("configurable") or {})
         configurable.pop("checkpoint_id", None)
+        configurable.pop("checkpoint_map", None)
         latest_config["configurable"] = configurable
         return latest_config
 
@@ -1421,14 +1458,9 @@ class LangGraphRunner(
             payload.get("platform_context"),
             context_schema=getattr(self._agent, "context_schema", None),
         )
-        config = await self._get_session_config(session_id)
-        if is_checkpoint_resume:
-            config = self._apply_checkpoint_resume_config(
-                config,
-                session_id=session_id,
-                checkpoint_ref=checkpoint_ref,
-                enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
-            )
+        config = await self._graph_execution_config(
+            session_id, checkpoint_ref if is_checkpoint_resume else None
+        )
 
         # 判断输入格式 / resume
         if is_checkpoint_resume:

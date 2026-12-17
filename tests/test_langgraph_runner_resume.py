@@ -1013,29 +1013,29 @@ async def test_invoke_checkpoint_resume_uses_checkpoint_id_and_none_input():
 
 
 @pytest.mark.asyncio
-async def test_invoke_checkpoint_resume_preserves_checkpoint_namespace_when_present():
+@pytest.mark.parametrize("namespace", ["inner", "inner:1f2e3d4c-5b6a-4789-9abc-def012345678"])
+async def test_subgraph_resume_reads_exact_address_and_invokes_its_root(namespace):
     runner = _make_runner()
-    # 只有真实存在的子图 namespace 才允许透传（子图寻址语义）。
-    runner._agent.get_subgraphs = lambda: [("subgraph-ns", object())]
+    runner._agent.get_subgraphs = lambda: [("inner", object())]
+    ref = {"thread_id": "thread", "checkpoint_ns": namespace, "checkpoint_id": "child-id"}
+    checkpoints = {"": "root-id", namespace: "child-id"}
+    reads = []
 
+    def read(config):
+        reads.append(dict(config["configurable"]))
+        return SimpleNamespace(config={"configurable": {**ref, "checkpoint_map": checkpoints}})
+
+    runner._agent.get_state = read
     await runner.invoke(
-        {
-            "session_id": "sess-1",
-            "checkpoint_resume": True,
-            "framework_ref": {
-                "langgraph": {
-                    "thread_id": "tenant-a:agent-b:sess-1",
-                    "checkpoint_ns": "subgraph-ns",
-                    "checkpoint_id": "ckpt-123",
-                }
-            },
-        }
+        {"session_id": "sess-1", "checkpoint_resume": True, "framework_ref": {"langgraph": ref}}
     )
 
+    assert reads[0] == ref
     assert runner._agent.last_ainvoke_config["configurable"] == {
-        "thread_id": "tenant-a:agent-b:sess-1",
-        "checkpoint_ns": "subgraph-ns",
-        "checkpoint_id": "ckpt-123",
+        "thread_id": "thread",
+        "checkpoint_ns": "",
+        "checkpoint_id": "root-id",
+        "checkpoint_map": checkpoints,
     }
 
 
@@ -1067,34 +1067,18 @@ async def test_invoke_checkpoint_resume_rejects_non_subgraph_namespace():
 
 
 @pytest.mark.asyncio
-async def test_invoke_checkpoint_resume_keeps_full_subgraph_task_namespace():
-    """真实运行时子图 ns 带 task 路径（inner:<task-id>）：必须原样保留。
-
-    get_subgraphs() 返回裸名 inner，但 checkpoint 真实地址是
-    inner:<task-id>；按裸名校验、保留完整 ns，恢复才能定位到 checkpoint。
-    """
+@pytest.mark.parametrize("checkpoints", [{}, {"": "root-id", "inner:task": "other-id"}])
+async def test_subgraph_resume_rejects_unresolved_path_before_invoking_graph(checkpoints):
     runner = _make_runner()
     runner._agent.get_subgraphs = lambda: [("inner", object())]
+    ref = {"thread_id": "thread", "checkpoint_ns": "inner:task", "checkpoint_id": "child-id"}
+    runner._agent.state_config = {"configurable": {**ref, "checkpoint_map": checkpoints}}
 
-    await runner.invoke(
-        {
-            "session_id": "sess-1",
-            "checkpoint_resume": True,
-            "framework_ref": {
-                "langgraph": {
-                    "thread_id": "tenant-a:agent-b:sess-1",
-                    "checkpoint_ns": "inner:1f2e3d4c-5b6a-4789-9abc-def012345678",
-                    "checkpoint_id": "ckpt-123",
-                }
-            },
-        }
-    )
-
-    assert runner._agent.last_ainvoke_config["configurable"] == {
-        "thread_id": "tenant-a:agent-b:sess-1",
-        "checkpoint_ns": "inner:1f2e3d4c-5b6a-4789-9abc-def012345678",
-        "checkpoint_id": "ckpt-123",
-    }
+    with pytest.raises(ValueError, match="subgraph checkpoint"):
+        await runner.invoke(
+            {"session_id": "sess-1", "checkpoint_resume": True, "framework_ref": {"langgraph": ref}}
+        )
+    assert runner._agent.last_ainvoke_config is None
 
 
 @pytest.mark.asyncio

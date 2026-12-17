@@ -188,7 +188,10 @@ class NativeLangGraphInteractionMixin:
         if request is not None and handle.native_ref.get("native_waits"):
             from ksadk.runtime.adapter import RESUME_START_REQUEST_NATIVE_KEY
 
-            handle.native_ref[RESUME_START_REQUEST_NATIVE_KEY] = request.model_dump(mode="python")
+            # ResumeRun supplies a new invocation. Only direct interaction
+            # submissions need the original request as their fallback.
+            if RESUME_START_REQUEST_NATIVE_KEY not in handle.native_ref:
+                handle.native_ref[RESUME_START_REQUEST_NATIVE_KEY] = request.model_dump(mode="python")
         return await super().resume(handle, target, payload)
 
     def _original_start_fact(self, handle):

@@ -63,14 +63,9 @@ class _LangGraphStreamMixin(_LangGraphCanonicalStreamMixin):
             invoke_payload["resume_payload_provided"] = resume_payload_provided
             invoke_payload["resume_interrupt_id"] = resume_interrupt_id
 
-        config = await self._get_session_config(session_id)
-        if is_checkpoint_resume:
-            config = self._apply_checkpoint_resume_config(
-                config,
-                session_id=session_id,
-                checkpoint_ref=checkpoint_ref,
-                enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
-            )
+        config = await self._graph_execution_config(
+            session_id, checkpoint_ref if is_checkpoint_resume else None
+        )
 
         if is_checkpoint_resume:
             state = resume_value

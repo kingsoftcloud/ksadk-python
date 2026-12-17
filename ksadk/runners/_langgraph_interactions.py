@@ -48,8 +48,7 @@ async def live_resume_config(runner, config, resume_context):
     its explicit checkpoint and existing semantics.
     """
     expected = config.get("configurable") or {}
-    latest = {**config, "configurable": dict(expected)}
-    latest["configurable"].pop("checkpoint_id", None)
+    latest = runner._latest_checkpoint_config(config)
     snapshot, error = await runner._read_graph_state(latest, include_subgraphs=True)
     root = (getattr(snapshot, "config", {}) or {}).get("configurable") or {}
     if (
@@ -187,8 +186,7 @@ async def persisted_interactions(runner, config, context, scope_id, source, resu
     # Explicit checkpoint IDs select history. Read the latest root after the
     # invocation has drained, otherwise a resumed parent can still appear to
     # contain the old wait while its child is finishing a checkpoint write.
-    latest = {**config, "configurable": dict(config.get("configurable") or {})}
-    latest["configurable"].pop("checkpoint_id", None)
+    latest = runner._latest_checkpoint_config(config)
     snapshot, error = await runner._read_graph_state(latest, include_subgraphs=True)
     if error:
         raise RuntimeError("Native interaction checkpoint could not be read") from error
