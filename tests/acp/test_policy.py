@@ -51,6 +51,18 @@ def test_review_checks_every_action_and_never_offers_an_unsupported_choice():
             _review(bad)
 
 
+def test_visible_legacy_preview_does_not_permit_acp_approval():
+    from ksadk.events.canonical import ApprovalRequest
+    from ksadk.kernel.approval_presentation import approval_presentation
+
+    detail = {"kind": "legacy_review", "action_requests": [{"name": "inspect", "args": {}}]}
+    shown = approval_presentation(ApprovalRequest(kind="tool", detail=detail))
+    assert shown.title == "inspect"
+    record = SimpleNamespace(native_target={}, presentation=shown, kind="approval", status="pending")
+    with pytest.raises(ValueError, match="Unsupported interaction"):
+        _review(record)
+
+
 async def test_approval_truth_survives_a_later_cancel():
     updates = []
 
