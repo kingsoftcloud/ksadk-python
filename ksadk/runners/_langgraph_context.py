@@ -7,6 +7,7 @@ replace messages; Command/resume paths never call this module.
 from __future__ import annotations
 
 import operator
+from collections import Counter
 from typing import Any, get_origin
 
 TURN_KEY = "ksadk_invocation_id"
@@ -108,20 +109,105 @@ def current_hook_messages(messages: list, histories: list[list], user_input: Any
     return messages
 
 
-def _before_missing_turn(native: list, rows: list) -> list:
-    """Bound a native group that may have inherited the next turn's unmarked reply."""
-    projected = text_history(rows)
-    replies = [m for m in projected if m.type == "ai"]
+def _receipt_count(rows: list) -> int:
+    return sum(str(row.get("content", "")).startswith("[tool_result]") for row in rows)
+
+
+def _split_unmarked_replies(native: list, rows: list, missing: list[tuple[list, list]]) -> list:
+    """Recover native replies that lost their input marker, newest first.
+
+    A progress message can repeat the final answer before a tool call. Match
+    the missing suffix from the right and split only between completed replies.
+    Never use the first matching text as the end of the preceding turn.
+    """
+
+    def reply_texts(messages):
+        return [m.text.strip() for m in messages if m.type == "ai"]
+
     answers = [i for i, m in enumerate(native) if m.type == "ai" and not m.tool_calls]
-    if len(answers) <= len(replies):
-        return native
-    # A graph can emit progress before a tool call. Find the end of this
-    # turn locally, keeping the original tool pairs and structured messages.
-    if replies:
-        for index in answers[len(replies) - 1 :]:
-            if native[index].text == replies[-1].content:
-                return native[: index + 1]
-    return projected
+    own = reply_texts(text_history(rows))
+    pending = [reply_texts(messages) for _, messages in missing]
+    # A neighbouring turn may be completely absent. Only earlier, retained
+    # turns can establish a boundary. Equal replies have distinct occurrences.
+    earlier = Counter(texts[-1] for texts in [own, *pending] if texts)
+    # The preceding turn must retain its own receipts even when the missing
+    # turn was entirely absent and both answers read e.g. "done".
+    receipts = _receipt_count(rows)
+    has_receipt_rows = receipts or any(_receipt_count(history) for history, _ in missing)
+    floor = 0
+    for i, message in enumerate(native):
+        if message.response_metadata.get(TURN_KEY) or message.type == "human":
+            floor = i + 1
+        if message.type == "tool" and receipts:
+            floor = i + 1
+            receipts -= 1
+    end = len(native)
+    for (expected, projected), replies in zip(missing, pending):
+        if not replies:
+            continue
+        earlier[replies[-1]] -= 1
+        if len(answers) < len(own) + len(replies):
+            continue
+        tail = answers[-len(replies) :]
+        if tail[-1] != end - 1 or any(
+            native[i].text.strip() != text for i, text in zip(tail, replies)
+        ):
+            continue
+        # An unmarked turn can itself start with progress before a tool call.
+        boundary = len(answers) - len(replies) - 1
+        while boundary >= 0 and not earlier[native[answers[boundary]].text.strip()]:
+            boundary -= 1
+        if boundary < 0 and not rows:
+            # Never import an unrelated, unmarked checkpoint prefix.
+            boundary = len(answers) - len(replies) - 1
+        start = answers[boundary] + 1 if boundary >= 0 else 0
+        if start < floor or boundary + 1 < len(own):
+            continue
+        # A repeated answer alone cannot transfer a neighbouring tool result
+        # to an absent turn. Require supporting history for that ambiguous case.
+        if not _receipt_count(expected) and any(m.type == "tool" for m in native[start:end]):
+            if has_receipt_rows:
+                continue
+            if own and own[-1] == replies[-1] and not any(m.type == "tool" for m in native[:start]):
+                continue
+        # The native suffix includes complete tool calls, receipts and rich
+        # content which the text projection cannot reconstruct.
+        projected[:] = [m for m in projected if m.type == "human"] + native[start:end]
+        end = start
+        del answers[boundary + 1 :]
+    return native[:end]
+
+
+def _attach_leading_tools(groups: dict, turns: list) -> None:
+    """A missing input can leave the turn marker only on the final reply."""
+    for left, right in zip(turns, turns[1:]):
+        previous = groups.get(left["invocation_id"])
+        native = groups.get(right["invocation_id"])
+        if not native or native[0].type != "ai" or not previous or previous[-1].type != "tool":
+            continue
+        count = _receipt_count(right["history"]) - sum(m.type == "tool" for m in native)
+        if count <= 0:
+            continue
+        # Only move complete, unmarked call/result sets. A parallel call
+        # must not be split even when the history has fewer receipts.
+        results = []
+        for index in range(len(previous) - 1, -1, -1):
+            message = previous[index]
+            if message.response_metadata.get(TURN_KEY):
+                break
+            if message.type == "tool":
+                results.append(message.tool_call_id)
+                continue
+            calls = getattr(message, "tool_calls", None)
+            if not calls or Counter(c["id"] for c in calls) != Counter(results):
+                break
+            count -= len(results)
+            results.clear()
+            if count == 0:
+                native[:0] = previous[index:]
+                del previous[index:]
+            if count <= 0:
+                break
 
 
 def effective_history(context: dict, saved: list) -> list:
@@ -140,7 +226,7 @@ def effective_history(context: dict, saved: list) -> list:
         if turn == context.get("invocation_id"):
             break  # A retry must not append its current input again.
         previous.append(message)
-        if turn and not isinstance(message, SystemMessage):
+        if not isinstance(message, SystemMessage):
             groups.setdefault(turn, []).append(message)
     rows = context.get("history") or []
     turns = context.get("turns") or []
@@ -175,11 +261,12 @@ def effective_history(context: dict, saved: list) -> list:
     # Application-owned system messages may live in checkpoint state; they are
     # not part of the SDK transcript summary and must remain available.
     result = [m for m in previous if isinstance(m, SystemMessage)]
+    _attach_leading_tools(groups, turns)
     # Align from the latest turn so an identical, compacted prefix cannot
     # claim a retained turn. Consume its rows even when no checkpoint survived.
     cursor = len(rows)
     chunks = []
-    missing_next = False
+    missing = []
     for retained in reversed(turns):
         expected = retained["history"]
         if not cursor:
@@ -193,14 +280,26 @@ def effective_history(context: dict, saved: list) -> list:
                 continue
             chunks.append(text_history(rows[end:cursor]))
             native = groups.get(key, [])
+            if native and missing:
+                native = _split_unmarked_replies(native, expected, missing)
+                missing.clear()
             if key not in input_turns:
-                native = text_history(expected)
-            elif missing_next:
-                native = _before_missing_turn(native, expected)
+                projected = text_history(expected)
+                inputs = [m for m in projected if m.type == "human"]
+                for message in inputs:
+                    message.response_metadata[TURN_KEY] = key
+                if native:
+                    # The marker survived on a reply or a tool call.
+                    native = inputs + native
+                else:
+                    native = projected
+                    missing.append((expected, native))
             chunks.append(native)
             cursor = index
             break
-        missing_next = key not in groups
+    if missing and groups.get("") and context.get("uncompacted") and not cursor:
+        # No prior marker exists if the very first question was lost.
+        _split_unmarked_replies(groups[""], [], missing)
     result.extend(text_history(rows[:cursor]))
     for chunk in reversed(chunks):
         result.extend(chunk)
