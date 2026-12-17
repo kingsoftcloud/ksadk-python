@@ -336,6 +336,29 @@ async def test_cancel_waits_for_async_cleanup_before_root_terminal(adapter_type)
     assert terminal_cleanup == [True]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("factory", [_make_langgraph, _make_adk])
+@pytest.mark.parametrize("after_started", [False, True])
+async def test_cancel_at_stream_start_skips_work_and_releases_turn(factory, after_started):
+    adapter, runner = factory(block=False, with_approval=False)
+    handle = await adapter.start(StartRequest(input="cancel", user_id="u", session_id="s"))
+    stream = adapter.stream(handle)
+    if after_started:
+        # The Kernel persists run.started before requesting the next event.
+        assert (await anext(stream)).event_type == "run.started"
+    assert await adapter.cancel(handle) == CancelResult.PENDING_CANCEL_RECORDED
+    events = [event async for event in stream]
+    assert [event.event_type for event in events] == ["run.canceled"]
+    assert not runner.received_inputs
+    assert handle.run_id not in adapter._pending_cancels
+    assert handle.run_id not in adapter._active_runs
+
+    follow_up = await adapter.start(StartRequest(input="continue", user_id="u", session_id="s"))
+    later = [event.event_type async for event in adapter.stream(follow_up)]
+    assert later[-1] == "run.completed"
+    assert len(runner.received_inputs) == 1
+
+
 @pytest.mark.parametrize("factory,framework,resume_kind", ADAPTERS)
 class TestAdapterContract:
     # ---- 六动词 + stream 返回 RuntimeEvent ----

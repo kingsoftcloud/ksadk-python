@@ -667,9 +667,15 @@ class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin,
                     }
                 event_handle = event_handle.model_copy(update={"run_id": authority.run_id})
 
-        # 消费 pending cancel:start 时若已记 pending,立即中断该 turn。
-        if handle.run_id in self._pending_cancels:
+        def consume_pending_cancel() -> bool:
+            if handle.run_id not in self._pending_cancels:
+                return False
             self._pending_cancels.discard(handle.run_id)
+            run.done = True
+            self._active_runs.pop(handle.run_id, None)
+            return True
+
+        if consume_pending_cancel():
             yield self._make_run_canceled(
                 event_handle, reason=CancelResult.PENDING_CANCEL_RECORDED.value
             )
@@ -699,6 +705,14 @@ class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin,
                 # Resuming an interaction continues the same public run.
                 started = existing
         yield started
+
+        # The Kernel may persist run.started while a cancel arrives. Until
+        # run.stream is attached, cancel() can only record a pending request.
+        if consume_pending_cancel():
+            yield self._make_run_canceled(
+                event_handle, reason=CancelResult.PENDING_CANCEL_RECORDED.value
+            )
+            return
 
         request = run.__dict__.get("_start_request")
         runner_input = self._build_runner_input(handle, request)
