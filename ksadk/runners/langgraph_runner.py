@@ -784,7 +784,7 @@ class LangGraphRunner(
         checkpoint_ref: dict[str, Any] | None,
         *,
         resume_context: dict[str, Any] | None = None,
-    ) -> tuple[dict[str, Any], RootInterrupt | None]:
+    ) -> tuple[dict[str, Any], RootInterrupt | None, str | None]:
         config = await self._get_session_config(session_id)
         if checkpoint_ref is not None:
             config = self._apply_checkpoint_resume_config(
@@ -793,16 +793,15 @@ class LangGraphRunner(
                 checkpoint_ref=checkpoint_ref,
                 enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
             )
-        if resume_context and resume_context.get("submitted"):
-            from ksadk.runners._langgraph_interactions import live_resume_config
-
-            return await live_resume_config(self, config, resume_context), None
-        if checkpoint_ref is None:
-            return config, None
-
         address = config["configurable"]
-        namespace = address["checkpoint_ns"]
-        if namespace:
+        child_interrupt_id = None
+        if resume_context and resume_context.get("submitted"):
+            from ksadk.runners._langgraph_interactions import native_resume_root
+
+            root_id = await native_resume_root(self, config, resume_context)
+        elif checkpoint_ref is None:
+            return config, None, None
+        elif namespace := address["checkpoint_ns"]:
             # A child namespace includes its parent task ID. Verify the head of
             # that exact task, even when the thread has moved to another turn.
             child, error = await self._read_graph_state(self._latest_checkpoint_config(config))
@@ -820,6 +819,9 @@ class LangGraphRunner(
                 raise ValueError("Cannot resolve the saved LangGraph subgraph checkpoint") from error
 
             root_id = checkpoints[""]
+            interrupts = getattr(child, "interrupts", ())
+            if len(interrupts) == 1:
+                child_interrupt_id = interrupts[0].id
         else:
             # A root waiting on a child may also have completed parallel tasks.
             # Keep ordinary (non-waiting) time travel on its explicit snapshot.
@@ -837,7 +839,7 @@ class LangGraphRunner(
         from langchain_core.runnables.config import merge_configs
 
         interrupt = RootInterrupt()
-        return merge_configs(config, {"callbacks": [interrupt]}), interrupt
+        return merge_configs(config, {"callbacks": [interrupt]}), interrupt, child_interrupt_id
 
     def _apply_checkpoint_resume_config(
         self,
@@ -922,9 +924,16 @@ class LangGraphRunner(
         *,
         payload_provided: bool,
         interrupt_id: str,
+        child_interrupt_id: str | None = None,
     ) -> Command | None:
         if not payload_provided:
             return None
+        # A scalar resume is stored on the root and can answer a later child
+        # interrupt again. Address just the selected wait, preserving ID maps.
+        if not interrupt_id and child_interrupt_id and not (
+            isinstance(value, dict) and child_interrupt_id in value
+        ):
+            interrupt_id = child_interrupt_id
         resume_value = {interrupt_id: value} if interrupt_id else value
         return Command(resume=resume_value)
 
@@ -1488,7 +1497,7 @@ class LangGraphRunner(
             payload.get("platform_context"),
             context_schema=getattr(self._agent, "context_schema", None),
         )
-        config, root_interrupt = await self._graph_execution_config(
+        config, root_interrupt, child_interrupt_id = await self._graph_execution_config(
             session_id, checkpoint_ref if is_checkpoint_resume else None
         )
 
@@ -1516,6 +1525,7 @@ class LangGraphRunner(
                         state,
                         payload_provided=resume_payload_provided,
                         interrupt_id=resume_interrupt_id,
+                        child_interrupt_id=child_interrupt_id,
                     ),
                     config=config,
                     context=native_context,

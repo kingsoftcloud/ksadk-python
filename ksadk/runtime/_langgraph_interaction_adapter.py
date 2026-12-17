@@ -51,9 +51,8 @@ class NativeLangGraphInteractionMixin:
         expected = {key: str(ref.get(key) or framework_ref.get(key) or "") for key in (
             "thread_id", "checkpoint_ns", "checkpoint_id",
         )}
-        address = {key: expected[key] for key in ("thread_id", "checkpoint_ns")}
         snapshot, error = await self._runner._read_graph_state(
-            {"configurable": address}, include_subgraphs=True,
+            {"configurable": expected}, include_subgraphs=True,
         )
         root = (getattr(snapshot, "config", {}) or {}).get("configurable") or {}
         if error or any(str(root.get(key) or "") != expected[key]

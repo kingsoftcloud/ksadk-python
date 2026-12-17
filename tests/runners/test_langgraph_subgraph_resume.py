@@ -8,7 +8,10 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import Command, interrupt
 
+from ksadk.interaction.langgraph_observer import collect_native_waits
 from ksadk.runners.langgraph_runner import LangGraphRunner
+from ksadk.runtime.adapter import ResumePayload, ResumeTarget, RunHandle
+from ksadk.runtime.framework_adapters import LangGraphRuntimeAdapter
 
 
 @pytest_asyncio.fixture
@@ -135,10 +138,18 @@ async def test_followup_question_belongs_to_selected_branch(runtime, mode):
         return {"messages": [("assistant", reply)]}
 
     def again(state):
-        reply = interrupt("again " + state["messages"][-1].content)
+        question = "again " + state["messages"][-1].content
+        reply = interrupt(question, response_schema=str)
+        replies.append((question, reply))
         return {"messages": [("assistant", reply)]}
 
-    graph = build_graph(runtime, first, again)
+    def last(state):
+        question = "last " + state["messages"][-1].content
+        reply = interrupt(question)
+        replies.append((question, reply))
+        return {"messages": [("assistant", reply)]}
+
+    graph = build_graph(runtime, first, again, last)
     await graph.ainvoke({"messages": [("user", "A")]}, config)
     a = await graph.aget_state(config, subgraphs=True)
     saved = a.tasks[0].state
@@ -171,6 +182,54 @@ async def test_followup_question_belongs_to_selected_branch(runtime, mode):
         await resume(runner, saved, "stale")
     current = (await graph.aget_state(a.config, subgraphs=True)).tasks[0].state
     assert current.interrupts[0].value == "again yes"
+
+    if mode == "canonical":
+        adapter = LangGraphRuntimeAdapter(runner)
+        handle = RunHandle(
+            run_id=question.run_id,
+            session_id="session",
+            runtime_type="langgraph",
+            native_ref=continuation.ref,
+        )
+        await adapter.attach(handle)
+        await adapter.restore_interaction_context(handle, [question], events)
+
+        async def submit(request, answer):
+            await adapter.resume(
+                handle,
+                ResumeTarget(kind="checkpoint_id", id=root_id),
+                ResumePayload(kind="hitl_answer", call_id=request.interaction_id, data=answer),
+            )
+            return [event async for event in adapter.stream(handle)]
+
+        rejected = await submit(question, {"invalid": True})
+        assert rejected[-1].interaction_id == question.interaction_id
+        following = await submit(question, "ok")
+        assert following[-1].event_type == "run.interrupted"
+        final = next(e for e in following if e.event_type == "interaction.requested")
+        assert final.request.prompt == "last ok"
+        completed = await submit(final, "done")
+        assert completed[-1].event_type == "run.completed"
+        assert replies == [("A", "yes"), ("again yes", "ok"), ("last ok", "done")]
+        assert not handle.native_ref["native_waits"]
+        assert (await graph.aget_state(b.config)).interrupts[0].value == "B"
+
+
+@pytest.mark.asyncio
+async def test_saved_root_does_not_reopen_an_answered_wait(runtime):
+    _, _, config = runtime
+
+    def ask(state):
+        return {"messages": [("assistant", interrupt("question"))]}
+
+    graph = build_graph(runtime, ask, depth=0)
+    await graph.ainvoke({"messages": [("user", "go")]}, config)
+    waiting = await graph.aget_state(config)
+    assert collect_native_waits(waiting)
+    await graph.ainvoke(Command(resume="done"), config)
+    saved = await graph.aget_state(waiting.config)
+    assert saved.interrupts
+    assert not collect_native_waits(saved)
 
 
 @pytest.mark.asyncio

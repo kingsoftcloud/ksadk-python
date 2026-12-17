@@ -131,7 +131,7 @@ class _LangGraphCanonicalStreamMixin:
             context_schema=getattr(self._agent, "context_schema", None),
         )
 
-        config, root_interrupt = await self._graph_execution_config(
+        config, root_interrupt, child_interrupt_id = await self._graph_execution_config(
             session_id, checkpoint_ref if is_checkpoint_resume else None,
             resume_context=resume_context,
         )
@@ -188,6 +188,7 @@ class _LangGraphCanonicalStreamMixin:
                 state,
                 payload_provided=resume_payload_provided,
                 interrupt_id=resume_interrupt_id,
+                child_interrupt_id=child_interrupt_id,
             )
             if is_checkpoint_resume
             else (Command(resume=state) if is_resume and not is_gateway_approval_resume else state)
