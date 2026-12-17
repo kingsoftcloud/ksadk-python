@@ -11,9 +11,21 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+from langgraph.callbacks import GraphCallbackHandler, GraphInterruptEvent
+
 logger = logging.getLogger(__name__)
 
 _MAX_NESTED_DEPTH = 4
+
+
+class RootInterrupt(GraphCallbackHandler):
+    """The interrupted branch can differ from the latest turn in the thread."""
+
+    checkpoint_id: str | None = None
+
+    def on_interrupt(self, event: GraphInterruptEvent) -> None:
+        if not event.checkpoint_ns:
+            self.checkpoint_id = event.checkpoint_id
 
 
 def graph_state_reader(agent: Any) -> Any | None:
@@ -38,6 +50,12 @@ async def read_graph_state(
     reader = graph_state_reader(agent)
     if reader is None:
         return None, None
+    # The execution loop resolves checkpoint_map, but get_state only
+    # looks at checkpoint_id. Read usage and history from the same branch.
+    address = config.get("configurable") or {}
+    pinned_root = (address.get("checkpoint_map") or {}).get("")
+    if pinned_root and not address.get("checkpoint_ns") and not address.get("checkpoint_id"):
+        config = {**config, "configurable": {**address, "checkpoint_id": pinned_root}}
     try:
         if include_subgraphs:
             try:

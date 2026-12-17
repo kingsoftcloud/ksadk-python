@@ -154,6 +154,14 @@ def fan_out_reviewers(state: AnalysisState):
 4. 查询 tool receipt,标记已成功的工具调用,避免重复检索、重复写文件、重复写报告。
 5. 只执行 checkpoint 之后的节点,并继续写入新的 checkpoint。
 
+会话历史保留对外的检查点 ID。LangGraph 使用已保存的原生检查点 ID 和线程恢复。如果记录里有线程但没有命名空间，即使当前运行已经进入子图，也从根图恢复。选中子图时，Runner 校验该任务当前的检查点，再从对应的根分支继续执行，保留已提交的答案和已完成的任务。其他分支产生的新会话轮次不影响本次恢复。如果所选子任务本身已推进到新的检查点，旧地址会被拒绝。再次中断时，等待提示和续接标识都指向实际暂停的分支。
+
+每次交互暂停都有自己的续接标识。调用 `ResumeRun` 重试同一次提交时，复用 `ResumeAttemptId`。已受理的请求会返回已有记录。对已使用的交互检查点换一个请求 ID 再提交，会收到 HTTP 409。普通历史快照仍按原有回放策略处理。
+
+如果非流式 `ResumeRun` 返回 `Data.status = "incomplete"`，请从 `Data.incomplete_details.ksadk_interrupt` 读取新的 `run_id`、`continuation_id`，作为下次请求的 `RunId`、`CheckpointId`。请为新回答使用新的 `ResumeAttemptId`。输入校验未通过时也要使用新返回的标识。选择子图后只能回答该子图正在等待的问题。
+
+直接调用 `stream_canonical_events` 恢复检查点时，传入 `checkpoint_resume=True`、原始 `run_id` 和新的 `invocation_id`。没有运行授权上下文时，Runner 将恢复事件的 `run_id` 设为本次 `invocation_id`。首个事件的 `source.native_run_id` 仍保留原运行 ID。
+
 ```python title="runner.py" {3-5} /[!code highlight]/
 async for update in graph.astream(
     None,

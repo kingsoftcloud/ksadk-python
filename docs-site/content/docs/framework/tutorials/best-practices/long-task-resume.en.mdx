@@ -154,6 +154,14 @@ This is the core of the demo. ResumeRun is not "run it again"; it is:
 4. Query tool receipts to mark already-succeeded tool calls, avoiding duplicate search, file writes, or report writes.
 5. Only run nodes after the checkpoint, and keep writing new checkpoints.
 
+Session history keeps the public checkpoint ID. LangGraph resumes from the saved native ID and thread. A saved thread without a namespace selects the root graph, even if the live run has entered a subgraph. For a child checkpoint, the runner verifies the task’s current checkpoint and continues its root branch with prior answers and completed tasks intact. A newer turn on another branch does not prevent resumption. If the selected child itself has advanced to a different checkpoint, the old address is rejected. Follow-up prompts and continuation IDs refer to the branch that actually paused.
+
+Each interaction pause has its own continuation. Reuse `ResumeAttemptId` when retrying the same `ResumeRun` submission to retrieve its receipt. A new attempt against an already used interaction checkpoint returns HTTP 409. Ordinary historical snapshots retain their existing replay policy.
+
+If a non-streaming `ResumeRun` returns `Data.status = "incomplete"`, read `run_id` and `continuation_id` from `Data.incomplete_details.ksadk_interrupt`. Pass them as `RunId` and `CheckpointId` with a fresh `ResumeAttemptId` for the next answer, including corrections after validation errors. When selecting a subgraph, address only pending interrupts in that subgraph.
+
+To resume a checkpoint directly with `stream_canonical_events`, pass `checkpoint_resume=True`, the original `run_id` and a new `invocation_id`. Without an active run authority, the runner uses the new invocation ID for the resumed events’ `run_id`. The opening event retains the original run ID in `source.native_run_id`.
+
 ```python title="runner.py" {3-5} /[!code highlight]/
 async for update in graph.astream(
     None,

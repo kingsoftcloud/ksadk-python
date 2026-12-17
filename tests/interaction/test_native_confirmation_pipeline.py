@@ -191,3 +191,33 @@ async def test_root_null_answer_is_consumed_by_the_canonical_runtime(tmp_path):
         assert calls == ["before"]
     finally:
         await runner.close()
+
+
+async def test_stale_handle_cannot_consume_the_next_occurrence_on_an_older_branch(tmp_path):
+    from copy import deepcopy
+
+    answers = []
+
+    def ask(state):
+        first = interrupt("confirm")
+        second = interrupt("confirm")
+        answers.append((first, second))
+        return {"answer": second}
+
+    runner, adapter, handle, first, _ = await start(tmp_path, ask)
+    try:
+        stale = deepcopy(handle)
+        events = await resume(adapter, handle, first, "accepted", "attempt-1")
+        second = next(e for e in events if isinstance(e, NativeInteractionRequested))
+        assert first.interaction_id != second.interaction_id
+        assert first._native_target["call_id"] == second._native_target["call_id"]
+        other = await adapter.start(StartRequest(input="new turn", user_id="u", session_id="s"))
+        assert [e async for e in adapter.stream(other)][-1].event_type == "run.interrupted"
+        rejected = await resume(adapter, stale, first, "stale", "retry-1")
+        assert not answers
+        assert rejected[-1].event_type == "run.failed"
+        completed = await resume(adapter, handle, second, "confirmed", "attempt-2")
+        assert completed[-1].event_type == "run.completed"
+        assert answers == [("accepted", "confirmed")]
+    finally:
+        await runner.close()

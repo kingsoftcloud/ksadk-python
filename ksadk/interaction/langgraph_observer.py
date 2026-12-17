@@ -28,6 +28,9 @@ def collect_native_waits(snapshot: Any, *, depth: int = 0) -> list[NativeWait]:
     namespace = str((config.get("configurable") or {}).get("checkpoint_ns") or "")
     waits: list[NativeWait] = []
     for task in getattr(snapshot, "tasks", ()) or ():
+        # Explicit checkpoints also report the interrupts of finished tasks.
+        if getattr(task, "result", None) is not None:
+            continue
         nested = getattr(task, "state", None)
         children = collect_native_waits(nested, depth=depth + 1) if hasattr(nested, "tasks") else []
         waits.extend(children)

@@ -131,14 +131,10 @@ class _LangGraphCanonicalStreamMixin:
             context_schema=getattr(self._agent, "context_schema", None),
         )
 
-        config = await self._get_session_config(session_id)
-        if is_checkpoint_resume:
-            config = self._apply_checkpoint_resume_config(
-                config,
-                session_id=session_id,
-                checkpoint_ref=checkpoint_ref,
-                enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
-            )
+        config, root_interrupt, child_interrupt_ids = await self._graph_execution_config(
+            session_id, checkpoint_ref if is_checkpoint_resume else None,
+            resume_context=resume_context,
+        )
 
         if payload.pop("_ksadk_managed_takeover", False):
             from ksadk.events.run_authority import current_run_event_authority
@@ -152,8 +148,8 @@ class _LangGraphCanonicalStreamMixin:
             ):
                 raise ValueError("A2A_NATIVE_TAKEOVER_CONTEXT_REQUIRED")
             authority.require_session(session_id)
-            latest_config = {**config, "configurable": dict(config["configurable"])}
-            expected_checkpoint = latest_config["configurable"].pop("checkpoint_id")
+            expected_checkpoint = checkpoint_ref["checkpoint_id"]
+            latest_config = self._latest_checkpoint_config(config)
             latest, error = await self._read_graph_state(latest_config)
             latest_ref = self._checkpoint_ref_from_state(latest).get("langgraph", {})
             if error or latest_ref.get("checkpoint_id") != expected_checkpoint:
@@ -165,9 +161,7 @@ class _LangGraphCanonicalStreamMixin:
 
         if resume_context.get("submitted"):
             from ksadk.interaction.langgraph_observer import with_resume_observer
-            from ksadk.runners._langgraph_interactions import live_resume_config
 
-            config = await live_resume_config(self, config, resume_context)
             config, observer = with_resume_observer(
                 config, resume_context["submitted"], resume_context["attempt_key"]
             )
@@ -194,6 +188,7 @@ class _LangGraphCanonicalStreamMixin:
                 state,
                 payload_provided=resume_payload_provided,
                 interrupt_id=resume_interrupt_id,
+                child_interrupt_ids=child_interrupt_ids,
             )
             if is_checkpoint_resume
             else (Command(resume=state) if is_resume and not is_gateway_approval_resume else state)
@@ -203,12 +198,15 @@ class _LangGraphCanonicalStreamMixin:
         # Do this after preparing state so hooks, checkpoints and child/tool IDs
         # continue to receive the original invocation input.
         native_run_id = run_id
+        invocation_id = str(input_data.get("invocation_id") or "").strip()
         from ksadk.events.run_authority import current_run_event_authority
 
         authority = current_run_event_authority()
         if authority is not None:
             authority.require_session(session_id)
             run_id = authority.run_id
+        elif is_checkpoint_resume and invocation_id:
+            run_id = invocation_id
 
         # --- identity ---
         run_scope_id = stable_scope_id("langgraph", run_id, "$run")
@@ -228,7 +226,6 @@ class _LangGraphCanonicalStreamMixin:
         source_metadata: dict[str, Any] = {}
         if session_id:
             source_metadata["session_id"] = session_id
-        invocation_id = str(input_data.get("invocation_id") or "").strip()
         if invocation_id:
             source_metadata["invocation_id"] = invocation_id
         agent_id = str(input_data.get("agent_id") or "").strip()
@@ -293,13 +290,12 @@ class _LangGraphCanonicalStreamMixin:
             return
 
         # --- build adapter context ---
-        adapter_checkpoint_ref: dict[str, Any] | None = None
-        if checkpoint_ref:
-            adapter_checkpoint_ref = dict(checkpoint_ref)
-            adapter_checkpoint_ref.setdefault("checkpoint_ns", "")
-
+        # The input checkpoint names the source of this run. Only publish
+        # a continuation after reading the root that actually interrupted.
         publication_epoch = authority.publication_epoch if authority is not None else None
-        if is_checkpoint_resume and resume_payload_provided:
+        # Replaying without a new instruction also reuses native task IDs.
+        # Managed takeovers already carry the authority's publication epoch.
+        if is_checkpoint_resume and (resume_payload_provided or authority is None):
             publication_epoch = stable_item_id(
                 "langgraph",
                 publication_epoch or run_id,
@@ -312,7 +308,6 @@ class _LangGraphCanonicalStreamMixin:
             run_id=run_id,
             graph_run_id=native_run_id,
             initial_seq=1,
-            checkpoint_ref=adapter_checkpoint_ref,
             publication_epoch=publication_epoch,
         )
         from ksadk.events.adapters._langgraph_model_tasks import NativeModelTasks
@@ -465,55 +460,60 @@ class _LangGraphCanonicalStreamMixin:
             )
 
             waiting = []
-            if observer is not None and is_invalid_resume(exc):
-                resume_context = {
-                    **resume_context,
-                    "consumed": [
-                        outcome.interaction_id
-                        for outcome in observer.outcomes()
-                        if outcome.status == "consumed"
-                    ],
-                }
-                # Only a native validator rejection makes this a correctable
-                # wait. A later business error can coexist with other pending
-                # branches; their waits must not hide that real failure.
-                # Read the persisted root before confirming a rejected branch.
-                waiting = await persisted_interactions(
-                    self, config, adapter_context, run_scope_id, run_source, resume_context
-                )
             progress = submission_progress(adapter_context, run_scope_id, run_source, observer)
             if progress is not None:
                 yield progress
-                if (
+            if is_invalid_resume(exc) and (
+                progress is not None or (is_checkpoint_resume and resume_payload_provided)
+            ):
+                # ResumeRun submits a free-text answer without a native observer.
+                # A validator rejection must return a fresh, correctable wait,
+                # pinned to the same branch even if the thread head has moved.
+                if progress is not None:
+                    resume_context = {
+                        **resume_context,
+                        "consumed": [
+                            outcome.interaction_id
+                            for outcome in progress._outcomes
+                            if outcome.status == "consumed"
+                        ],
+                    }
+                waiting = await persisted_interactions(
+                    self, config, adapter_context, run_scope_id, run_source, resume_context,
+                    root_interrupt=root_interrupt, rejected=True,
+                )
+            if waiting and (
+                progress is None or (
                     any(outcome.status == "rejected" for outcome in progress._outcomes)
                     and all(
                         outcome.status in {"consumed", "rejected"} for outcome in progress._outcomes
                     )
-                    and waiting
-                ):
-                    for event in waiting:
-                        yield event
-                    yield RunInterrupted(
-                        schema_version=2,
-                        event_id=stable_event_id(
-                            "langgraph",
-                            run_scope_id,
-                            run_item_id,
-                            "run.interrupted",
-                            "validation",
-                            observer.attempt_key,
-                            0,
-                        ),
-                        seq=adapter_context.allocate_placeholder_seq(),
-                        timestamp=_time.time(),
-                        run_id=run_id,
-                        scope_id=run_scope_id,
-                        source=run_source,
-                        status="interrupted",
-                        reason="input_response_invalid",
-                        interaction_id=waiting[-1].interaction_id,
-                    )
-                    return
+                )
+            ):
+                for event in waiting:
+                    yield event
+                yield RunInterrupted(
+                    schema_version=2,
+                    event_id=stable_event_id(
+                        "langgraph",
+                        run_scope_id,
+                        run_item_id,
+                        "run.interrupted",
+                        "validation",
+                        observer.attempt_key if observer is not None else invocation_id or run_id,
+                        0,
+                    ),
+                    seq=adapter_context.allocate_placeholder_seq(),
+                    timestamp=_time.time(),
+                    run_id=run_id,
+                    scope_id=run_scope_id,
+                    source=run_source,
+                    status="interrupted",
+                    reason="input_response_invalid",
+                    interaction_id=waiting[-1].interaction_id,
+                    continuation_id=waiting[0].continuation_id,
+                )
+                return
             from ksadk.common.diagnostics import safe_exception_locations
 
             logger.error("LangGraph execution failed; locations=%s", safe_exception_locations(exc))
@@ -567,7 +567,8 @@ class _LangGraphCanonicalStreamMixin:
             yield progress
         if was_interrupted:
             events = await persisted_interactions(
-                self, config, adapter_context, run_scope_id, run_source, resume_context
+                self, config, adapter_context, run_scope_id, run_source, resume_context,
+                root_interrupt=root_interrupt,
             )
             if not events:
                 raise RuntimeError("Native interrupt has no persisted waiting task")
@@ -580,6 +581,7 @@ class _LangGraphCanonicalStreamMixin:
                         "seq": adapter_context.allocate_placeholder_seq(),
                         "timestamp": _time.time(),
                         "interaction_id": events[-1].interaction_id,
+                        "continuation_id": events[0].continuation_id,
                     }
                 )
                 yield interrupted_event
@@ -635,8 +637,7 @@ class _LangGraphCanonicalStreamMixin:
 
             completed = NativeCheckpointCompleted(**completed.model_dump())
             expected = config.get("configurable") or {}
-            latest = {**config, "configurable": dict(expected)}
-            latest["configurable"].pop("checkpoint_id", None)
+            latest = self._latest_checkpoint_config(config)
             try:
                 async with asyncio.timeout(session_db_budget().checkpoint_read_operation_seconds):
                     snapshot, error = await self._read_graph_state(latest)

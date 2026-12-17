@@ -34,7 +34,7 @@ from collections.abc import Callable
 from enum import Enum
 from typing import Any, AsyncIterator, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from ksadk.events.runtime_event import RuntimeEvent
 from ksadk.kernel.contracts import (
@@ -99,6 +99,7 @@ class ResumeTarget(BaseModel):
 
     kind: Literal["invocation_id", "thread_id", "checkpoint_id"]
     id: str
+    _langgraph_checkpoint_ref: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
 class ResumePayload(BaseModel):
