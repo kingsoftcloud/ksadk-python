@@ -66,8 +66,12 @@ async def main():
                         if config.get("output_observed_file") and event.HasField("artifact_update"):
                             if any(part.text == "partial-before-crash"
                                    for part in event.artifact_update.artifact.parts):
-                                Path(config["output_observed_file"]).write_text(
-                                json.dumps(events))
+                                # The parent treats existence as a signal to read the
+                                # complete stream prefix and kill the worker group.
+                                observed = Path(config["output_observed_file"])
+                                pending = observed.with_suffix(".tmp")
+                                pending.write_text(json.dumps(events))
+                                pending.replace(observed)
                         if config.get("disconnect_after_task") and event.HasField("task"):
                             break
                 assert events
