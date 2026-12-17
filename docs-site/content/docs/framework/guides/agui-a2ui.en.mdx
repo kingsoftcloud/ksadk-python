@@ -144,6 +144,8 @@ uv run --extra langgraph --extra agui python -m scripts.demo_session_recovery \
 3. Refresh at the second approval. Only that request should be actionable. Reject the summary and verify the reply confirms the saved receipt.
 4. Reopen the conversation and load older messages. Check for one write, one final reply and one user input. Rejecting the first approval in a fresh conversation should produce zero writes. Ctrl+C removes the temporary storage.
 
+Each successive `interrupt()` in the same LangGraph node has its own `interaction_id`. Submit the ID of the current request even when two forms look identical.
+
 During an approval wait the interaction owns its companion `run.interrupted` event
 with an `interaction_id`. Reuse the same request identity and idempotency key when
 retrying a decision. A rejection may result in a final answer. Confirm cancellation

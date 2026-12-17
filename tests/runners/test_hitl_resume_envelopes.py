@@ -100,3 +100,51 @@ def test_approval_response_alias_retains_target(key):
             "value": value,
         }
     ) == {"selected": value}
+
+
+@pytest.mark.asyncio
+async def test_sequential_forms_resume_only_the_current_public_id():
+    from ksadk.events.canonical import InteractionRequested
+
+    def twice(state):
+        prompt = {"kind": "approval", "tool_name": "review"}
+        return {"a": interrupt(prompt), "b": interrupt(prompt)}
+
+    builder = StateGraph(_State)
+    builder.add_node("review", twice)
+    builder.add_edge(START, "review")
+    builder.add_edge("review", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+    runner = LangGraphRunner(SimpleNamespace(entry_point="agent.py", agent_variable="agent"), ".")
+    runner._agent = graph
+
+    async def turn(public_id=None, answer=None):
+        payload = {"session_id": "sequential", "run_id": "review-run", "input": "review"}
+        if public_id:
+            payload.update(
+                resume=True,
+                input={
+                    "type": "ksadk_resume",
+                    "interrupt_id": public_id,
+                    "value": answer,
+                },
+            )
+        events = [event async for event in runner.stream_canonical_events(payload)]
+        return [e.interaction_id for e in events if isinstance(e, InteractionRequested)]
+
+    first_edit = {
+        "decisions": [{"type": "edit", "edited_action": {"name": "review", "args": {"n": 1}}}]
+    }
+    second_edit = {
+        "decisions": [{"type": "edit", "edited_action": {"name": "review", "args": {"n": 2}}}]
+    }
+    (first,) = await turn()
+    (second,) = await turn(first, first_edit)
+    assert second != first
+    with pytest.raises(ValueError):
+        await turn(first, first_edit)
+    assert await turn(second, second_edit) == []
+    state = await graph.aget_state({"configurable": {"thread_id": "sequential"}})
+    assert state.values["a"] == first_edit
+    assert state.values["b"] == second_edit
+    assert not state.next

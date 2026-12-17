@@ -140,6 +140,8 @@ uv run --extra langgraph --extra agui python -m scripts.demo_session_recovery \
 4. 重新打开会话并加载更早的消息。应只有一次工具写入、一条最终回复和一条用户输入。
    另开新对话直接拒绝首次审批，应没有写入。按 Ctrl+C 退出后清除本次临时目录。
 
+同一 LangGraph 节点连续调用 `interrupt()` 时，每次等待都有独立的 `interaction_id`。即使表单内容相同，也要用当前请求的 ID 提交，避免重复使用上一张表单的决定。
+
 交互等待期间，带 `interaction_id` 的 `run.interrupted` 由对应审批接管。处理重复回执时
 保持原请求身份和幂等键。审批拒绝后可继续生成回复，取消则以运行的取消事件为准。
 此示例只验证浏览器重连。跨进程恢复仍需单独验证会话存储和框架 checkpoint。

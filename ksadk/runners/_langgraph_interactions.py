@@ -70,6 +70,119 @@ async def live_resume_config(runner, config, resume_context):
     return latest
 
 
+async def wait_positions(runner, snapshot, waits):
+    """按任务读取已持久化的 resume 序列；相同工具和参数也可能是两次等待。"""
+
+    positions = {}
+    wanted = {wait.task_id for wait in waits}
+
+    async def visit(state):
+        tasks = getattr(state, "tasks", ())
+        local = [task.id for task in tasks if task.id in wanted]
+        if local:
+            saved = await runner._agent.checkpointer.aget_tuple(state.config)
+            if saved is None:
+                raise ValueError("Native interaction checkpoint is unavailable")
+            for task_id, channel, value in saved.pending_writes or ():
+                if channel == "__resume__" and task_id in local and isinstance(value, list):
+                    positions[task_id] = len(value)
+        for task in tasks:
+            if hasattr(task.state, "tasks"):
+                await visit(task.state)
+
+    if wanted:
+        await visit(snapshot)
+    return positions
+
+
+def checkpoint_wait_id(root, wait, position=0):
+    # 首次等待保留已有 ID，后续等待加入同一任务中 interrupt 的序号。
+    suffix = (str(position),) if position else ()
+
+    return stable_item_id(
+        "langgraph",
+        str(root["thread_id"]),
+        "wait",
+        str(root["checkpoint_id"]),
+        wait.task_id,
+        wait.interrupt.native_id,
+        *suffix,
+    )
+
+
+async def resolve_form_resume(runner, config, envelope, session_id, targets=None):
+    value = runner._unwrap_resume_value(envelope)
+    if not isinstance(envelope, dict) or envelope.get("type") not in {
+        "ksadk_resume",
+        "ksadk.approval_response",
+    }:
+        return value
+    public_id = (
+        envelope.get("interrupt_id") or envelope.get("approval_request_id") or envelope.get("id")
+    )
+    if not public_id or envelope.get("value") is None:
+        return value
+    snapshot, error = await runner._read_graph_state(config, include_subgraphs=True)
+    root = (getattr(snapshot, "config", {}) or {}).get("configurable") or {}
+    if (
+        not error
+        and root.get("checkpoint_id")
+        and root.get("thread_id") == config["configurable"]["thread_id"]
+    ):
+        waits = collect_native_waits(snapshot)
+        positions = await wait_positions(runner, snapshot, waits)
+        matches = [
+            wait
+            for wait in waits
+            if public_id
+            in (
+                checkpoint_wait_id(root, wait, positions.get(wait.task_id, 0)),
+                wait.interrupt.native_id,
+            )
+        ]
+        if not matches and str(public_id).startswith("item_"):
+            # 旧卡使用原始运行 ID 生成。只用当前会话、同一 checkpoint 的原始事件重建映射。
+            from ksadk.events.canonical import InteractionRequested
+            from ksadk.events.run_authority import current_run_event_authority
+
+            authority = current_run_event_authority()
+            if authority is not None:
+                events = await authority.list(session_id)
+                runs = {
+                    e.run_id
+                    for e in events
+                    if isinstance(e, ContinuationCreated)
+                    and e.ref.get("checkpoint_id") == root["checkpoint_id"]
+                    and e.ref.get("thread_id") == root["thread_id"]
+                }
+                for e in events:
+                    if (
+                        isinstance(e, InteractionRequested)
+                        and e.run_id in runs
+                        and e.interaction_id == public_id
+                    ):
+                        matches.extend(
+                            wait
+                            for wait in waits
+                            if not positions.get(wait.task_id)
+                            and stable_item_id(
+                                "langgraph",
+                                e.run_id,
+                                "wait",
+                                wait.interrupt.native_id,
+                                wait.task_id,
+                                "0",
+                            )
+                            == public_id
+                        )
+        if len(matches) == 1:
+            wait = matches[0]
+            if targets is not None and wait.interrupt.kind == "approval":
+                targets[public_id] = {"task_id": wait.task_id}
+            return {wait.interrupt.native_id: envelope["value"]}
+    raise ValueError("表单已失效或不属于当前会话，请重新发起交互")
+
+
 async def persisted_interactions(runner, config, context, scope_id, source, resume_context):
     # Explicit checkpoint IDs select history. Read the latest root after the
     # invocation has drained, otherwise a resumed parent can still appear to
@@ -132,6 +245,7 @@ async def persisted_interactions(runner, config, context, scope_id, source, resu
     prior = resume_context.get("pending", {})
     consumed = set(resume_context.get("consumed", ()))
     events: list[Any] = [continuation]
+    positions = await wait_positions(runner, snapshot, waits)
     for wait in waits:
         native = wait.interrupt
         previous = next(
@@ -148,9 +262,7 @@ async def persisted_interactions(runner, config, context, scope_id, source, resu
         public_id = (
             previous[0]
             if previous and previous[0] not in consumed
-            else stable_item_id(
-                "langgraph", context.run_id, "wait", native.native_id, wait.task_id, str(generation)
-            )
+            else checkpoint_wait_id(root, wait, positions.get(wait.task_id, 0))
         )
         requested_at = (
             previous[1]["requested_at"] if previous and previous[0] == public_id else time.time()

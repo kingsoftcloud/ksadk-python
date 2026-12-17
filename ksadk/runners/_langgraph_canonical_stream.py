@@ -103,6 +103,7 @@ class _LangGraphCanonicalStreamMixin:
         payload = dict(input_data)
         resume_context = payload.pop("_ksadk_native_resume", {})
         observer = None
+        form_targets = {}
         run_id = str(
             payload.pop("run_id", None) or payload.pop("invocation_id", None) or ""
         ).strip()
@@ -175,7 +176,13 @@ class _LangGraphCanonicalStreamMixin:
         if is_checkpoint_resume:
             state = resume_value
         elif is_resume and not is_gateway_approval_resume:
-            state = self._unwrap_resume_value(resume_value)
+            from ksadk.runners._langgraph_interactions import resolve_form_resume
+
+            state = await resolve_form_resume(self, config, resume_value, session_id, form_targets)
+            if form_targets:
+                from ksadk.interaction.langgraph_observer import with_resume_observer
+
+                config, observer = with_resume_observer(config, form_targets, run_id)
         else:
             state = await self._prepare_new_turn_state(payload, session_id, history, config=config)
 
