@@ -51,9 +51,8 @@ class NativeLangGraphInteractionMixin:
         expected = {key: str(ref.get(key) or framework_ref.get(key) or "") for key in (
             "thread_id", "checkpoint_ns", "checkpoint_id",
         )}
-        address = {key: expected[key] for key in ("thread_id", "checkpoint_ns")}
         snapshot, error = await self._runner._read_graph_state(
-            {"configurable": address}, include_subgraphs=True,
+            {"configurable": expected}, include_subgraphs=True,
         )
         root = (getattr(snapshot, "config", {}) or {}).get("configurable") or {}
         if error or any(str(root.get(key) or "") != expected[key]
@@ -104,17 +103,18 @@ class NativeLangGraphInteractionMixin:
         for wait in waits:
             native = wait.interrupt
 
-            scoped_id = checkpoint_wait_id(root, wait, positions.get(wait.task_id, 0))
-            matches = [(scoped_id, 0)] if scoped_id in unresolved else []
-            for generation in range(count + 1):
+            position = positions.get(wait.task_id, 0)
+            scoped_id = checkpoint_wait_id(root, wait, position)
+            matches = [(scoped_id, position)] if scoped_id in unresolved else []
+            if position <= count:
                 public_id = stable_item_id(
                     "langgraph", handle.run_id, "wait", native.native_id,
-                    wait.task_id, str(generation),
+                    wait.task_id, str(position),
                 )
                 if public_id in unresolved:
-                    matches.append((public_id, generation))
+                    matches.append((public_id, position))
             # Older approval records kept the native id in their call_id.
-            if not matches:
+            if not matches and not position:
                 matches = [(key, 0) for key, request in unresolved.items()
                            if request.interaction_kind == "approval"
                            and getattr(request.request, "call_id", None) == native.native_id]
@@ -135,6 +135,8 @@ class NativeLangGraphInteractionMixin:
                 "task_namespace": wait.task_namespace, "generation": generation,
                 "requested_at": request.timestamp,
             }
+            if public_id != scoped_id:
+                target["legacy_wait_position"] = position
             if native.kind == "approval":
                 from ksadk.interaction.langgraph_approval import approval_contract
 
@@ -188,7 +190,10 @@ class NativeLangGraphInteractionMixin:
         if request is not None and handle.native_ref.get("native_waits"):
             from ksadk.runtime.adapter import RESUME_START_REQUEST_NATIVE_KEY
 
-            handle.native_ref[RESUME_START_REQUEST_NATIVE_KEY] = request.model_dump(mode="python")
+            # ResumeRun supplies a new invocation. Only direct interaction
+            # submissions need the original request as their fallback.
+            if RESUME_START_REQUEST_NATIVE_KEY not in handle.native_ref:
+                handle.native_ref[RESUME_START_REQUEST_NATIVE_KEY] = request.model_dump(mode="python")
         return await super().resume(handle, target, payload)
 
     def _original_start_fact(self, handle):

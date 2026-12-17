@@ -471,9 +471,10 @@ async def _resume_runtime_handle(
     if not run_id or not checkpoint_id:
         raise ValueError("checkpoint resume requires run_id and checkpoint_id")
 
+    native_ref = _persisted_resume_native_ref(resume_input)
+    target = _resume_target(resume_input, native_ref)
     handle = executor.find_handle(launch_context.runtime_type, run_id, session_id)
     if handle is None:
-        native_ref = _persisted_resume_native_ref(resume_input)
         native_ref.update({"agent_id": request.agent_id, "user_id": request.user_id})
         handle = RunHandle(
             run_id=run_id,
@@ -486,7 +487,6 @@ async def _resume_runtime_handle(
     else:
         handle.native_ref[RESUME_START_REQUEST_NATIVE_KEY] = request.model_dump(mode="python")
 
-    target = _resume_target(resume_input)
     instruction = str(resume_input.get("resume_instruction") or "").strip()
     payload = (
         ResumePayload(kind="free_text", data=instruction)
@@ -496,14 +496,19 @@ async def _resume_runtime_handle(
     return await executor.resume(handle, target, payload)
 
 
-def _resume_target(resume_input: Mapping[str, Any]) -> ResumeTarget:
+def _resume_target(resume_input: Mapping[str, Any], runtime_ref: Mapping[str, Any]) -> ResumeTarget:
     framework = str(resume_input.get("framework") or "").strip().lower()
-    framework_ref = resume_input.get("framework_ref")
-    runtime_ref = _runtime_ref_from_projection(framework, framework_ref)
-    checkpoint_id = str(resume_input.get("checkpoint_id") or "").strip()
     run_id = str(resume_input.get("run_id") or "").strip()
     if framework == "langgraph":
-        return ResumeTarget(kind="checkpoint_id", id=checkpoint_id)
+        # The public ID remains in session history. The adapter validates and
+        # restores the native ID from the authorized checkpoint projection.
+        target = ResumeTarget(kind="checkpoint_id", id=runtime_ref["checkpoint_id"])
+        target._langgraph_checkpoint_ref = {
+            key: runtime_ref[key]
+            for key in ("thread_id", "checkpoint_ns", "checkpoint_id")
+            if key in runtime_ref
+        }
+        return target
     if framework == "codex":
         thread_id = str(runtime_ref.get("thread_id") or runtime_ref.get("resume_thread_id") or "")
         return ResumeTarget(kind="thread_id", id=thread_id or run_id)
@@ -518,8 +523,12 @@ def _persisted_resume_native_ref(resume_input: Mapping[str, Any]) -> dict[str, A
     normalized_ref = dict(framework_ref) if isinstance(framework_ref, Mapping) else {}
     native_ref = _runtime_ref_from_projection(framework, normalized_ref)
     native_ref["framework_ref"] = normalized_ref
-    if checkpoint_id:
+    if framework == "langgraph":
+        checkpoint_id = str(native_ref.get("checkpoint_id") or checkpoint_id).strip()
+        native_ref["checkpoint_id"] = checkpoint_id
+    elif checkpoint_id:
         native_ref.setdefault("checkpoint_id", checkpoint_id)
+    if checkpoint_id:
         native_ref.setdefault("known_checkpoint_ids", [checkpoint_id])
     return native_ref
 
@@ -848,6 +857,8 @@ def _selected_output_text(projection: RunProjection, completed: RunCompleted) ->
 
 @transient_skill_connection
 async def invoke_runtime_conversation_once(
+    *,
+    return_interrupt: bool = False,
     **kwargs: Any,
 ) -> tuple[str, dict[str, Any]]:
     """Collect one RuntimeExecutor turn for non-streaming protocol responses."""
@@ -856,9 +867,12 @@ async def invoke_runtime_conversation_once(
     output_text = ""
     usage: dict[str, Any] = {}
     metadata: dict[str, Any] = {}
-    completed = False
+    finished = False
     timing: dict[str, Any] = {}
     result_fields: dict[str, Any] = {}
+    if return_interrupt:
+        kwargs["_include_control_events"] = True
+    interactions: dict[str, Any] = {}
     async for event in iter_runtime_conversation_semantic_events(**kwargs):
         event_type = event.get("type")
         if event_type == "started":
@@ -867,7 +881,7 @@ async def invoke_runtime_conversation_once(
             delta = str(event.get("delta") or "")
             output_text = delta if event.get("replace") else output_text + delta
         elif event_type == "completed":
-            completed = True
+            finished = True
             session_id = str(event.get("session_id") or session_id)
             output_text = str(event.get("output_text") or output_text)
             usage = dict(event.get("usage") or {})
@@ -878,9 +892,26 @@ async def invoke_runtime_conversation_once(
             raise RuntimeError(str(event.get("message") or "Agent 运行失败"))
         elif event_type == "cancelled":
             raise asyncio.CancelledError
+        elif event_type == "interaction" and return_interrupt:
+            interactions[event["interaction_id"]] = event["request"]
         elif event_type == "interrupt":
-            raise RuntimeError("runtime input is required before this run can complete")
-    if not completed:
+            if not return_interrupt:
+                raise RuntimeError("runtime input is required before this run can complete")
+            # A second wait is a normal outcome of ResumeRun. Drain the stream
+            # and return only the public identifiers for the next submission.
+            info = dict(event.get("interrupt_info") or {})
+            for key in ("run_id", "continuation_id", "interaction_id"):
+                if event.get(key):
+                    info[key] = event[key]
+            request = interactions.get(info.get("interaction_id"))
+            if request and request.get("request_type") == "structured_input":
+                info.update(prompt=request.get("prompt"), schema=request.get("schema"))
+            finished = True
+            result_fields = {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "approval_required", "ksadk_interrupt": info},
+            }
+    if not finished:
         raise RuntimeError("runtime did not produce a completed result")
     return session_id, {
         "output_text": output_text,

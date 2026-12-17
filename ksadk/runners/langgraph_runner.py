@@ -25,6 +25,7 @@ from ksadk.runners._langgraph_fresh_turn import fresh_memory_input, fresh_user_c
 from ksadk.runners._langgraph_output import extract_output
 from ksadk.runners._langgraph_runner_streams import _LangGraphStreamMixin
 from ksadk.runners._langgraph_state_reader import (
+    RootInterrupt,
     interrupt_info_from_state,
     known_subgraph_namespaces,
     read_graph_state,
@@ -505,8 +506,9 @@ class LangGraphRunner(
             or (langgraph_ref.get("checkpoint_ns") if isinstance(langgraph_ref, Mapping) else "")
             or ""
         ).strip()
-        if checkpoint_ns:
-            configurable["checkpoint_ns"] = checkpoint_ns
+        # Explicit SQLite lookups reuse this config when rebuilding the parent
+        # map. The root namespace must be present even though its value is "".
+        configurable["checkpoint_ns"] = checkpoint_ns
         config = {"configurable": configurable}
 
         if callable(
@@ -777,6 +779,75 @@ class LangGraphRunner(
         """当前图里真实存在的子图 namespace 集合（无法探测时返回空集）。"""
         return known_subgraph_namespaces(self._agent)
 
+    async def _graph_execution_config(
+        self,
+        session_id: str,
+        checkpoint_ref: dict[str, Any] | None,
+        *,
+        resume_context: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], RootInterrupt | None, frozenset[str] | None]:
+        config = await self._get_session_config(session_id)
+        if checkpoint_ref is not None:
+            config = self._apply_checkpoint_resume_config(
+                config,
+                session_id=session_id,
+                checkpoint_ref=checkpoint_ref,
+                enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
+            )
+        address = config["configurable"]
+        child_interrupt_ids = None
+        if resume_context and resume_context.get("submitted"):
+            from ksadk.runners._langgraph_interactions import native_resume_root
+
+            root_id = await native_resume_root(self, config, resume_context)
+        elif checkpoint_ref is None:
+            return config, None, None
+        elif namespace := address["checkpoint_ns"]:
+            # A child namespace includes its parent task ID. Verify the head of
+            # that exact task, even when the thread has moved to another turn.
+            child, error = await self._read_graph_state(self._latest_checkpoint_config(config))
+            saved = (getattr(child, "config", None) or {}).get("configurable") or {}
+            checkpoints = saved.get("checkpoint_map") or {}
+            if (
+                error
+                or any(
+                    saved.get(key) != address[key]
+                    for key in ("thread_id", "checkpoint_ns", "checkpoint_id")
+                )
+                or not checkpoints.get("")
+                or checkpoints.get(namespace) != address["checkpoint_id"]
+            ):
+                raise ValueError(
+                    "Cannot resolve the saved LangGraph subgraph checkpoint"
+                ) from error
+
+            root_id = checkpoints[""]
+            child_interrupt_ids = frozenset(i.id for i in getattr(child, "interrupts", ()))
+        else:
+            # A root waiting on a child may also have completed parallel tasks.
+            # Keep ordinary (non-waiting) time travel on its explicit snapshot.
+            root, error = await self._read_graph_state(config)
+            if error:
+                raise ValueError("Cannot read the saved LangGraph checkpoint") from error
+            root_id = address["checkpoint_id"] if getattr(root, "interrupts", ()) else None
+            if root_id and not any(
+                task.interrupts and task.result is None for task in root.tasks
+            ):
+                # Historical snapshots retain interrupts after their tasks
+                # commit. Reusing their writes would run successors again.
+                raise ValueError("LangGraph checkpoint is no longer waiting for input")
+
+        if root_id:
+            # Pin only the root. Explicit replay IDs (including child entries
+            # in checkpoint_map) discard resume writes and redo completed tasks.
+            address.pop("checkpoint_id")
+            address.update(checkpoint_ns="", checkpoint_map={"": root_id})
+
+        from langchain_core.runnables.config import merge_configs
+
+        interrupt = RootInterrupt()
+        return merge_configs(config, {"callbacks": [interrupt]}), interrupt, child_interrupt_ids
+
     def _apply_checkpoint_resume_config(
         self,
         config: dict[str, Any],
@@ -860,9 +931,27 @@ class LangGraphRunner(
         *,
         payload_provided: bool,
         interrupt_id: str,
+        child_interrupt_ids: frozenset[str] | None = None,
     ) -> Command | None:
         if not payload_provided:
             return None
+        if child_interrupt_ids is not None:
+            # The command runs at the root. Restrict both explicit IDs and
+            # LangGraph's 32-hex-key resume maps to the selected child.
+            addressed = isinstance(value, dict) and bool(value) and all(
+                isinstance(key, str) and re.fullmatch(r"[0-9a-f]{32}", key) for key in value
+            )
+            if interrupt_id and interrupt_id not in child_interrupt_ids:
+                raise ValueError("Interrupt does not belong to the selected subgraph")
+            if addressed:
+                allowed = {interrupt_id} if interrupt_id else child_interrupt_ids
+                if not value.keys() <= allowed:
+                    raise ValueError("Resume map does not belong to the selected subgraph")
+                return Command(resume=value)
+            if not interrupt_id and len(child_interrupt_ids) == 1:
+                (interrupt_id,) = child_interrupt_ids
+            if not interrupt_id:
+                raise ValueError("A single pending interrupt is required in the selected subgraph")
         resume_value = {interrupt_id: value} if interrupt_id else value
         return Command(resume=resume_value)
 
@@ -970,11 +1059,16 @@ class LangGraphRunner(
         return {}
 
     @staticmethod
-    def _latest_checkpoint_config(config: dict[str, Any]) -> dict[str, Any]:
-        """Select the newest state in a resumed thread, not the source checkpoint."""
+    def _latest_checkpoint_config(
+        config: dict[str, Any], interrupt: RootInterrupt | None = None
+    ) -> dict[str, Any]:
+        """Read the actual interrupted root, or the latest state after a completed turn."""
         latest_config = dict(config)
         configurable = dict(latest_config.get("configurable") or {})
         configurable.pop("checkpoint_id", None)
+        configurable.pop("checkpoint_map", None)
+        if interrupt and interrupt.checkpoint_id:
+            configurable["checkpoint_id"] = interrupt.checkpoint_id
         latest_config["configurable"] = configurable
         return latest_config
 
@@ -1421,14 +1515,9 @@ class LangGraphRunner(
             payload.get("platform_context"),
             context_schema=getattr(self._agent, "context_schema", None),
         )
-        config = await self._get_session_config(session_id)
-        if is_checkpoint_resume:
-            config = self._apply_checkpoint_resume_config(
-                config,
-                session_id=session_id,
-                checkpoint_ref=checkpoint_ref,
-                enforce_bound_thread=bool(self._invocation_identity_scope_ref()),
-            )
+        config, root_interrupt, child_interrupt_ids = await self._graph_execution_config(
+            session_id, checkpoint_ref if is_checkpoint_resume else None
+        )
 
         # 判断输入格式 / resume
         if is_checkpoint_resume:
@@ -1454,6 +1543,7 @@ class LangGraphRunner(
                         state,
                         payload_provided=resume_payload_provided,
                         interrupt_id=resume_interrupt_id,
+                        child_interrupt_ids=child_interrupt_ids,
                     ),
                     config=config,
                     context=native_context,
@@ -1486,7 +1576,7 @@ class LangGraphRunner(
             # A resume config names the historical input checkpoint. Read the
             # newly committed state in the same thread/namespace after execution.
             metadata = await self._latest_checkpoint_metadata(
-                self._latest_checkpoint_config(config)
+                self._latest_checkpoint_config(config, root_interrupt)
             )
             if metadata:
                 output["metadata"] = {**(output.get("metadata") or {}), **metadata}
@@ -1498,7 +1588,9 @@ class LangGraphRunner(
             if failure := tunnel_failure(e):
                 return {"output": failure.message, "metadata": failure.metadata}
             if "Interrupt" in type(e).__name__:
-                state, error = await self._read_graph_state(config, include_subgraphs=True)
+                state, error = await self._read_graph_state(
+                    self._latest_checkpoint_config(config, root_interrupt), include_subgraphs=True
+                )
                 if state is None:
                     # 图已经抛出 interrupt，但状态读不回来：这里必须显性失败，
                     # 不能返回空 interrupt_info，更不能伪装成正常完成。

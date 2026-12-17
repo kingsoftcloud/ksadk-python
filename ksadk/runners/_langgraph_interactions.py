@@ -38,19 +38,10 @@ def submission_progress(context, scope_id, source, observer):
     return event
 
 
-async def live_resume_config(runner, config, resume_context):
-    """Resume the verified latest wait, rather than fork a historical replay.
-
-    LangGraph replays successful parallel tasks when an explicit historical
-    checkpoint ID is supplied. Check the saved identity against the latest
-    root and its actual leaf tasks before using the public live-resume API.
-    This is limited to SDK-owned interaction submissions; time travel keeps
-    its explicit checkpoint and existing semantics.
-    """
+async def native_resume_root(runner, config, resume_context):
+    """Validate the submitted tasks at the root that published the wait."""
     expected = config.get("configurable") or {}
-    latest = {**config, "configurable": dict(expected)}
-    latest["configurable"].pop("checkpoint_id", None)
-    snapshot, error = await runner._read_graph_state(latest, include_subgraphs=True)
+    snapshot, error = await runner._read_graph_state(config, include_subgraphs=True)
     root = (getattr(snapshot, "config", {}) or {}).get("configurable") or {}
     if (
         error
@@ -61,13 +52,21 @@ async def live_resume_config(runner, config, resume_context):
         )
     ):
         raise ValueError("Native interaction checkpoint changed; reconciliation is required")
-    waits = {(wait.task_id, wait.interrupt.native_id) for wait in collect_native_waits(snapshot)}
-    if any(
-        (target["task_id"], target["call_id"]) not in waits
-        for target in resume_context["submitted"].values()
-    ):
-        raise ValueError("Native interaction is no longer waiting at its recorded task")
-    return latest
+    waits = collect_native_waits(snapshot)
+    positions = await wait_positions(runner, snapshot, waits)
+    pending = {(wait.task_id, wait.interrupt.native_id): wait for wait in waits}
+    for public_id, target in resume_context["submitted"].items():
+        wait = pending.get((target["task_id"], target["call_id"]))
+        if wait is None:
+            raise ValueError("Native interaction is no longer waiting at its recorded task")
+        # A node can call interrupt() twice with the same task and native ID.
+        # Legacy IDs are bound to their verified occurrence during restoration.
+        position = positions.get(wait.task_id, 0)
+        if target.get("legacy_wait_position") != position and (
+            public_id != checkpoint_wait_id(root, wait, position)
+        ):
+            raise ValueError("Native interaction is no longer waiting at its recorded occurrence")
+    return root["checkpoint_id"]
 
 
 async def wait_positions(runner, snapshot, waits):
@@ -183,12 +182,19 @@ async def resolve_form_resume(runner, config, envelope, session_id, targets=None
     raise ValueError("表单已失效或不属于当前会话，请重新发起交互")
 
 
-async def persisted_interactions(runner, config, context, scope_id, source, resume_context):
-    # Explicit checkpoint IDs select history. Read the latest root after the
-    # invocation has drained, otherwise a resumed parent can still appear to
-    # contain the old wait while its child is finishing a checkpoint write.
-    latest = {**config, "configurable": dict(config.get("configurable") or {})}
-    latest["configurable"].pop("checkpoint_id", None)
+async def persisted_interactions(
+    runner, config, context, scope_id, source, resume_context, *,
+    root_interrupt=None, rejected=False,
+):
+    # Drain first, then read the root LangGraph actually paused on. An older
+    # branch can advance inside a child without replacing the thread's head.
+    # A validator can reject an answer without emitting a new root interrupt.
+    # In that case the submitted wait still belongs to its original root.
+    latest = config
+    if (root_interrupt and root_interrupt.checkpoint_id) or (
+        not rejected and not resume_context.get("submitted")
+    ):
+        latest = runner._latest_checkpoint_config(config, root_interrupt)
     snapshot, error = await runner._read_graph_state(latest, include_subgraphs=True)
     if error:
         raise RuntimeError("Native interaction checkpoint could not be read") from error
@@ -226,6 +232,9 @@ async def persisted_interactions(runner, config, context, scope_id, source, resu
                 "metadata": {
                     **source.metadata,
                     "checkpoint": True,
+                    # A wait is a single decision. A follow-up publishes its own
+                    # continuation. Ordinary time-travel checkpoints are unchanged.
+                    "replay_allowed": False,
                     "capability": {
                         "backend": capability.get("Backend", "unknown"),
                         "scope": capability.get("Scope", "unknown"),
@@ -308,4 +317,4 @@ async def persisted_interactions(runner, config, context, scope_id, source, resu
     return events
 
 
-__all__ = ["live_resume_config", "persisted_interactions", "submission_progress"]
+__all__ = ["native_resume_root", "persisted_interactions", "submission_progress"]

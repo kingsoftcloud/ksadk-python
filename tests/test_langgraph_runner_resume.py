@@ -780,7 +780,7 @@ class _CheckpointResumeLatestStateAgent(_CheckpointResumeUpdatesAgent):
         self.state_configs = []
 
     async def aget_state(self, config):
-        self.state_configs.append(config)
+        self.state_configs.append((self.astream_events_called, config))
         checkpoint_id = (config.get("configurable") or {}).get("checkpoint_id")
         if checkpoint_id:
             return SimpleNamespace(values={"answer": "a,b"})
@@ -1013,29 +1013,28 @@ async def test_invoke_checkpoint_resume_uses_checkpoint_id_and_none_input():
 
 
 @pytest.mark.asyncio
-async def test_invoke_checkpoint_resume_preserves_checkpoint_namespace_when_present():
+@pytest.mark.parametrize("namespace", ["inner", "inner:1f2e3d4c-5b6a-4789-9abc-def012345678"])
+async def test_subgraph_resume_validates_task_head_and_pins_only_its_root(namespace):
     runner = _make_runner()
-    # 只有真实存在的子图 namespace 才允许透传（子图寻址语义）。
-    runner._agent.get_subgraphs = lambda: [("subgraph-ns", object())]
+    runner._agent.get_subgraphs = lambda: [("inner", object())]
+    ref = {"thread_id": "thread", "checkpoint_ns": namespace, "checkpoint_id": "child-id"}
+    checkpoints = {"": "root-id", namespace: "child-id"}
+    reads = []
 
+    def read(config):
+        reads.append(dict(config["configurable"]))
+        return SimpleNamespace(config={"configurable": {**ref, "checkpoint_map": checkpoints}})
+
+    runner._agent.get_state = read
     await runner.invoke(
-        {
-            "session_id": "sess-1",
-            "checkpoint_resume": True,
-            "framework_ref": {
-                "langgraph": {
-                    "thread_id": "tenant-a:agent-b:sess-1",
-                    "checkpoint_ns": "subgraph-ns",
-                    "checkpoint_id": "ckpt-123",
-                }
-            },
-        }
+        {"session_id": "sess-1", "checkpoint_resume": True, "framework_ref": {"langgraph": ref}}
     )
 
+    assert reads[0] == {"thread_id": "thread", "checkpoint_ns": namespace}
     assert runner._agent.last_ainvoke_config["configurable"] == {
-        "thread_id": "tenant-a:agent-b:sess-1",
-        "checkpoint_ns": "subgraph-ns",
-        "checkpoint_id": "ckpt-123",
+        "thread_id": "thread",
+        "checkpoint_ns": "",
+        "checkpoint_map": {"": "root-id"},
     }
 
 
@@ -1067,34 +1066,18 @@ async def test_invoke_checkpoint_resume_rejects_non_subgraph_namespace():
 
 
 @pytest.mark.asyncio
-async def test_invoke_checkpoint_resume_keeps_full_subgraph_task_namespace():
-    """真实运行时子图 ns 带 task 路径（inner:<task-id>）：必须原样保留。
-
-    get_subgraphs() 返回裸名 inner，但 checkpoint 真实地址是
-    inner:<task-id>；按裸名校验、保留完整 ns，恢复才能定位到 checkpoint。
-    """
+@pytest.mark.parametrize("checkpoints", [{}, {"": "root-id", "inner:task": "other-id"}])
+async def test_subgraph_resume_rejects_unresolved_path_before_invoking_graph(checkpoints):
     runner = _make_runner()
     runner._agent.get_subgraphs = lambda: [("inner", object())]
+    ref = {"thread_id": "thread", "checkpoint_ns": "inner:task", "checkpoint_id": "child-id"}
+    runner._agent.state_config = {"configurable": {**ref, "checkpoint_map": checkpoints}}
 
-    await runner.invoke(
-        {
-            "session_id": "sess-1",
-            "checkpoint_resume": True,
-            "framework_ref": {
-                "langgraph": {
-                    "thread_id": "tenant-a:agent-b:sess-1",
-                    "checkpoint_ns": "inner:1f2e3d4c-5b6a-4789-9abc-def012345678",
-                    "checkpoint_id": "ckpt-123",
-                }
-            },
-        }
-    )
-
-    assert runner._agent.last_ainvoke_config["configurable"] == {
-        "thread_id": "tenant-a:agent-b:sess-1",
-        "checkpoint_ns": "inner:1f2e3d4c-5b6a-4789-9abc-def012345678",
-        "checkpoint_id": "ckpt-123",
-    }
+    with pytest.raises(ValueError, match="subgraph checkpoint"):
+        await runner.invoke(
+            {"session_id": "sess-1", "checkpoint_resume": True, "framework_ref": {"langgraph": ref}}
+        )
+    assert runner._agent.last_ainvoke_config is None
 
 
 @pytest.mark.asyncio
@@ -1465,6 +1448,45 @@ async def test_stream_checkpoint_resume_uses_checkpoint_id_and_none_input():
 
 
 @pytest.mark.asyncio
+async def test_checkpoint_resume_events_belong_to_the_resume_invocation(tmp_path):
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import START, MessagesState, StateGraph
+    from langgraph.types import interrupt
+
+    def ask(state):
+        return {"messages": [("assistant", interrupt("answer"))]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("ask", ask)
+    builder.add_edge(START, "ask")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    runner = LangGraphRunner(SimpleNamespace(), str(tmp_path))
+    runner._agent = graph
+    try:
+        config = await runner._get_session_config("sess-1")
+        await graph.ainvoke({"messages": [("user", "question")]}, config)
+        saved = await graph.aget_state(config)
+        assert saved.interrupts
+        events = [
+            event
+            async for event in runner.stream_canonical_events({
+                "session_id": "sess-1",
+                "run_id": "original-run",
+                "invocation_id": "resume-attempt",
+                "checkpoint_resume": True,
+                "resume_payload_provided": True,
+                "framework_ref": {"langgraph": saved.config["configurable"]},
+                "input": "answer",
+            })
+        ]
+        assert events[-1].event_type == "run.completed"
+        assert {event.run_id for event in events} == {"resume-attempt"}
+        assert events[0].source.native_run_id == "original-run"
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
 async def test_stream_checkpoint_resume_uses_one_event_stream_and_persisted_answer():
     runner = _make_checkpoint_resume_updates_runner()
 
@@ -1519,11 +1541,12 @@ async def test_stream_checkpoint_resume_reads_latest_state_after_continuation():
     final = next(chunk for chunk in chunks if chunk["type"] == "final")
     assert final["output"] == "a,b,c"
     assert runner._agent.astream_events_called is True
-    assert runner._agent.state_configs
-    assert all(
-        "checkpoint_id" not in (config.get("configurable") or {})
-        for config in runner._agent.state_configs
-    )
+    reads = runner._agent.state_configs
+    assert [cfg["configurable"]["checkpoint_id"] for started, cfg in reads if not started] == [
+        "checkpoint-before"
+    ]
+    after = [cfg for started, cfg in reads if started]
+    assert after and all("checkpoint_id" not in cfg["configurable"] for cfg in after)
 
 
 @pytest.mark.asyncio

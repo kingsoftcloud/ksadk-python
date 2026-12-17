@@ -17,6 +17,7 @@ from ksadk.events.canonical import RunCompleted, RunStarted, SourceRef
 from ksadk.events.store import RuntimeEventStore
 from ksadk.runners.base_runner import BaseRunner
 from ksadk.runtime import RuntimeExecutor, RuntimeLaunchContext, RuntimeRegistry
+from ksadk.runtime.adapter import RunHandle
 from ksadk.runtime.framework_adapters import ADKRuntimeAdapter, LangGraphRuntimeAdapter
 from ksadk.runtime.runner_adapter import RunnerRuntimeAdapter
 from ksadk.server.api_models import AgentRunRequest, InlineData, Part
@@ -4354,7 +4355,22 @@ async def test_resume_run_rejects_expired_checkpoint(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_resume_run_action_reuses_checkpoint_and_records_resume(monkeypatch):
+@pytest.mark.parametrize(
+    ("native_checkpoint_id", "live_handle", "saved_address"),
+    [
+        ("ckpt-1", False, "subgraph"),
+        ("native-ckpt-1", False, "subgraph"),
+        ("native-ckpt-1", True, "subgraph"),
+        ("native-ckpt-1", True, "root"),
+        ("native-ckpt-1", True, "legacy"),
+        ("native-ckpt-1", True, "legacy-empty"),
+        ("native-ckpt-1", True, "legacy-null"),
+        ("native-ckpt-1", True, "legacy-subgraph"),
+    ],
+)
+async def test_resume_run_action_reuses_checkpoint_and_records_resume(
+    monkeypatch, native_checkpoint_id, live_handle, saved_address,
+):
     server_app_module = importlib.import_module("ksadk.server.app")
     conversation_runtime = importlib.import_module("ksadk.conversations.runtime")
     service = InMemorySessionService()
@@ -4365,15 +4381,40 @@ async def test_resume_run_action_reuses_checkpoint_and_records_resume(monkeypatc
     )
     monkeypatch.setattr(server_app_module, "resolve_session_service", lambda: service)
     server_app_module.set_runner(runner)
+    thread_id = "tenant:agent:sess-resume-action"
+    original_namespace = "child:original-task"
+    live_namespace = "child:newer-task"
+    if live_handle:
+        state = server_app_module.app.state.runtime
+        handle = RunHandle(
+            run_id="run-1",
+            session_id="sess-resume-action",
+            runtime_type="langgraph",
+            native_ref={
+                "agent_id": "demo-agent",
+                "user_id": "user-1",
+                "known_checkpoint_ids": [native_checkpoint_id, "newer-ckpt"],
+                "thread_id": thread_id,
+                "checkpoint_ns": live_namespace,
+            },
+        )
+        await state.executor.attach(state.launch_context, handle)
+    checkpoint_ref = {"checkpoint_id": native_checkpoint_id}
+    if saved_address in ("root", "subgraph"):
+        checkpoint_ref["thread_id"] = thread_id
+    elif saved_address == "legacy-empty":
+        checkpoint_ref["thread_id"] = ""
+    elif saved_address == "legacy-null":
+        checkpoint_ref["thread_id"] = None
+    if saved_address in ("subgraph", "legacy-subgraph"):
+        checkpoint_ref["checkpoint_ns"] = original_namespace
     await conversation_runtime.append_run_checkpoint_event(
         session_id="sess-resume-action",
         author="demo-agent",
         run_id="run-1",
         checkpoint_id="ckpt-1",
         framework="langgraph",
-        framework_ref={
-            "langgraph": {"thread_id": "tenant:agent:sess-resume-action", "checkpoint_id": "ckpt-1"}
-        },
+        framework_ref={"langgraph": checkpoint_ref},
         invocation_id="inv-1",
         metadata={
             "stage_key": "plan_research",
@@ -4410,7 +4451,11 @@ async def test_resume_run_action_reuses_checkpoint_and_records_resume(monkeypatc
     # auto-forwarded to the response metadata (only request_metadata.agentengine
     # is propagated). Assert the runner still receives run_id via the handle.
     assert runner.calls[-1]["checkpoint_resume"] is True
-    assert runner.calls[-1]["framework_ref"]["langgraph"]["checkpoint_id"] == "ckpt-1"
+    expected = dict(checkpoint_ref)
+    if saved_address.startswith("legacy"):
+        expected["thread_id"] = thread_id
+        expected.setdefault("checkpoint_ns", live_namespace)
+    assert runner.calls[-1]["framework_ref"]["langgraph"] == expected
     assert runner.calls[-1]["metadata"]["stage_key"] == "plan_research"
     assert runner.calls[-1]["metadata"]["stage_index"] == 1
     assert runner.calls[-1]["metadata"]["total_stages"] == 7
@@ -4422,6 +4467,7 @@ async def test_resume_run_action_reuses_checkpoint_and_records_resume(monkeypatc
     events = await service.get_events("sess-resume-action")
     resume_events = [event for event in events if event.event_type == "run_resume"]
     assert len(resume_events) == 1
+    assert resume_events[0].metadata["checkpoint_id"] == "ckpt-1"
     assert resume_events[0].metadata["resume_attempt_id"] == "resume-1"
 
 
