@@ -105,7 +105,7 @@ SHORT_HELP_MAP = {
     "openclaw": "OpenClaw 资源管理",
     "plugin": "插件验证、安装与启停管理",
     "run": "运行 Agent",
-    "studio": "打开独立 AgentKit Studio",
+    "studio": "打开 AgentKit Studio 官网下载页",
     "version": "Agent 版本管理",
     "web": "本地调试 Agent Invoke UI",
     "config": "项目配置与模型设置",
@@ -185,7 +185,7 @@ class ColoredHelpGroup(click.Group):
         _write_colored_help_row(formatter, "agentengine init", "初始化项目")
         _write_colored_help_row(formatter, "agentengine run", "运行 API Server")
         _write_colored_help_row(formatter, "agentengine web", "本地调试 Agent Invoke UI")
-        _write_colored_help_row(formatter, "agentengine studio", "独立 AgentKit Studio")
+        _write_colored_help_row(formatter, "agentengine studio", "AgentKit Studio 官网下载")
         _write_colored_help_row(formatter, "agentengine eval", "评测本地、A2A 或 Codex Agent")
         _write_colored_help_row(formatter, "agentengine evalset", "预览或上传 EvalSet 云端快照")
         _write_colored_help_row(formatter, "agentengine observe", "导出本地 Agent 观测数据")
@@ -409,7 +409,7 @@ def _register_commands():
 
 
 def _main():
-    # Desktop diagnostics and launches must not read or migrate a project.
+    # The Studio download link must not read or migrate a project.
     args = sys.argv[1:]
     if "studio" in args:
         # Click validates global flags normally. Only the studio path bypasses
@@ -474,7 +474,7 @@ def _main():
     except ImportError:
         pass
 
-    # Retain saved workspace settings for non-desktop CLI commands.
+    # Retain saved workspace settings for other CLI commands.
     from pathlib import Path
 
     from ksadk.project.configuration import WorkspaceConfiguration

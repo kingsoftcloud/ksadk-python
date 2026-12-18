@@ -185,7 +185,8 @@ def test_built_wheel_includes_only_shared_chat():
     with zipfile.ZipFile(wheels[-1]) as archive:
         names = set(archive.namelist())
     assert "ksadk/server/static/index.html" in names
-    assert "ksadk/cli/studio_desktop.py" in names
+    assert "ksadk/cli/cmd_studio.py" in names
+    assert not {"ksadk/cli/studio_desktop.py", "ksadk/cli/studio_install.py"} & names
     assert not any(name.startswith("ksadk/studio/") for name in names)
 
 
@@ -199,6 +200,8 @@ def test_built_sdist_includes_only_shared_chat():
         names = set(archive.getnames())
 
     assert any(name.endswith("/ksadk/server/static/index.html") for name in names)
+    assert any(name.endswith("/ksadk/cli/cmd_studio.py") for name in names)
+    assert not any(name.endswith(("/cli/studio_desktop.py", "/cli/studio_install.py")) for name in names)
     assert not any("/ksadk/studio/" in name for name in names)
 
 

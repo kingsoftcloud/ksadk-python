@@ -1,4 +1,4 @@
-"""Validate the installed Teams graph and generated Studio payload in release archives."""
+"""Validate the installed Teams graph and shared chat assets in release archives."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def test_archives_include_the_complete_teams_graph_and_python_companion(archives
         "ksadk/plugins/dsh_teams.py", "ksadk/plugins/dsh_home.py",
         "ksadk/plugins/execution_host.py",
         "ksadk/project/contracts.py", "ksadk/project/workspace.py",
-        "ksadk/cli/studio_desktop.py", "ksadk/cli/cmd_studio.py",
+        "ksadk/cli/cmd_studio.py",
         "ksadk/plugins/providers/bundles/ksadk-dsh-companion-host/index.mjs",
         "ksadk/plugins/providers/bundles/ksadk-dsh-companion-host/client.mjs",
     ):

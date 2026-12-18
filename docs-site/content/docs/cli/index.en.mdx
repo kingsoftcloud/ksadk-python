@@ -36,7 +36,7 @@ agentengine studio --help
 | `config` | manage model and project settings | yes |
 | `run` | run terminal loop or local API server | yes |
 | `web` | start local browser UI | yes |
-| `studio` | open the desktop application | yes |
+| `studio` | show the Studio download URL | yes |
 | `a2a` | expose A2A surfaces where configured | yes |
 | `replay` | read and project RuntimeEvent history | yes |
 | `mcp` | build or manage MCP resources | depends on target |
@@ -138,19 +138,14 @@ when an offline Runtime version is not explicitly locked.
 
 ### `agentengine studio`
 
-The development build opens [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) as a separate desktop application. Both CLI names use the same launcher. Use `ksadk web . --no-open` to debug a project on a server without a desktop.
+Run either command to print the official [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) download URL. In a local interactive desktop terminal, the CLI also tries to open the page in your browser. Install and launch the app manually.
 
 ```bash
-ksadk studio --doctor
-agentengine studio --version
-ksadk studio --install
 ksadk studio
-agentengine studio .
+agentengine studio
 ```
 
-Diagnostics run offline. The bare command requests activation. A path must exist and requires confirmation in a compatible app. The CLI waits for the desktop to confirm navigation. A timeout leaves the outcome unknown. Check the window before retrying.
-
-The legacy flags `--port`, `-p`, `--no-open`, `--env-file`, `--codex-proxy`, `--background-connection-ref` and `--background-e2b-domain` stop the command before activation. Keep an isolated `ksadk==0.8.10` environment for the previous browser service.
+The command takes no workspace or installer arguments. It leaves project files and credentials untouched. In CI, over SSH or without a browser, copy the printed URL. For local chat, run `ksadk web .` or `ksadk web . --no-open` on a headless server.
 
 ### `ksadk replay` / `agentengine replay`
 

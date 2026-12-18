@@ -2,35 +2,28 @@
 title: AgentKit Local Studio
 ---
 
-The development build opens [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) as a separate desktop application. Both CLI names use the same launcher. Use `ksadk web . --no-open` to debug a project on a server without a desktop.
-
-## Open a workspace
+Run either command to print the official [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) download URL. In a local interactive desktop terminal, the CLI also tries to open the page in your browser. Install and launch the app manually.
 
 ```bash
-ksadk studio --doctor
-agentengine studio --version
-ksadk studio --install
 ksadk studio
-agentengine studio .
+agentengine studio
 ```
 
-Diagnostics run offline. The bare command requests activation. A path must exist and requires confirmation in a compatible app. The CLI waits for the desktop to confirm navigation. A timeout leaves the outcome unknown. Check the window before retrying.
+The command takes no workspace or installer arguments. It leaves project files and credentials untouched. In CI, over SSH or without a browser, copy the printed URL. For local chat, run `ksadk web .` or `ksadk web . --no-open` on a headless server.
 
-The legacy flags `--port`, `-p`, `--no-open`, `--env-file`, `--codex-proxy`, `--background-connection-ref` and `--background-e2b-domain` stop the command before activation. Keep an isolated `ksadk==0.8.10` environment for the previous browser service.
+The old browser workbench and its service options are available in a separate environment with `ksadk==0.8.10`.
 
-## Installation and data transfer
+## Upgrade and rollback
 
-The supported targets are Apple Silicon with macOS 13 or newer and x64 Windows 11. Use an interactive local terminal. The installer checks the stable channel, platform, exact byte count, file digest and system signature. Missing metadata or a failed check stops installation. Use the official download address shown by `ksadk studio --doctor` to install a verified build and run diagnostics again. The desktop handles its own updates.
+Back up the legacy workspace and session storage. Finish pending approvals or forms in the original environment and retain that installation and a backup for review. The desktop app does not resume legacy tasks. Never run the same task in two versions or delete the state directory to clear a wait.
 
-Only the chosen local path goes to the desktop through a private request. No workspace configuration is loaded by the launcher. Review the path before accepting. Older desktop versions may require manual selection.
-
-For a recognized legacy workspace, review each draft before copying its name and description. The desktop displays conflicts and skips invalid files. Instructions, tools, credentials, accounts, builds, approvals, schedules, attachments and history stay in their original stores. Use the previous version against a backup to inspect them. Reopen the workspace to undo a copy while its new revision is unchanged.
+The SDK target `make build-frontend` updates the local chat UI only. See [Build and package](./build-and-package.mdx) and [Web UI source](./web-ui-source.mdx).
 
 ## Browser service reference for 0.8.10
 
 The following sections describe the previous SDK service. Desktop features and releases are maintained separately.
 
-## Create, build, and chat
+### Create, build, and chat
 
 In Studio's **Create Agent** flow, choose a runtime, template, and model profile, then provide the Agent name and task. The runtimes currently available for local creation and execution are:
 
@@ -50,7 +43,7 @@ agentengine web .
 
 For generated files, runtime entry-point conventions, and deployment paths, see [Create a project](../getting-started/quickstart.mdx), [Codex Managed Runtime](./managed-runtime.mdx), and [cloud deployment](./cloud-deployment.mdx).
 
-## Cloud deployment and lifecycle
+### Cloud deployment and lifecycle
 
 After a successful build, Studio can start deployment directly. It reuses AgentEngine's existing `CreateAgent`, `UpdateAgent`, status, and delete APIs instead of introducing a parallel deployment API:
 
@@ -64,7 +57,7 @@ Cloud targets combine Studio deployment receipts with Agents already present in 
 
 Ordinary chat is a foreground streaming request and does not require Background mode. Background sessions are reserved for tasks that must continue after the foreground connection closes. Conversations support incremental text, reasoning, tools, approvals, attachments, model selection, three approval levels, and Goal / Plan controls. There is no separate “Loop” mode in the composer.
 
-## Messaging channels and local Agent connections
+### Messaging channels and local Agent connections
 
 Studio ships the official Channel page in the KsADK wheel and activates it in the background after the Studio listener is ready. The first page does not wait for the DSH toolchain or the Channel service; a failed background activation only affects the Channels page. Set `KSADK_STUDIO_CHANNEL_DEFAULT=0` to disable the default activation.
 
@@ -74,24 +67,8 @@ ADK, LangGraph, and other high-code Agents can skip Studio and call `ksadk.conne
 
 See [Channel Connector](./channel-connector.mdx) for configuration, failure boundaries, and a code example.
 
-## Plugins and local automation in 0.8.5
+### Plugins and local automation in 0.8.5
 
 The Studio plugin page exposes two explicit host boundaries. A managed DSH toolchain owns DSH Bundle/Profile lifecycle operations, while official Codex plugins remain owned by Codex App Server. KsADK does not copy plugin implementations or present an arbitrary local directory as an installed capability.
 
 The **Automations** page and the Agent detail automation tab use Scheduler Lite for once, interval, cron, IANA timezone, run-now, and occurrence-history flows. Scheduling belongs to the current Studio process: stopping Studio stops 24x7 wakeups, and no cross-Pod high availability is implied. See [Plugins and automations](./plugins-and-automations.mdx) for the complete boundary.
-
-## Studio and the local Web UI
-
-| Scenario | Command | Best for |
-| --- | --- | --- |
-| Create or maintain several local Agents | `agentengine studio <workspace>` | authoring, builds, resources, conversations, traces, and orchestration |
-| Debug an existing KsADK project | `agentengine web <project>` | messages, local sessions, attachments, and the OpenAI-compatible API |
-| Quickly validate a project from the terminal | `agentengine run <project> -i` | interactive execution and problem isolation |
-
-Both Studio and `agentengine web` bind to loopback only; neither browser UI calls a model provider directly. Browser writes are checked with local session and CSRF tokens, then the local runtime invokes the configured framework runner.
-
-## Upgrade and rollback
-
-Back up the legacy workspace and session storage. Finish pending approvals or forms in the original environment and retain that installation and a backup for review. The desktop app does not resume legacy tasks. Never run the same task in two versions or delete the state directory to clear a wait.
-
-Use `ksadk studio --doctor` to check desktop detection. The SDK target `make build-frontend` updates the local chat UI only. See [Build and package](./build-and-package.mdx) and [Web UI source](./web-ui-source.mdx).

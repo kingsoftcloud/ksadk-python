@@ -16,7 +16,7 @@ kubeconfig、客户数据和内部部署细节都不能进入 GitHub。
 
 ## 包边界
 
-主包和兼容包都包含 SDK、本地聊天页 `ksadk/server/static` 和启动独立应用的 CLI。构建以 `scripts/web-assets/ksadk-web-source.json` 为准，校验 npm 来源与文件摘要。Studio 安装与更新独立进行。
+主包和兼容包都包含 SDK、本地聊天页 `ksadk/server/static` 和提供 Studio 官网下载地址的 CLI。构建以 `scripts/web-assets/ksadk-web-source.json` 为准，校验 npm 来源与文件摘要。Studio 安装与更新独立进行。
 
 <Callout type="info" title="新增：0.6.7">
   - `ksadk/server/web-ui` 旧可编辑源码、`node_modules/`、历史构建产物不进入

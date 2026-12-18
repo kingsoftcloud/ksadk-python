@@ -2,35 +2,28 @@
 title: AgentKit Local Studio
 ---
 
-开发版通过系统打开独立的 [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio)。两个 CLI 别名共用启动器。无图形桌面的服务器可用 `ksadk web . --no-open` 调试单个项目。
-
-## 打开工作区
+执行下面任一命令即可获取 [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) 官网下载地址。本地图形终端还会尝试在默认浏览器打开官网。请手动安装并启动应用。
 
 ```bash
-ksadk studio --doctor
-agentengine studio --version
-ksadk studio --install
 ksadk studio
-agentengine studio .
+agentengine studio
 ```
 
-诊断离线运行。裸命令仅请求激活应用。指定目录必须已存在，需要在支持交接的桌面端确认。CLI 收到导航完成回执才报告打开成功。超时后请先核对窗口，避免重复操作。
+命令不接收工作区路径或安装参数，也不读取项目配置或迁移凭据。在 SSH、CI 或浏览器不可用时，复制终端显示的地址即可。调试单个项目请用 `ksadk web .`，无桌面服务器可用 `ksadk web . --no-open`。
 
-旧参数 `--port`、`-p`、`--no-open`、`--env-file`、`--codex-proxy`、`--background-connection-ref` 和 `--background-e2b-domain` 会在启动前报错。需要旧浏览器服务时，请另建隔离环境使用 `ksadk==0.8.10`。
+如需使用旧浏览器工作台及端口等服务参数，请在独立环境保留 `ksadk==0.8.10`。
 
-## 安装与数据交接
+## 升级与回退
 
-目标平台为 macOS 13 及以上的 Apple Silicon 和 Windows 11 x64。请使用本机交互终端。安装前会检查稳定渠道、平台、实际字节数、安装文件摘要和系统签名。缺少元数据或校验未通过时停止安装。此时请使用 `ksadk studio --doctor` 显示的官方下载地址手动安装，完成系统校验后再次运行诊断。后续升级由桌面应用负责。
+切换前备份整个旧工作区及其会话存储。请先在原环境处理未完成的审批或表单，保留旧环境和副本供查验。独立桌面不会续办旧任务。不要同时在两个版本中执行同一任务，也不要删除状态目录来消除等待。
 
-启动器只通过私有本地请求传递选定目录，不加载项目配置。请先检查路径再接受请求。旧版桌面可能需要手动选择目录。
-
-识别到旧工作区后，可逐项确认复制草稿名称和说明。桌面会提示同名冲突并跳过不合规文件。指令、工具、凭据、账号、构建、审批、调度、附件与历史仍归原存储管理，可用旧版在副本中查阅。再次打开工作区可撤销未编辑的新草稿。
+SDK 的 `make build-frontend` 只更新本地聊天页，详见[构建与打包](./build-and-package.mdx)和[Web UI 来源](./web-ui-source.mdx)。
 
 ## 0.8.10 浏览器工作台参考
 
 下文记录旧版 SDK 的工作流。独立桌面应用的功能和版本由桌面项目维护。
 
-## 创建、构建并对话
+### 创建、构建并对话
 
 在 Studio 的 **创建 Agent** 向导中选择运行时、模板和模型配置，填写 Agent 名称与任务说明。当前可创建并在本机运行的运行时包括：
 
@@ -50,7 +43,7 @@ agentengine web .
 
 有关模板生成的文件、各运行时的入口约定和部署方式，请分别参阅[创建项目](../getting-started/quickstart.mdx)、[Codex Managed Runtime](./managed-runtime.mdx)和[云端部署](./cloud-deployment.mdx)。
 
-## 云端部署与生命周期
+### 云端部署与生命周期
 
 构建成功后可直接进入部署流程。Studio 复用 AgentEngine 已有的 `CreateAgent`、`UpdateAgent`、状态查询和删除接口，不额外发明一套部署 API：
 
@@ -64,7 +57,7 @@ agentengine web .
 
 普通聊天使用前台流式请求，不要求 Background 模式。断开页面后仍需继续的长任务才使用 Background session。当前会话支持增量正文、思考、工具、审批、附件、模型选择、三档审批以及 Goal / Plan；不单独展示一个“Loop”模式。
 
-## 消息渠道与本地 Agent 连接
+### 消息渠道与本地 Agent 连接
 
 Studio 的官方 Channel 页面随 KsADK wheel 分发，并在 Studio 监听器启动后后台激活。首次页面渲染不等待 DSH 插件工具链或 Channel 服务；后台激活失败只影响消息渠道页面，不影响 Agent、会话和其他工作区。设置 `KSADK_STUDIO_CHANNEL_DEFAULT=0` 可以关闭默认激活。
 
@@ -74,24 +67,8 @@ ADK、LangGraph 等高代码 Agent 可以不使用 Studio，直接通过 `ksadk.
 
 完整配置、故障边界和代码示例见 [Channel Connector](./channel-connector.mdx)。
 
-## 0.8.5 插件与本地自动化
+### 0.8.5 插件与本地自动化
 
 Studio 的插件页只展示两个明确的宿主边界：DSH Bundle/Profile 由受管理的 DSH 工具链接管生命周期；Codex 官方插件继续由 Codex App Server 管理。KsADK 不复制插件实现，也不把任意本地目录伪装成已安装能力。
 
 **自动化**页和 Agent 详情页的自动化 Tab 使用 Scheduler Lite，支持 once、interval、cron、IANA 时区、立即运行和 occurrence 历史。调度器属于当前 Studio 进程：关闭 Studio 后不会继续提供 24×7 唤醒，也不宣称跨 Pod 高可用。完整边界见[插件与自动化](./plugins-and-automations.mdx)。
-
-## Studio 与本地 Web UI 的分工
-
-| 场景 | 使用的命令 | 适合做什么 |
-| --- | --- | --- |
-| 从零创建或维护多个本地 Agent | `agentengine studio <workspace>` | 创作、构建、资源管理、会话、Trace 与编排 |
-| 调试一个已有的 KsADK 项目 | `agentengine web <project>` | 发送消息、检查本地会话、附件和 OpenAI 兼容 API |
-| 在终端快速验证一个项目 | `agentengine run <project> -i` | 交互式运行与问题隔离 |
-
-Studio 与 `agentengine web` 都只绑定 loopback；它们不会把浏览器直接连到模型 provider。浏览器写操作由本地 session 和 CSRF token 校验，本机运行时再调用配置的框架 Runner。
-
-## 升级与回退
-
-切换前备份整个旧工作区及其会话存储。请先在原环境处理未完成的审批或表单，保留旧环境和副本供查验。独立桌面不会续办旧任务。不要同时在两个版本中执行同一任务，也不要删除状态目录来消除等待。
-
-通过 `ksadk studio --doctor` 检查桌面识别情况。SDK 的 `make build-frontend` 只更新本地聊天页，详见[构建与打包](./build-and-package.mdx)和[Web UI 来源](./web-ui-source.mdx)。

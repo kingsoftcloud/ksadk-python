@@ -121,7 +121,7 @@ SCRIPT_EXPORT_FILES = {
 }
 
 PUBLIC_TEST_FILES = {
-    "tests/cli/test_studio_desktop.py",
+    "tests/cli/test_cmd_studio.py",
     "tests/acp/fixtures/agent.py",
     "tests/acp/test_policy.py",
     "tests/acp/test_projection.py",
