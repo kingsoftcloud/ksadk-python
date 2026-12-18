@@ -155,6 +155,7 @@ PUBLIC_TEST_FILES = {
     "tests/cli/test_runtime_logging.py",
     "tests/conversations/test_canonical_history_projection.py",
     "tests/agui/test_local_approval_recovery.py",
+    "tests/conversations/test_attachment_ownership.py",
     "tests/conversations/test_plan_projection.py",
     "tests/kernel/test_approval_continuation.py",
     "tests/test_shared_web_resume.py",
