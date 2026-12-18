@@ -24,7 +24,6 @@ from ksadk.harness.native.ports import (
     WorkspacePort,
 )
 from ksadk.harness.native.state import Contract, RunScope
-from ksadk.harness.native.studio_admission import StudioAdmission, studio_mapping_digest
 from ksadk.harness.native_facade import NativeHarnessEngine
 from ksadk.harness.native_runtime import NativeRuntimeAdapter, TaskContractInput
 from ksadk.harness.native_shadow_inputs import ShadowInputs
@@ -64,7 +63,6 @@ class NativeRuntimeBindings:
     workspace_revision: str = "unavailable"
     workspace: WorkspacePort | None = None
     artifacts: ArtifactPort | None = None
-    studio_admission: StudioAdmission | None = None
     skill_source: SkillSource | None = None
     skill_refs: tuple[str, ...] = ()
     skill_authorizer: ToolAuthorizer | None = None
@@ -139,12 +137,6 @@ class HarnessExecutionEngineFactory:
         bindings = self._bindings
         if bindings is None:
             raise ValueError("native_host_bindings_unavailable")
-        admission = bindings.studio_admission
-        if admission is not None and (
-            str(context.project_dir.resolve()) != admission.project_dir
-            or studio_mapping_digest(context.config) != admission.launch_config_digest
-        ):
-            raise ValueError("native_studio_launch_config_unbound")
         for name, method in (("model", "complete"), ("tools", "execute"), ("verifier", "verify")):
             if not callable(getattr(getattr(bindings, name), method, None)):
                 raise ValueError(f"native_{name}_binding_unavailable")
@@ -198,7 +190,6 @@ class HarnessExecutionEngineFactory:
             configuration=configuration,
             store=bindings.store,
             durable=settings.native_harness_durable,
-            studio_admission=admission,
             task_contract_factory=bindings.task_contract_factory,
             close_callbacks=bindings.close_callbacks,
         )
@@ -216,13 +207,6 @@ class HarnessExecutionEngineFactory:
             raise ValueError("native_shadow_requires_local_legacy_primary")
         if self._shadow_inputs is None or self._bindings is None or self._legacy_factory is None:
             raise ValueError("native_shadow_explicit_snapshot_bindings_required")
-        # Shadow cannot bypass the build/config admission of the supplied model.
-        admission = self._bindings.studio_admission
-        if admission is not None and (
-            str(context.project_dir.resolve()) != admission.project_dir
-            or studio_mapping_digest(context.config) != admission.launch_config_digest
-        ):
-            raise ValueError("native_studio_launch_config_unbound")
         isolated = isolate_bindings(self._bindings, self._shadow_inputs)
         native = HarnessExecutionEngineFactory(
             settings=settings.model_copy(

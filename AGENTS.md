@@ -23,7 +23,7 @@
 
 ## 3. 当前主线
 
-- Studio 桌面应用由独立仓维护。CLI 的 studio 命令仅提供官网手动下载入口，SDK 运行时使用 `ksadk.project` 的共享代码。保留的旧服务仅供源码兼容测试，不进入发行包。共享聊天页面来源清单为 `scripts/web-assets/ksadk-web-source.json`。
+- Studio 桌面应用由独立仓维护。CLI 的 studio 命令仅提供官网手动下载入口，SDK 运行时使用 `ksadk.project` 的共享代码。旧工作台服务及前端已退出 SDK 源码和发行包。兼容用例直接验证运行时与历史制品。共享聊天页面来源清单为 `scripts/web-assets/ksadk-web-source.json`。
 
 - 新版本最低支持 Python 3.12；运行时、包元数据、CI 和发布检查保持一致。存量 Agent 可保留原 SDK/镜像，控制面继续兼容旧 Runtime 协议。
 - 托管 runtime 主流程稳定：artifact、runtime、route、invoke、replay。

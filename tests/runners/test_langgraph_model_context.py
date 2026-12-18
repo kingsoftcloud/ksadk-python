@@ -168,9 +168,7 @@ async def test_standard_graph_hook_still_maps_current_business_input(tmp_path):
     assert hook_history == payload()["history"]
 
 
-@pytest.mark.parametrize("kind", ["studio", "mcp"])
-async def test_sdk_model_nodes_consume_projection(tmp_path, monkeypatch, kind):
-    import importlib.util
+async def test_sdk_model_nodes_consume_projection(tmp_path):
 
     from langchain_core.callbacks import BaseCallbackHandler
 
@@ -183,21 +181,9 @@ async def test_sdk_model_nodes_consume_projection(tmp_path, monkeypatch, kind):
     model = FakeMessagesListChatModel(
         responses=[AIMessage(content="answer")], callbacks=[Capture()]
     )
-    if kind == "studio":
-        from ksadk.studio.runtime_source import _langgraph_source
+    from ksadk.mcp_runtime.oauth import create_mcp_agent
 
-        monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
-        monkeypatch.setattr("langchain_openai.ChatOpenAI", lambda **kwargs: model)
-        path = tmp_path / "generated.py"
-        path.write_text(_langgraph_source("node policy", "test-model", "graph", [], []))
-        spec = importlib.util.spec_from_file_location("context_generated", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        graph = module.graph
-    else:
-        from ksadk.mcp_runtime.oauth import create_mcp_agent
-
-        graph = create_mcp_agent(model, mcp_servers=[], system_prompt="node policy")
+    graph = create_mcp_agent(model, mcp_servers=[], system_prompt="node policy")
     active = runner(tmp_path, graph)
     await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
     contents = [m.content for m in received[-1]]

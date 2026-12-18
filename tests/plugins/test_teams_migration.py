@@ -245,8 +245,8 @@ def test_rehashed_but_inconsistent_archive_is_rejected(tmp_path, corruption):
 async def test_verified_switch_freezes_source_and_is_restart_safe(tmp_path, monkeypatch):
     from ksadk.plugins.teams import migration_cli
     from ksadk.plugins.teams.runtime import TeamsRuntime
-    from ksadk.studio.configuration import WorkspaceConfiguration
-    from ksadk.studio.workspace import Workspace
+    from ksadk.project.configuration import WorkspaceConfiguration
+    from ksadk.project.workspace import Workspace
 
     workspace = tmp_path / "workspace"
     source = source_store(workspace / ".agentkit/plugins/teams/teams.sqlite")

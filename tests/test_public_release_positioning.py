@@ -428,13 +428,13 @@ def test_083_runtime_configuration_is_present_in_the_public_reference():
         "KSADK_DSH_BIN",
         "KSADK_DSH_HOME",
         "KSADK_DSH_PROFILE",
-        "KSADK_STUDIO_SESSION_TOKEN",
         "KSADK_WEB_VERSION",
     ):
         assert name in chinese
         assert name in english
 
     for text in (chinese, english):
+        assert "KSADK_STUDIO_SESSION_TOKEN" not in text
         assert "agentengine.yaml" in text or "AGENTENGINE_MANAGED_RUNTIME_NAME" in text
 
 

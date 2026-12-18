@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 from ksadk.events.reducer import StreamReducer
@@ -21,7 +19,6 @@ from ksadk.harness.native.adapters import _snapshot
 from ksadk.harness.native.completion import TaskContract
 from ksadk.harness.native.ports import RunConfiguration, digest
 from ksadk.harness.native.state import RunPhase, RunScope, RunSnapshot
-from ksadk.harness.native.studio_admission import StudioAdmission, studio_mapping_digest
 from ksadk.harness.native.user_input import native_input_goal
 from ksadk.harness.native_facade import NativeHarnessEngine
 from ksadk.harness.native_projection import NativeEventProjection
@@ -82,7 +79,6 @@ class NativeRuntimeAdapter(RuntimeAdapter):
         configuration: RunConfiguration,
         store: RunStore,
         durable: bool = False,
-        studio_admission: StudioAdmission | None = None,
         task_contract_factory: (
             Callable[[TaskContractInput], TaskContract | Awaitable[TaskContract]] | None
         ) = None,
@@ -95,7 +91,6 @@ class NativeRuntimeAdapter(RuntimeAdapter):
         self._scope = _snapshot(scope)
         self._configuration = _snapshot(configuration)
         self._store, self._durable = store, durable
-        self._studio_admission = _snapshot(studio_admission) if studio_admission else None
         if task_contract_factory is not None and not callable(task_contract_factory):
             raise TypeError("Native task contract factory must be callable")
         self._task_contract_factory = task_contract_factory
@@ -190,7 +185,7 @@ class NativeRuntimeAdapter(RuntimeAdapter):
     ) -> NotificationTurnCreation:
         """Admit a background-notification turn through the same scoped engine.
 
-        A controlled admission surface for the Studio coordinator: it delegates to
+        A controlled admission surface for the host coordinator: it delegates to
         the engine's ``start_notification_turn`` under this adapter's pinned
         scope/configuration/Build identity, so audit, cancel arbitration and the
         lease all hold. The turn inherits the source run's goal and background
@@ -221,7 +216,7 @@ class NativeRuntimeAdapter(RuntimeAdapter):
         """Admit a notification turn and return its public RunHandle for projection.
 
         Like ``start_notification_turn`` but returns the ``RunHandle`` (from
-        ``register_and_drive_notification_turn``) so the Studio coordinator can
+        ``register_and_drive_notification_turn``) so the host coordinator can
         create a public RunRecord and stream the turn's events through the
         ordinary projection path. The internal driver advances the kernel;
         streaming the handle reads committed events without double-driving.
@@ -331,40 +326,6 @@ class NativeRuntimeAdapter(RuntimeAdapter):
     def task_chain_budget_status(self, run_id: str) -> dict:
         """Remaining budget across model/tool/wall-time dimensions (None = unbounded)."""
         return self._engine.task_chain_budget_status(run_id)
-
-    def admit_studio_build(
-        self,
-        *,
-        build_id: str,
-        manifest_sha256: str,
-        model: str | None,
-        request_config: Mapping[str, Any],
-        project_dir: Path | None = None,
-        launch_config: Mapping[str, Any] | None = None,
-        require_pin: bool = False,
-    ) -> None:
-        """Reject unbound overrides before Studio removes host-only StartRequest fields."""
-        admission = self._studio_admission
-        if admission is None:
-            if require_pin:
-                raise ValueError("native_studio_build_unbound")
-            if request_config:
-                raise ValueError("native_studio_request_config_unbound")
-            if model not in {None, self._spec.model.profile_ref}:
-                raise ValueError("native_studio_model_unbound")
-            return
-        if build_id != admission.build_id or manifest_sha256 != admission.manifest_sha256:
-            raise ValueError("native_studio_build_unbound")
-        if model != admission.model:
-            raise ValueError("native_studio_model_unbound")
-        if studio_mapping_digest(request_config) != admission.request_config_digest:
-            raise ValueError("native_studio_request_config_unbound")
-        if project_dir is not None and str(project_dir.resolve()) != admission.project_dir:
-            raise ValueError("native_studio_launch_config_unbound")
-        if launch_config is not None and (
-            studio_mapping_digest(launch_config) != admission.launch_config_digest
-        ):
-            raise ValueError("native_studio_launch_config_unbound")
 
     async def _ensure_compiled(self):
         async with self._compile_lock:

@@ -258,7 +258,7 @@ def test_build_command_rejects_ks3_push_for_managed_runtime(tmp_path):
 
 @pytest.mark.parametrize('policy', ['policy://a2a/strict', 'policy://missing-policy'])
 def test_managed_cli_build_enforces_frozen_expert_policy(tmp_path, policy):
-    from ksadk.studio.contracts import RemoteAgentBinding
+    from ksadk.project.contracts import RemoteAgentBinding
     config = _write_codex_project(tmp_path)
     # Keep the public CLI regression self-contained; importing another test
     # module made a clean export depend on unexported provider fixtures.

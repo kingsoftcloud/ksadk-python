@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import json
+from collections.abc import Mapping
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import quote
 
 from ksadk.harness.native.context_contributions import ContextSourceDefinition
@@ -13,7 +16,6 @@ from ksadk.harness.native.context_contributor_contract import (
     contributor_messages,
     utc_now,
 )
-from ksadk.harness.native.studio_admission import studio_mapping_digest
 from ksadk.memory.models import MemoryRecord, MemorySearchResult
 from ksadk.memory.policy import content_hash
 from ksadk.plugins.context_contributor import (
@@ -28,6 +30,13 @@ from ksadk.plugins.memory_provider import (
     memory_scope_bindings,
 )
 from ksadk.project.contracts import ContextSpec, MemorySpec
+
+
+def _mapping_digest(value: Mapping[str, Any]) -> str:
+    encoded = json.dumps(
+        dict(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def _time(value):
@@ -73,7 +82,7 @@ def admitted_memory_records(result, *, principal, scopes, top_k):
         yield record
 
 
-class StudioMemoryContextSource:
+class MemoryContextSource:
     def __init__(self, context, scope, planner, binding, policy):
         self._principal = MemoryPrincipal(**scope.model_dump())
         self._policy = policy
@@ -100,7 +109,7 @@ class StudioMemoryContextSource:
         self.definition = ContextSourceDefinition(
             source_id="dsh-memory-" + hashlib.sha256(self._provider_ref.encode()).hexdigest()[:24],
             source_ref=self._provider_ref,
-            binding_digest=studio_mapping_digest(
+            binding_digest=_mapping_digest(
                 {
                     "bundle_digest": context.bundle.bundle_digest,
                     "profile_digest": context.profile_digest,
@@ -242,7 +251,7 @@ def bind_native_memory_context(context, scope, planner):
         raise ValueError("native_memory_binding_invalid")
     if planner is None:
         raise ValueError("native_context_counter_unavailable")
-    source = StudioMemoryContextSource(context, scope, planner, binding, policy)
+    source = MemoryContextSource(context, scope, planner, binding, policy)
     return ((source.definition, source.read, source.fit),)
 
 

@@ -2,9 +2,9 @@ import pytest
 from pydantic import ValidationError
 
 from ksadk.memory.provider_resolver import resolve_memory_provider
-from ksadk.studio.contracts import AgentBindings, AgentSpec, NativePluginBinding
-from ksadk.studio.repository import AgentDraftRepository
-from ksadk.studio.workspace import Workspace
+from ksadk.project.contracts import AgentBindings, AgentSpec, NativePluginBinding
+from ksadk.project.repository import AgentDraftRepository
+from ksadk.project.workspace import Workspace
 
 
 def binding(kind="knowledge-base", **updates):
@@ -66,20 +66,6 @@ def test_multiple_plugin_versions_cannot_bind_two_libraries():
     second = binding(pluginRef="plugin://kingsoftcloud.dsh-knowledge@0.2.0")
     with pytest.raises(ValidationError):
         AgentBindings(plugins=[first, second])
-
-
-def test_codex_manifest_cannot_bypass_resource_cardinality():
-    from ksadk.studio.codex_manifest import CodexAgentManifest, CodexRuntimeRef
-
-    with pytest.raises(ValidationError):
-        CodexAgentManifest(
-            name="resource-agent",
-            version="1.0.0",
-            runtime=CodexRuntimeRef(version="0.147.0"),
-            model="test-model",
-            prompt="test",
-            plugins=[binding(), binding(pluginRef="plugin://kingsoftcloud.dsh-knowledge@0.2.0")],
-        )
 
 
 def test_third_party_plugin_configuration_is_not_interpreted_as_official():

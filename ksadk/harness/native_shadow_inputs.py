@@ -141,6 +141,5 @@ def isolate_bindings(bindings, inputs: ShadowInputs):
         skill_source=None,
         skill_refs=(),
         skill_authorizer=None,
-        studio_admission=None,
         task_contract_factory=None,
     )

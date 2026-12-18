@@ -71,7 +71,7 @@ async def test_provider_stage_and_activation_keep_bootstrap_out_of_config(tmp_pa
 
 
 def frozen_binding():
-    from ksadk.studio.contracts import RemoteAgentBinding
+    from ksadk.project.contracts import RemoteAgentBinding
     spec = request().spec
     return RemoteAgentBinding.freeze(local_name=spec.local_name, space_id=spec.space_id,
         target_agent_id=spec.target_agent_id, expected_version_id=spec.expected_version_id,
@@ -171,7 +171,7 @@ def test_fixed_expert_capabilities_do_not_advertise_rejected_goal_mode(tmp_path)
 
 def test_bundle_rejects_unknown_policy_before_runtime_creation():
     from ksadk.plugins.providers.codex import _bundle_a2a_experts
-    from ksadk.studio.contracts import RemoteAgentBinding
+    from ksadk.project.contracts import RemoteAgentBinding
     original = frozen_binding()
     values = original.model_dump(exclude={"binding_id", "digest"})
     values["policy_ref"] = "policy://missing-policy"

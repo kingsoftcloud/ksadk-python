@@ -945,7 +945,7 @@ def _resolve_mcp(
             command = str(item.get("command") or "").strip()
             raw_args = item.get("args") or []
             if (
-                not command
+                not command or url or item.get("url")
                 or not isinstance(raw_args, Sequence)
                 or isinstance(raw_args, (str, bytes))
                 or len(raw_args) > 128
@@ -956,7 +956,7 @@ def _resolve_mcp(
             ):
                 raise PluginHostError(
                     "codex_mcp_invalid",
-                    f"Codex Bundle stdio MCP {name!r} has an invalid command or args",
+                    f"Codex Bundle stdio MCP {name!r} has an invalid command, args or url",
                 )
             executable = Path(command).name.casefold()
             if executable in {"sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "pwsh"}:

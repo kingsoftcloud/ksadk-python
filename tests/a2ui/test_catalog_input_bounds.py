@@ -1,7 +1,6 @@
 """Client catalogs fail as generation diagnostics before entering the model."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -94,27 +93,13 @@ def test_offline_reference_preserves_opaque_default_business_data():
     assert linked["components"]["Widget"]["default"] is not default
 
 
-def test_studio_approval_uses_its_actual_registered_legacy_catalog():
+def test_approval_surface_uses_a_registered_catalog():
     from ksadk.a2ui.wire import A2uiWireState
-    from ksadk.studio.run_service import StudioRunService
+    from ksadk.agui.a2ui_projection import project_a2ui_operations
 
-    events = []
-
-    def append(run_id, event_type, data):
-        event = SimpleNamespace(type=event_type, data=data)
-        events.append(event)
-        return event
-
-    service = SimpleNamespace(event_store=SimpleNamespace(append=append))
-    request = SimpleNamespace(detail={"command": "echo review"}, kind="tool", call_id="call")
-    StudioRunService._persist_approval_surface(
-        service, SimpleNamespace(id="run"),
-        SimpleNamespace(interaction_id="approval", request=request), on_event=None,
-    )
     state = A2uiWireState()
-    state.accept(events[0].data["a2uiOperations"])
-    identity = state.catalogs["approval-approval"]
-    assert state.registry.describe(identity)["profile"] == "ksadk-legacy-seven-components"
+    state.accept(project_a2ui_operations("a2ui.surface.begin", {"surface_id": "approval"}))
+    identity = state.catalogs["approval"]
     assert state.registry.describe(identity)["catalog_validation"] == "full"
 
 

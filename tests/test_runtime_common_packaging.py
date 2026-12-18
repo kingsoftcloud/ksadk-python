@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize("streaming", [False, True])
 def test_public_native_runtime_without_studio_or_framework_imports(streaming):
-    command = [sys.executable, str(REPO_ROOT / "scripts/verify_native_studio_install.py")]
+    command = [sys.executable, str(REPO_ROOT / "scripts/verify_native_runtime_install.py")]
     if streaming:
         command.append("--streaming")
     result = subprocess.run(command, cwd=REPO_ROOT, check=False, text=True,
@@ -33,13 +33,6 @@ def test_public_native_runtime_without_studio_or_framework_imports(streaming):
     assert result.returncode == 0, result.stdout + result.stderr
     assert '"storage_selection": "sqlite"' in result.stdout
     assert '"engine": "native"' in result.stdout
-
-
-def test_legacy_source_only_reference_still_replays_file_tools():
-    script = REPO_ROOT / "tests/studio_fixtures/verify_legacy_service.py"
-    subprocess.run(
-        [sys.executable, str(script), "--streaming"], cwd=REPO_ROOT, check=True, timeout=60
-    )
 
 
 def _build_wheel_in_isolated_source(tmp_path: Path, *, include_static: bool = False) -> Path:

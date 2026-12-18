@@ -65,9 +65,6 @@ OPENAI_MODEL_NAME=my-model
 | `KSADK_MODEL_PROXY_AGENTS` | 逗号分隔的 agent allowlist |
 | `KSADK_MODEL_PROXY_MODELS` | 逗号分隔的 model allowlist |
 | `KSADK_MODEL_PROXY_DENY` | 逗号分隔的 denylist，用于紧急关闭代理 |
-| `KSADK_STUDIO_NO_SECURITY` | 仅旧浏览器工作台使用。仅受控自动化测试使用；设为 `1` 会关闭本地 session/CSRF 校验 |
-| `KSADK_STUDIO_SESSION_TOKEN` | 仅旧浏览器工作台使用。Studio 本地浏览器 session token（敏感；未设置时随机生成） |
-| `KSADK_STUDIO_TRACE_CONTENT` | 仅旧浏览器工作台使用。是否保存 Trace 事件正文，默认 `1`；设为 `0` 只保留元数据 |
 
 ## 0.8 Runtime、A2A 与 A2UI
 
@@ -387,15 +384,6 @@ KSADK_MCP_SERVERS='[{"name":"docs","url":"http://127.0.0.1:9000/mcp"}]'
 | `KSADK_DSH_PROFILE` | 要使用的 DSH Profile 名称，默认 Studio `web` profile。 |
 | `KSADK_DSH_BIN` | 可选的 DSH 命令绝对路径，仅用于固定版本工具链的核心开发或 CI 验证；不匹配时拒绝执行。 |
 
-## 消息渠道
-
-| 变量 | 用途 |
-| --- | --- |
-| `KSADK_STUDIO_CHANNEL_DEFAULT` | 仅旧浏览器工作台使用。Studio 是否在后台默认激活官方 Channel UI bundle；默认 `1`，设为 `0`、`false`、`no` 或 `off` 可关闭 |
-| `AGENTENGINE_CHANNEL_URL` | Channel 服务 HTTPS 地址的启动默认值 |
-| `KSYUN_ACCOUNT_ID` | Channel 账号标识的启动默认值 |
-| `KSADK_CHANNEL_WORKSPACE_ID` | Connector workspace 的启动默认值；不设置时由 Studio 工作区稳定生成 |
-| `KSADK_CHANNEL_API_TOKEN` | Channel API 管理 token；敏感值，只应通过受保护配置注入 |
 
 ## 可观测
 

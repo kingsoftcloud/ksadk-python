@@ -67,6 +67,10 @@ def test_env_registry_covers_ksadk_env_vars_in_source():
         # Bound local Studio Agent identity overwritten by the builtin worker
         # launcher, then consumed by Skill management; never a user override.
         "KSADK_STUDIO_AGENT_ID",
+        # Retired settings are only matched by the deployment denylist.
+        "KSADK_STUDIO_NATIVE_DEFAULT",
+        "KSADK_STUDIO_NATIVE_AGENT_IDS",
+        "KSADK_STUDIO_NATIVE_DURABLE",
     }
     assert _source_ksadk_env_names() - non_environment_symbols <= registry_names
 

@@ -175,8 +175,6 @@ class WorkspaceConfiguration:
                 values.pop("KSADK_CODEX_USE_PROXY", None)
             else:
                 values["KSADK_CODEX_USE_PROXY"] = proxy
-        if "traceContent" in data["settings"]:
-            values["KSADK_STUDIO_TRACE_CONTENT"] = "1" if data["settings"]["traceContent"] else "0"
         values.update(data["secrets"])
         values.update(self.overrides)
         return values

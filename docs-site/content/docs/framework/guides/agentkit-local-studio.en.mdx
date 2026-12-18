@@ -59,7 +59,7 @@ Ordinary chat is a foreground streaming request and does not require Background 
 
 ### Messaging channels and local Agent connections
 
-Studio ships the official Channel page in the KsADK wheel and activates it in the background after the Studio listener is ready. The first page does not wait for the DSH toolchain or the Channel service; a failed background activation only affects the Channels page. Set `KSADK_STUDIO_CHANNEL_DEFAULT=0` to disable the default activation.
+The SDK ships the outbound WSS client in `ksadk.connector`. Channel UI and the Channel service are distributed separately.
 
 On the **Channels** page, configure the independently deployed Channel service's HTTPS URL, account, workspace, and API token, then enable the local Agents that should receive IM messages. Studio opens outbound WSS only for explicitly enabled Agents. You do not run `agentengine-channel` locally or expose a local listening port. The service owns deployment and credential issuance; ksadk provides the client protocol and UI.
 

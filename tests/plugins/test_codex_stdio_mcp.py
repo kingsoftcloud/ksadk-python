@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
 from ksadk.plugins.host import PluginHostError
 from ksadk.plugins.providers.codex import _resolve_mcp
@@ -15,39 +14,12 @@ from ksadk.runtime.factory import (
     create_runtime_adapter,
 )
 from ksadk.runtime.launch import RuntimeLaunchContext, RuntimeServices
-from ksadk.studio.codex_manifest import CodexAgentManifest, CodexRuntimeRef
 
 
 class _Credentials:
     def resolve(self, reference: str) -> str:
         assert reference == "secret://web-token"
         return "resolved-but-never-serialized"
-
-
-def _manifest(server: dict) -> CodexAgentManifest:
-    return CodexAgentManifest(
-        name="stdio-agent",
-        version="1.0.0",
-        runtime=CodexRuntimeRef(version="0.147.0"),
-        model="test-model",
-        prompt="Use the selected plugin tool.",
-        mcp_servers=[server],
-    )
-
-
-def test_codex_manifest_accepts_stdio_mcp_without_http_url() -> None:
-    manifest = _manifest(
-        {
-            "name": "plugin-tools",
-            "transport": "stdio",
-            "command": "node",
-            "args": ["plugin/server.mjs"],
-            "env_refs": {"WEB_TOKEN": "secret://web-token"},
-        }
-    )
-
-    assert manifest.mcp_servers is not None
-    assert manifest.mcp_servers[0]["command"] == "node"
 
 
 def test_bundle_stdio_mcp_resolves_credentials_as_parent_env_names() -> None:
@@ -156,8 +128,8 @@ def test_stdio_mcp_rejects_shell_and_inline_evaluation(server: dict) -> None:
 
 
 def test_codex_manifest_rejects_mixed_stdio_and_url() -> None:
-    with pytest.raises(ValidationError, match="不能配置 url"):
-        _manifest(
+    with pytest.raises(PluginHostError, match="invalid.*url"):
+        _resolve_mcp([
             {
                 "name": "mixed",
                 "transport": "stdio",
@@ -165,4 +137,4 @@ def test_codex_manifest_rejects_mixed_stdio_and_url() -> None:
                 "args": [],
                 "url": "http://127.0.0.1:1234/mcp",
             }
-        )
+        ], credential_resolver=None)

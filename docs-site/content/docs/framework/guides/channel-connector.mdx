@@ -9,35 +9,7 @@ Channel Connector 把 IM 消息路由到 Agent。Agent 主动建立出站 WebSoc
 IM ──> Channel service ──> outbound WSS ──> local Agent
 ```
 
-Channel 服务是独立部署的服务。KsADK wheel 只包含 Connector 客户端和 Studio 的官方 Channel UI bundle，不安装或启动 `agentengine-channel` Python 服务；本地 Studio 也不会因为 Channel 服务暂时不可用而阻塞首屏。
-
-## 旧工作台配置（0.8.10）
-
-以下步骤适用于仍运行旧浏览器工作台的用户。独立桌面请查看[手动安装说明](./agentkit-local-studio.mdx)。旧版启动后，Channel 页面默认随官方 DSH bundle 在后台激活。监听器先启动，后台装配失败只会让 Channel 页面暂时不可用，不会阻塞其他 Studio 页面。
-
-在 **消息渠道** 页面配置：
-
-| 配置 | 作用 |
-| --- | --- |
-| 服务地址 | Channel API 的 HTTPS 地址；Connector 会使用对应的 WSS 地址 |
-| 账号 | Channel 服务的租户或账号标识 |
-| Workspace | 隔离本地 Connector 和绑定关系的 workspace |
-| API token | 仅由本地 Studio 保存，用于管理 Channel API |
-| Agent 连接凭证 | 每个被选中的本地 Agent 使用独立的短期 Connector JWT |
-
-Studio 只为明确启用的 Agent 建立出站连接。Agent 目标会同时记录 `agent_id` 和 `ConnectorWorkspaceId`；本地目标离线时不会静默切换到云端 Agent。
-
-可用环境变量提供默认值或关闭默认 UI 激活：
-
-| 变量 | 说明 |
-| --- | --- |
-| `AGENTENGINE_CHANNEL_URL` | Channel 服务 HTTPS 地址 |
-| `KSYUN_ACCOUNT_ID` | 默认账号标识 |
-| `KSADK_CHANNEL_WORKSPACE_ID` | 默认 Connector workspace；不设置时由 Studio 工作区稳定生成 |
-| `KSADK_CHANNEL_API_TOKEN` | Channel API 管理 token；属于敏感值，不要提交到 Git |
-| `KSADK_STUDIO_CHANNEL_DEFAULT` | 默认 `1`；设为 `0`、`false`、`no` 或 `off` 可关闭后台默认激活 |
-
-这些变量只提供启动默认值。Studio 设置页写入的敏感值保存在工作区 `.agentkit/config.yaml` 的受保护配置中，状态接口不会返回 token。
+SDK 通过 `ksadk.connector` 提供出站 WSS 客户端。渠道管理页面和 Channel 服务独立分发。
 
 ## 高代码 Agent 接入
 

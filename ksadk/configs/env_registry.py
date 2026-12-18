@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from ksadk.configs.env_registry_a2a import A2A_ENV_VAR_REGISTRY_ITEMS
 from ksadk.configs.env_registry_pcm import PCM_ENV_VAR_REGISTRY_ITEMS
-from ksadk.configs.env_registry_studio import STUDIO_ENV_VAR_REGISTRY_ITEMS
+from ksadk.configs.env_registry_teams import TEAMS_ENV_VAR_REGISTRY_ITEMS
 from ksadk.configs.env_var_spec import EnvVarSpec
 
 _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
@@ -24,7 +24,7 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "Cloud resource request X-Traffic-Source header.",
         "agentkit",
     ),
-    *STUDIO_ENV_VAR_REGISTRY_ITEMS,
+    *TEAMS_ENV_VAR_REGISTRY_ITEMS,
     EnvVarSpec("KSADK_KERNEL_STREAM_HEARTBEAT_SECONDS", "server",
                "Transport-only authenticated Kernel SSE heartbeat interval; positive finite seconds.", "15"),
     EnvVarSpec("KSADK_A2A_INBOUND_ADMISSION_SECONDS", "a2a", "Bounded recovery of the same inbound Task's Kernel command admission.", "60"),
@@ -50,11 +50,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
     EnvVarSpec("BUDGET_TIMEOUT", "server", "Compatibility alias of KSADK_HISTORY_REQUEST_SECONDS."),
     EnvVarSpec("KSADK_HISTORY_INITIAL_EVENTS", "sessions", "Initial history projection window (32–256 events).", "256"),
     EnvVarSpec("KSADK_HISTORY_READ_CONCURRENCY", "sessions", "Concurrent PostgreSQL history transfers per process (1–32).", "4"),
-    EnvVarSpec(
-        "AGENTENGINE_CHANNEL_URL",
-        "studio",
-        "Channel service HTTPS base URL used by Studio and Channel Connector defaults.",
-    ),
     EnvVarSpec(
         "KSADK_MEMORY_POSTGRES_DSN",
         "memory",
@@ -572,24 +567,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "KSADK_DELEGATION_DECISION_MAX_OUTPUT_TOKENS",
         "harness",
         "Maximum output-token budget for a delegation decision turn.",
-    ),
-    EnvVarSpec(
-        "KSADK_RUN_STALL_WARN_SECONDS",
-        "studio",
-        "Seconds without run progress before Studio emits a stall warning; <=0 disables it.",
-        "60",
-    ),
-    EnvVarSpec(
-        "KSADK_RUN_STALL_DUMP_SECONDS",
-        "studio",
-        "Seconds without run progress before Studio captures a diagnostic dump.",
-        "120",
-    ),
-    EnvVarSpec(
-        "KSADK_RUN_STALL_MAX_DUMPS",
-        "studio",
-        "Maximum diagnostic dumps retained for one continuously stalled run.",
-        "5",
     ),
     EnvVarSpec(
         "KSADK_MODEL_PROXY_AGENTS",
@@ -1133,12 +1110,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "KSADK_HARNESS_SPEC",
         "harness",
         "Path to the HarnessSpec JSON consumed by `python -m ksadk.harness.rpc`.",
-    ),
-    EnvVarSpec(
-        "KSADK_MODEL_REQUEST_IDLE_TIMEOUT_SECONDS",
-        "studio",
-        "Idle timeout in seconds for a single managed model request before failover.",
-        "60",
     ),
 )
 

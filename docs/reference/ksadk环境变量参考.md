@@ -462,25 +462,16 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | `KSADK_WEB_TARBALL_NAME` | Hosted Web UI static sync | 否 | 根据 `KSADK_WEB_VERSION` 派生 | 无 | 否 | 构建环境 | 否 | 历史参数，当前来源清单构建不读取；本地归档使用 `KSADK_WEB_TARBALL`，默认缓存为 `.cache/ksadk-web`。 |
 | `KSADK_WEB_RELEASE_URL` | Hosted Web UI static sync | 否 | 未设置 | 无 | 否 | 构建环境 / 开发者 | 否 | 历史参数，当前来源清单构建不读取；本地归档使用 `KSADK_WEB_TARBALL`，默认缓存为 `.cache/ksadk-web`。 |
 | `KSADK_WEB_CACHE_DIR` | Hosted Web UI static sync | 否 | `.cache/ksadk-web` | 无 | 否 | 构建环境 / 开发者 | 否 | 历史参数，当前来源清单构建不读取；本地归档使用 `KSADK_WEB_TARBALL`，默认缓存为 `.cache/ksadk-web`。 |
-| `AGENTENGINE_CHANNEL_URL` | Studio / Channel Connector | 否 | 未设置 | 无 | 否 | 开发者 / 平台 | 否 | 独立 Channel 服务的 HTTPS 基地址；Studio 会据此建立管理 API 和出站 WSS 连接。 |
-| `KSADK_CHANNEL_WORKSPACE_ID` | Studio / Channel Connector | 否 | 由 Studio 工作区稳定生成 | 无 | 否 | 开发者 / Studio | 否 | 本地 Connector workspace 标识，用于隔离账号和 Agent 绑定。 |
-| `KSADK_CHANNEL_API_TOKEN` | Studio / Channel API | 条件必传 | 未设置 | 无 | 是 | 开发者 / Secret | 否 | Channel 管理 API 的 Bearer token；只通过受保护配置注入，不写入 Agent spec、日志或 Git。 |
 | `KSADK_CODEX_APPROVAL` | Codex runtime | 否 | 由沙箱策略决定 | 无 | 否 | 开发者 / Studio | 否 | Codex 审批模式；只读场景默认拒绝写操作，Studio 可按轮次传入审批等级。 |
 | `KSADK_CODEX_HOME` | Codex runtime | 否 | 自动隔离到工作区 | 无 | 否 | 开发者 | 否 | 显式覆盖原生 Codex 的 HOME 目录；普通用户无需设置。 |
 | `KSADK_CODEX_ISOLATE_HOME` | Codex runtime | 否 | `1` | 无 | 否 | 开发者 / 测试 | 否 | 默认隔离 Codex 状态；仅调试时可设为 `0` 复用进程 HOME。 |
 | `KSADK_CODEX_SANDBOX` | Codex runtime | 否 | `read_only` | 无 | 否 | 开发者 / Studio | 否 | Codex 沙箱模式：`read_only`、`workspace_write` 或 `full_access`。 |
 | `KSADK_CODEX_USE_PROXY` | Codex runtime | 否 | 自动探测 | 无 | 否 | 开发者 / 平台 | 否 | `1` 强制启用本地 Responses-to-Chat proxy，`0` 强制直连；未设置时仅对自定义上游进行保守探测。 |
-| `KSADK_DSH_HOME` | Studio 插件桥接 | 否 | `<workspace>/.agentkit/dsh-homes/0.1.5-rc.1` | 无 | 否 | 开发者 / Studio | 否 | 受管理 DSH Profile 的隔离目录。显式设置后 Studio 不会改写该目录；旧版 `.agentkit/dsh-home` 目录会保留，不会原地升级。 |
-| `KSADK_DSH_PROFILE` | Studio 插件桥接 | 否 | `web` | 无 | 否 | 开发者 / Studio | 否 | 选择 DSH Profile 名称；Studio 默认使用 `web` profile，与 `KSADK_DSH_HOME` 一起用于发现已安装插件。 |
-| `KSADK_DSH_BIN` | Studio 插件桥接 | 否 | 受管理固定工具链 | 无 | 否 | DSH 核心开发 / CI | 否 | 显式指定 DSH 命令路径，仅用于验证固定版本工具链；版本不匹配会拒绝执行。 |
-| `KSADK_STUDIO_NO_SECURITY` | AgentKit Studio | 否 | `0` | 无 | 否 | 测试环境 | 否 | 仅受控自动化测试可设为 `1`；正常启动必须保留 loopback session 与 CSRF 校验。 |
-| `KSADK_STUDIO_CHANNEL_DEFAULT` | AgentKit Studio | 否 | `1` | 无 | 否 | 开发者 / Studio | 否 | Studio HTTP 服务可用后是否后台默认激活官方 Channel UI bundle；设为 `0`、`false`、`no` 或 `off` 可关闭。失败不会阻塞 Studio 主页面。 |
-| `KSADK_STUDIO_SESSION_TOKEN` | AgentKit Studio | 否 | 随机生成 | 无 | 是 | CLI / 测试 Secret | 否 | 显式指定本地浏览器 session token；正常启动由 CLI 随机生成并写入启动 URL。 |
-| `KSADK_STUDIO_TRACE_CONTENT` | AgentKit Studio | 否 | `1` | 无 | 否 | 开发者 / Studio 设置 | 否 | 是否保存 Trace 事件正文；设为 `0` 时只保留排障所需元数据。 |
-| `KSADK_TEAMS_SERVER_URL` | Studio Teams | 否 | 空，使用本地团队存储 | 无 | 否 | 开发者 / 工作区配置 | 否 | 显式连接兼容 Teams 协议的服务端；未设置时保留本地模式。 |
-| `KSADK_TEAMS_ACCESS_TOKEN` | Studio Teams | 按服务端鉴权要求 | 空 | 未设置时使用已配置的请求签名 | 是 | 本地 Secret / 环境变量 | 否 | 配置远端团队服务的 Bearer 凭据，不写入源码或日志。 |
-| `KSADK_TEAMS_NODE_KIND` | Studio Teams | 否 | `local` | 无 | 否 | 执行节点配置 | 否 | 节点注册时报告的类型，应匹配服务端支持的节点类型。 |
-| `KSADK_TEAMS_NODE_NAME` | Studio Teams | 否 | 系统主机名 | 无 | 否 | 执行节点配置 | 否 | 发送给已配置团队服务的节点显示名称；可设置不包含主机信息的名称。 |
+| `KSADK_DSH_HOME` | DSH 插件命令 | 否 | `<workspace>/.agentkit/dsh-homes/0.1.7-rc.1` | 无 | 否 | 开发者 / Studio | 否 | 受管理 DSH Profile 的隔离目录。显式设置后 Studio 不会改写该目录；旧版 `.agentkit/dsh-home` 目录会保留，不会原地升级。 |
+| `KSADK_DSH_PROFILE` | DSH 插件命令 | 否 | `web` | 无 | 否 | 开发者 / Studio | 否 | 选择 DSH Profile 名称；Studio 默认使用 `web` profile，与 `KSADK_DSH_HOME` 一起用于发现已安装插件。 |
+| `KSADK_DSH_BIN` | DSH 插件命令 | 否 | 受管理固定工具链 | 无 | 否 | DSH 核心开发 / CI | 否 | 显式指定 DSH 命令路径，仅用于验证固定版本工具链；版本不匹配会拒绝执行。 |
+| `KSADK_TEAMS_SERVER_URL` | Teams | 否 | 空，使用本地团队存储 | 无 | 否 | 开发者 / 工作区配置 | 否 | 显式连接兼容 Teams 协议的服务端；未设置时保留本地模式。 |
+| `KSADK_TEAMS_ACCESS_TOKEN` | Teams | 按服务端鉴权要求 | 空 | 未设置时使用已配置的请求签名 | 是 | 本地 Secret / 环境变量 | 否 | 配置远端团队服务的 Bearer 凭据，不写入源码或日志。 |
 | `KSADK_PROXY_UPSTREAM_BASE` | Codex model proxy | 否 | `OPENAI_BASE_URL` / `OPENAI_API_BASE` | 无 | 否 | 开发者 / 平台 | 否 | Codex proxy 上游 base URL 覆盖。 |
 | `KSADK_PROXY_UPSTREAM_KEY` | Codex model proxy | 否 | `OPENAI_API_KEY` | 无 | 是 | 开发者 / 平台 | 否 | Codex proxy 上游凭据覆盖。 |
 | `KSADK_PROXY_TOKEN` | Codex model proxy | 否 | 运行时生成 | 无 | 是 | SDK 内部 | 否 | 本地回环 proxy 与 Codex 子进程之间的 bearer token；通常不应手动设置。 |
@@ -865,26 +856,15 @@ Hermes / OpenClaw 有大量镜像启动和安全策略变量，本文只列常�
 
 Kernel 续聊只查询 continuation 元数据；managed A2A 的根事件按当前 run 查询。数据库超时、锁等待和瞬时连接故障使用 0.5–30 秒退避恢复，保留 fencing 和幂等命令身份。provider 启动结果不确定时先收口原 run，不重复执行外部副作用。确定性坏历史继续隔离，新命令返回 `session_quarantined`；健康信息分别提供 recovering/quarantined session 数量与 ID。
 
-## 18. Studio Native 与 Harness 运行控制
-
-以下变量由开发者或可信启动配置提供，均非业务自定义变量，也没有兼容别名。启动时的 Native 选择不会迁移已有会话：已有 Managed 会话继续使用其原执行引擎；Native 会话仍须遵守冻结 Build 和身份边界。
+## 18. Harness 运行控制
 
 | 变量 | 是否必传 | 默认值与含义 |
 | --- | --- | --- |
-| `KSADK_STUDIO_NATIVE_DEFAULT` | 否 | 普通 Studio 默认 `1`；显式 Agent 选择或注入兼容执行宿主时默认 `0`。仅接受精确的 `0/1`。`1` 为新会话选择 Native，`0` 使用 Managed 兼容模式。 |
-| `KSADK_STUDIO_NATIVE_AGENT_IDS` | 否 | 逗号分隔的精确 Agent ID；兼容模式下仅这些 Agent 选择 Native。未显式设置 DEFAULT 时，提供此变量会关闭普通 Native 默认选择。 |
-| `KSADK_STUDIO_NATIVE_DURABLE` | 否 | 普通 Native 默认 `1`，显式兼容选择默认 `0`。仅接受 `0/1`；`1` 使用 SQLite 账本，`0` 使用进程内账本，后者不能跨进程恢复。必须同时启用 Native。 |
-| `KSADK_STUDIO_TEAMS_DEFAULT` | 否 | 默认 `1`，HTTP 启动后发现 Teams 能力；`0/false/no/off` 关闭默认发现。 |
 | `KSADK_HARNESS_SPEC` | Harness RPC 场景必传 | `python -m ksadk.harness.rpc` 读取的 HarnessSpec JSON 文件路径。 |
 | `KSADK_MODEL_GATEWAY_METADATA_FILE` | 否 | 未设置；模型网关能力元数据文件，在实测探针前读取。文件只应包含能力元数据，不应包含密钥。 |
 | `KSADK_MODEL_WIRE_API` | 否 | 默认 `chat`；直接 SDK 模型请求的协议，可选 `chat/responses`。 |
 | `KSADK_MODEL_COMPAT_RULE` | 否 | 未设置；显式端点兼容规则，优先级为调用参数、此变量、按端点和模型推断。 |
-| `KSADK_MODEL_REQUEST_IDLE_TIMEOUT_SECONDS` | 否 | 单次模型请求的空闲秒数；未设置时取 `min(180, max(60, run超时秒数 // 10))`，最终限制在 `1..run超时秒数`。持续输出仍受完整运行超时约束。 |
-| `KSADK_REASONING_ONLY_ACTION_BUDGET_CHARS` | 否 | 默认 `8192`；工具可用时，仅输出推理而无动作的字符预算，限制在 `1024..65536`，无效值使用默认值。 |
 | `KSADK_DELEGATION_DECISION_MAX_OUTPUT_TOKENS` | 否 | 默认 `2048`；Managed Harness 委派决策轮的最大输出 token，非正整数或无效值使用默认值。 |
-| `KSADK_RUN_STALL_WARN_SECONDS` | 否 | 默认 `60`；Studio 连续无进展达到此秒数时记录警告，`<=0` 关闭停滞监测。 |
-| `KSADK_RUN_STALL_DUMP_SECONDS` | 否 | 默认 `120`；无进展达到此秒数后按此间隔捕获诊断。 |
-| `KSADK_RUN_STALL_MAX_DUMPS` | 否 | 默认 `5`；同一次持续停滞最多保留的诊断次数。 |
 
 
 ### Managed A2A 分阶段等待上限

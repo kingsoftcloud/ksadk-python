@@ -59,7 +59,7 @@ agentengine web .
 
 ### 消息渠道与本地 Agent 连接
 
-Studio 的官方 Channel 页面随 KsADK wheel 分发，并在 Studio 监听器启动后后台激活。首次页面渲染不等待 DSH 插件工具链或 Channel 服务；后台激活失败只影响消息渠道页面，不影响 Agent、会话和其他工作区。设置 `KSADK_STUDIO_CHANNEL_DEFAULT=0` 可以关闭默认激活。
+SDK 通过 `ksadk.connector` 提供出站 WSS 客户端。渠道管理页面和 Channel 服务独立分发。
 
 在 **消息渠道** 页面配置独立 Channel 服务的 HTTPS 地址、账号、workspace 和 API token，再为需要接入 IM 的本地 Agent 启用连接。Studio 只为明确启用的 Agent 建立出站 WSS；本地不需要启动 `agentengine-channel` 服务，也不需要开放本地监听端口。Channel service 的部署和凭证签发由服务端负责，ksadk 只提供客户端协议和 UI。
 

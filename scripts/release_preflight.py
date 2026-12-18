@@ -59,9 +59,6 @@ MANAGED_DSH_TOOLCHAIN_TESTS = (
     "tests/plugins/test_dsh_capability_host_e2e.py",
     "tests/plugins/test_dsh_upstream_plugin_e2e.py",
 )
-# 浏览器门禁脚本已随 `tests/studio/` 移除——Studio 独立成仓，浏览器 E2E
-# 在那边维护。这里保留空元组，让 `for browser_gate in BROWSER_GATES` 自然跳过。
-BROWSER_GATES: tuple[str, ...] = ()
 SOURCE_E2E_STATUS_KEYS = (
     "compatibilityRegression",
     "codexNative",
@@ -693,7 +690,7 @@ def write_release_evidence_report(path: Path, report: Mapping[str, object]) -> N
     )
 
 
-def run_release_test_gates(*, skip_browser_gates: bool = False) -> dict[str, str]:
+def run_release_test_gates() -> dict[str, str]:
     """Run every source-level release gate with its required host enabled."""
 
     _run([sys.executable, "-m", "pytest", "-q", *COMPATIBILITY_TESTS])
@@ -728,29 +725,6 @@ def run_release_test_gates(*, skip_browser_gates: bool = False) -> dict[str, str
             "KSADK_DSH_UPSTREAM_E2E": "1",
         },
     )
-    # Studio browser verification belongs to its separate repository. Never
-    # manufacture a passed browser result by iterating an empty gate list.
-    if skip_browser_gates or not BROWSER_GATES:
-        return {name: "passed" for name in SOURCE_E2E_STATUS_KEYS}
-    # Provider registration is required before StudioService construction.
-    # Native tests install isolated toolchains of their own; browser processes
-    # share a separate disposable installation, never the user's profiles.
-    with tempfile.TemporaryDirectory(prefix="ksadk-browser-toolchain-") as toolchain_home:
-        python_path = os.pathsep.join(
-            value for value in (str(ROOT), os.environ.get("PYTHONPATH", "")) if value
-        )
-        browser_environment = {
-            "PYTHONPATH": python_path,
-            "AGENTENGINE_PLUGIN_TOOLCHAIN_HOME": toolchain_home,
-            "KSADK_STUDIO_CHANNEL_DEFAULT": "0",
-            "KSADK_STUDIO_TEAMS_DEFAULT": "0",
-        }
-        _run(
-            [sys.executable, "-m", "ksadk.cli", "plugin", "toolchain", "install"],
-            environment=browser_environment,
-        )
-        for browser_gate in BROWSER_GATES:
-            _run([sys.executable, browser_gate], environment=browser_environment)
     return {name: "passed" for name in SOURCE_E2E_STATUS_KEYS}
 
 
@@ -768,12 +742,6 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help="skip source E2E gates; evidence is generated as incomplete",
     )
     parser.add_argument(
-        "--skip-browser-gates",
-        action="store_true",
-        help="skip browser E2E gates (scheduler/conversation); use for "
-        "source-sync where browser infrastructure is unavailable",
-    )
-    parser.add_argument(
         "--evidence-output",
         type=Path,
         default=None,
@@ -788,9 +756,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     source_gate_statuses = {name: "not_run" for name in SOURCE_E2E_STATUS_KEYS}
     if not args.skip_tests:
-        source_gate_statuses = run_release_test_gates(
-            skip_browser_gates=args.skip_browser_gates
-        )
+        source_gate_statuses = run_release_test_gates()
     public_export = is_public_export(ROOT)
     validate_generated_static_tracking_policy(ROOT, public_export=public_export)
     source_commit = _current_source_commit()

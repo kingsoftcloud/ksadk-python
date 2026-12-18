@@ -50,13 +50,7 @@ The capability endpoint also publishes an in-memory provider MCP Resource that c
 
 The local capability host requires Node.js **>= 22.19** and the KsADK-pinned DSH release. It never falls back to an arbitrary DSH CLI from `PATH`.
 
-### DSH client UI and the Channel page
-
-Studio runs a managed full DSH Core/Profile. The official `@kingsoftcloud/dsh-channels-client` is a wheel-owned web client bundle. Its `dsh.client.inject` entry uses `@deepseek-ai/dsh-app-studio` and registers a Channels workspace slot in Studio. It mounts the UI only; it does not start a Channel API/worker or bundle the Channel service into the Python wheel.
-
-Studio installs and enables this bundle in the background after its HTTP service is ready. Set `KSADK_STUDIO_CHANNEL_DEFAULT=0` to disable automatic activation. A failed first activation does not block the Studio shell; restart Studio or explicitly enable the bundle from plugin settings to try again. An explicit disable is preserved instead of being undone on the next launch. The Channels page then calls the independently deployed Channel service through the local Studio API; Studio and high-code Agents share the outbound-WSS `ksadk.connector` protocol.
-
-The Channel UI and protocol client are maintained in ksadk-python and shipped in the wheel; DSH Core/Profile remains owned by the managed toolchain. Navigation, workspace slots, and mounting use DSH extension points instead of editing minified static assets.
+The SDK ships the outbound WSS client in `ksadk.connector`. Channel UI and the Channel service are distributed separately.
 
 ## Develop a DSH Bundle
 

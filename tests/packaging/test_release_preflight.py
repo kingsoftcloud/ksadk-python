@@ -12,7 +12,6 @@ import pytest
 
 from ksadk.version import VERSION
 from scripts.release_preflight import (
-    BROWSER_GATES,
     COMPATIBILITY_TESTS,
     CREDENTIAL_FREE_NATIVE_TESTS,
     MANAGED_DSH_TOOLCHAIN_TESTS,
@@ -44,8 +43,6 @@ def test_preflight_executes_release_journeys() -> None:
         "tests/plugins/test_dsh_capability_host_e2e.py",
         "tests/plugins/test_dsh_upstream_plugin_e2e.py",
     )
-    # 浏览器门禁已随 tests/studio 移除（Studio 独立成仓）
-    assert BROWSER_GATES == ()
 
 
 def test_preflight_references_only_existing_tests() -> None:
@@ -53,7 +50,6 @@ def test_preflight_references_only_existing_tests() -> None:
         *COMPATIBILITY_TESTS,
         *CREDENTIAL_FREE_NATIVE_TESTS,
         *MANAGED_DSH_TOOLCHAIN_TESTS,
-        *BROWSER_GATES,
     ):
         assert (Path(__file__).resolve().parents[2] / path).is_file(), path
 
@@ -99,25 +95,8 @@ def test_preflight_enables_real_managed_dsh_toolchain_gate(monkeypatch) -> None:
         (command, environment) for command, environment in calls
         if command[1:] == ("-m", "ksadk.cli", "plugin", "toolchain", "install")
     ]
-    browser_calls = [(command, env) for command, env in calls if command[-1] in BROWSER_GATES]
-    assert len(browser_calls) == len(BROWSER_GATES)
-    if BROWSER_GATES:
-        install, = installs
-        assert install[1]["AGENTENGINE_PLUGIN_TOOLCHAIN_HOME"]
-        # 浏览器门禁已随 tests/studio 移除；有门禁时才校验顺序
-        assert all(env == install[1] for _, env in browser_calls)
-        assert calls.index(install) < min(calls.index(call) for call in browser_calls)
-    else:
-        assert not installs
-        assert "studioBrowser" not in statuses
-
-
-def test_skipped_browser_gate_does_not_claim_passed(monkeypatch) -> None:
-    calls = []
-    monkeypatch.setattr("scripts.release_preflight._run", lambda cmd, **kwargs: calls.append(cmd))
-    statuses = run_release_test_gates(skip_browser_gates=True)
+    assert not installs
     assert "studioBrowser" not in statuses
-    assert not any(command[-1] in BROWSER_GATES for command in calls)
 
 
 def test_release_check_builds_provenance_bound_pair_before_release_gate() -> None:

@@ -50,13 +50,7 @@ DSH capability sidecar 只监听随机 loopback 端口，使用进程内 bearer 
 
 本地 capability host 要求 Node.js **>= 22.19**，并使用 KsADK 固定的 DSH 版本；不会回退到 `PATH` 中任意版本的 CLI。
 
-### DSH 客户端 UI 与 Channel 页面
-
-Studio 使用受管理的完整 DSH Core/Profile。官方 `@kingsoftcloud/dsh-channels-client` 是 wheel 自带的 web client bundle，通过 `dsh.client.inject` 接入 `@deepseek-ai/dsh-app-studio`，再把 Channels workspace slot 挂载到 Studio。它只提供 UI 挂载，不启动 Channel API/worker，也不把 Channel 服务打进 Python wheel。
-
-默认 Studio 启动会在 HTTP 服务可用后后台安装并启用该 bundle；`KSADK_STUDIO_CHANNEL_DEFAULT=0` 可关闭默认激活。首次激活失败不会阻塞 Studio 主页面，用户可以重新启动 Studio 或在插件设置中显式启用；显式停用不会被下一次启动的默认逻辑覆盖。Channels 页面再通过本地 Studio API 访问独立 Channel 服务，Studio 和高代码 Agent 共用 `ksadk.connector` 的出站 WSS 协议。
-
-Channel UI 页面和协议客户端由 ksadk-python 维护并随 wheel 分发；DSH Core/Profile 仍由受管工具链维护。Studio 可见导航、workspace slot 和页面挂载依赖 DSH 的正式 extension point，不需要修改 minified 静态文件。
+SDK 通过 `ksadk.connector` 提供出站 WSS 客户端。渠道管理页面和 Channel 服务独立分发。
 
 ## 开发 DSH Bundle
 

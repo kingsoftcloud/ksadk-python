@@ -59,7 +59,6 @@ from ksadk.runtime import (
     StartRequest,
     build_default_runtime_registry,
 )
-from ksadk.studio.service import StudioService
 
 SCOPE = RunScope(tenant_id="tenant", workspace_id="workspace", user_id="user", agent_id="agent")
 
@@ -778,14 +777,14 @@ def test_local_native_default_does_not_enable_cloud_execution(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_studio_default_registry_accepts_explicit_native_harness_factory(tmp_path):
+async def test_default_registry_accepts_explicit_native_harness_factory(tmp_path):
     bound = bindings()
     factory = HarnessExecutionEngineFactory(
         settings=NativeHarnessSettings(native_harness_enabled=True, engine_kind="native"),
         native_bindings=bound,
     )
-    service = StudioService(tmp_path / "studio", harness_runtime_factory=factory)
-    runtime = service.runtime_executor.create_adapter(
+    registry = build_default_runtime_registry(harness_factory=factory)
+    runtime = registry.create(
         RuntimeLaunchContext(runtime_type="harness", project_dir=tmp_path)
     )
     assert isinstance(runtime, NativeRuntimeAdapter)

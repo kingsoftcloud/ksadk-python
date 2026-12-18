@@ -31,16 +31,16 @@ import pytest
 
 from ksadk.kernel import ingress
 from ksadk.kernel.bootstrap import clear_agent_kernel_runtime
-from ksadk.studio.cloud import DirectAgentEngineCloudDeploymentGateway, InMemoryCloudGateway
-from ksadk.studio.contracts import (
+from ksadk.plugins.providers.legacy import LegacyBundleAdapter
+from ksadk.runners.langgraph_runner import LangGraphRunner
+from types import SimpleNamespace
+from ksadk.project.contracts import (
     BuildRecord,
     DeploymentRecord,
     DeploymentTarget,
-    RunStatus,
 )
-from ksadk.studio.repository import BuildRepository
-from ksadk.studio.service import StudioService
-from ksadk.studio.workspace import Workspace
+from ksadk.project.repository import BuildRepository
+from ksadk.project.workspace import Workspace
 from tests.e2e.codex_responses_stub import DeterministicResponsesStub
 
 _FIXTURE_ROOT = Path(__file__).parent / "fixtures"
@@ -61,7 +61,7 @@ def _fixture() -> tuple[bytes, dict]:
     return archive, provenance
 
 
-def _install_release_build(tmp_path: Path) -> tuple[StudioService, BuildRecord, bytes]:
+def _install_release_build(tmp_path: Path) -> tuple[Path, BuildRecord, bytes]:
     archive, provenance = _fixture()
     workspace = Workspace(tmp_path)
     workspace.initialize()
@@ -76,8 +76,10 @@ def _install_release_build(tmp_path: Path) -> tuple[StudioService, BuildRecord, 
             path = Path(member.filename)
             assert not path.is_absolute() and ".." not in path.parts
         bundle.extractall(bundle_root)
-    BuildRepository(workspace).save(build)
-    return StudioService(tmp_path), build, archive
+    repository = BuildRepository(workspace)
+    repository.save(build)
+    assert build.id in {item.id for item in repository.list()}
+    return bundle_root, repository.get(build.id), archive
 
 
 def test_release_082_asset_is_traceable_and_has_no_plugin_manifest() -> None:
@@ -122,48 +124,30 @@ async def test_current_runtime_opens_and_runs_release_082_code_bundle_without_ke
     ingress.clear_agent_kernel()
 
     try:
-        studio, build, _archive = _install_release_build(tmp_path)
-        assert studio.build_view(build.id).bundle_digest == build.bundle_digest
-        assert any(item["id"] == build.id for item in studio.evaluation_catalog()["builds"])
-
-        run_spec = studio.resolve_run_spec(build.id)
-        assert run_spec.launch_context.runtime_type == "langgraph"
-        assert run_spec.plugin_bundle_root is None
-        assert run_spec.request_config["agent_system"] == "Preserve the 0.8.2 role."
-
-        completed = await studio.run_service.run(
-            run_spec,
-            "hello",
-            session_id="release-082-compat-session",
+        root, build, _archive = _install_release_build(tmp_path)
+        manifest, provider = LegacyBundleAdapter().select_from_bundle(root)
+        assert manifest.bundle_digest == build.bundle_digest
+        assert manifest.runtime_type == "langgraph" and provider is None
+        role = (root / "instructions/system.md").read_text().strip()
+        assert role == "Preserve the 0.8.2 role."
+        runner = LangGraphRunner(
+            SimpleNamespace(entry_point="agent.py", agent_variable="graph"), str(root / "runtime")
         )
-        assert completed.status == RunStatus.COMPLETED
-        assert completed.output == "hello from release 0.8.2"
+        try:
+            runner.load_agent()
+            result = await runner.invoke({
+                "input": "hello", "session_id": "release-082-compat-session", "agent_system": role
+            })
+            assert result["output"] == "hello from release 0.8.2"
+        finally:
+            await runner.close()
         assert ingress.get_agent_kernel() is None
     finally:
         clear_agent_kernel_runtime()
         ingress.clear_agent_kernel()
 
 
-@pytest.mark.asyncio
-async def test_legacy_management_routes_remain_open() -> None:
-    code = DirectAgentEngineCloudDeploymentGateway._account_agent_view(
-        {
-            "agent_id": "ar-existing-code",
-            "framework": "langgraph",
-            "capabilities": {"session_event_chat": {"enabled": True}},
-        }
-    )
-    native = DirectAgentEngineCloudDeploymentGateway._account_agent_view(
-        {
-            "agent_id": "ar-existing-native",
-            "runtime_kind": "openclaw",
-        }
-    )
-    assert code["chatTransport"] == "studio-session-events"
-    assert native["chatTransport"] == "official-dashboard"
-
-    # Old receipts omit Release fields. Their defaults must keep management
-    # and the native/ManagedRuntime Dashboard path usable without admission.
+def test_legacy_managed_deployment_receipt_remains_readable():
     managed = DeploymentRecord(
         id="dep-existing-managed",
         build_id="build-existing-managed",
@@ -175,8 +159,8 @@ async def test_legacy_management_routes_remain_open() -> None:
         artifact_id="managed-runtime",
     )
     assert managed.requires_kernel is False
-    access = await InMemoryCloudGateway().get_deployment_dashboard_access(managed)
-    assert access["access_url"] == "memory://dashboard/ar-existing-managed"
+    assert managed.agent_id == "ar-existing-managed"
+    assert DeploymentRecord.model_validate_json(managed.model_dump_json()) == managed
 
 
 def _unused_local_port() -> int:

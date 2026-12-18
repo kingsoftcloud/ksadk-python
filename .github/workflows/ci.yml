@@ -287,7 +287,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra all
 
-      # Both internal and public branches compile Studio from source.
+      # Both branches consume the reviewed Web package.
       # Generated assets belong in packages, never in the Git tree.
       - name: Prepare companion Web source
         uses: ./.github/actions/prepare-web-candidate
@@ -424,8 +424,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra all
 
-      # browser e2e 起真实 HTTP server 服务 Studio 静态 bundle;resource_build_artifacts
-      # 校验打包产物。与主套件同样构建,避免 heavy job 缺产物。
+      # Browser and packaging tests require the same verified chat assets.
       - name: Prepare companion Web source
         uses: ./.github/actions/prepare-web-candidate
 

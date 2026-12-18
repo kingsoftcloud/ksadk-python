@@ -5,17 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import time
 from pathlib import Path
 from types import MappingProxyType
 
 import pytest
-from fastapi.testclient import TestClient
 
 from ksadk.plugins.bridges.dsh import DshPluginMutationError, DshProfilePluginBridge
 from ksadk.plugins.bundle import ResolvedPluginBundle
 from ksadk.plugins.contracts import CompositionProfile
-from ksadk.plugins.dsh_home import prepare_studio_dsh_home
 from ksadk.plugins.dsh_toolchain import DshToolchainManager
 from ksadk.plugins.host import PluginExecutionContext, PluginHost, PluginHostError
 from ksadk.plugins.providers.dsh import (
@@ -24,9 +21,7 @@ from ksadk.plugins.providers.dsh import (
     DshAgentProviderHost,
 )
 from ksadk.plugins.resolver import PluginRegistry
-from ksadk.studio.api import create_studio_app
-from ksadk.studio.contracts import BundleManifest
-from ksadk.studio.service import StudioService
+from ksadk.project.contracts import BundleManifest
 
 PLUGIN_NAME = "@ksadk-test/dsh-node-agent-provider"
 PROVIDER_REF = "plugin://io.ksadk.test.dsh-node-provider@1.0.0"
@@ -70,180 +65,6 @@ def _resolved_bundle(
         ),
         composition=composition,
     )
-
-
-def _wait(client: TestClient, operation_id: str) -> dict:
-    for _ in range(500):
-        payload = client.get(f"/api/v1/operations/{operation_id}").json()
-        if payload["status"] in {"SUCCEEDED", "FAILED", "CANCELLED", "INTERRUPTED"}:
-            return payload
-        time.sleep(0.01)
-    raise AssertionError(f"operation {operation_id} did not finish")
-
-
-def _studio_provider_spec() -> dict:
-    return {
-        "description": "Outside-repository DSH Node AgentProvider",
-        "runtime": {"type": "plugin", "providerRef": PROVIDER_REF},
-        "instructions": {"system": "Keep state across turns."},
-        "model": {
-            "provider": "openai-compatible",
-            "model": "fixture-model",
-            "endpointUrl": "https://model.example.test/v1/chat/completions",
-            "credentialRef": "env://MODEL_API_KEY",
-        },
-        "security": {
-            "allowedPermissions": ["process:host-user"],
-            "network": {
-                "mode": "restricted",
-                "allowedHosts": ["model.example.test"],
-                "allowPrivateNetwork": False,
-            },
-        },
-    }
-
-
-def test_normal_studio_discovers_runs_and_releases_external_node_provider(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    toolchain = DshToolchainManager(base_dir=tmp_path / "toolchains")
-    toolchain.install()
-    dsh_home = tmp_path / "dsh-home"
-    profile_name = "studio-node-e2e"
-    prepare_studio_dsh_home(dsh_home)
-    with DshProfilePluginBridge(
-        dsh_home=dsh_home,
-        profile=profile_name,
-        dsh_command=toolchain.require_command(),
-        cwd=toolchain.root,
-    ) as bridge:
-        installed = bridge.install_plugin(
-            str(_fixture_bundle()),
-            accept_host_permissions=True,
-        )
-        assert installed.installed is True
-        assert installed.enabled is False
-        assert PLUGIN_NAME not in bridge.project_profile().bundles
-        enabled = bridge.set_enabled(PLUGIN_NAME, enabled=True)
-        assert enabled.enabled is True
-
-    monkeypatch.setenv("AGENTENGINE_PLUGIN_TOOLCHAIN_HOME", str(tmp_path / "toolchains"))
-    monkeypatch.setenv("KSADK_DSH_HOME", str(dsh_home))
-    monkeypatch.setenv("KSADK_DSH_PROFILE", profile_name)
-    monkeypatch.setenv("KSADK_DSH_BIN", toolchain.require_command()[0])
-
-    workspace = tmp_path / "studio-workspace"
-    studio = StudioService(workspace)
-    app = create_studio_app(workspace, service=studio, security_enabled=False)
-    with TestClient(app) as client:
-        catalog = client.get("/api/v1/agent-providers")
-        assert catalog.status_code == 200, catalog.text
-        assert catalog.json()["items"] == [
-            {
-                "providerRef": PROVIDER_REF,
-                "pluginId": PLUGIN_NAME,
-                "resolvedVersion": "1.0.0",
-                "displayName": "DSH Cordis Node provider",
-                "state": "enabled",
-                "compatible": True,
-                "selectable": True,
-                "reason": None,
-                "permissions": ["process:host-user"],
-                "isolation": "sidecar",
-                "configSchemaDeclared": False,
-                "secretFields": [],
-            }
-        ]
-        manager = studio._dsh_provider_registration_manager
-        assert manager is not None
-        assert manager.inventory.state == "bound"
-        assert manager.inventory.packages[0].state == "bound"
-        # Discovery is bounded: the registration process must be released
-        # before Studio begins any provider execution in its own event loop.
-        assert manager.host_pids == ()
-        plugin_inventory = client.get("/api/v1/plugin-ecosystems/dsh/plugins").json()
-        assert plugin_inventory["items"][0]["runtimeState"] == {
-            "state": "bound",
-            "providerRef": PROVIDER_REF,
-            "errorCode": None,
-        }
-
-        created = client.post(
-            "/api/v1/agents",
-            json={
-                "id": "outside-node-provider",
-                "name": "Outside Node Provider",
-                "template": "blank",
-                "spec": _studio_provider_spec(),
-            },
-        )
-        assert created.status_code == 201, created.text
-        build_operation = client.post(
-            "/api/v1/agents/outside-node-provider/builds",
-            headers={"Idempotency-Key": "outside-node-build"},
-            json={"revision": 1},
-        )
-        build_done = _wait(client, build_operation.json()["id"])
-        assert build_done["status"] == "SUCCEEDED", build_done
-        build_id = build_done["resourceId"]
-
-        first_operation = client.post(
-            f"/api/v1/builds/{build_id}/runs",
-            headers={"Idempotency-Key": "outside-node-run-one"},
-            json={"input": {"role": "user", "content": "first"}},
-        )
-        first_done = _wait(client, first_operation.json()["id"])
-        assert first_done["status"] == "SUCCEEDED", first_done
-        first = client.get(f"/api/v1/runs/{first_done['resourceId']}").json()
-        assert first["status"] == "COMPLETED", first
-        assert first["output"] == "first:turn-1"
-
-        second_operation = client.post(
-            f"/api/v1/builds/{build_id}/runs",
-            headers={"Idempotency-Key": "outside-node-run-two"},
-            json={
-                "sessionId": first["sessionId"],
-                "input": {"role": "user", "content": "second"},
-            },
-        )
-        second_done = _wait(client, second_operation.json()["id"])
-        assert second_done["status"] == "SUCCEEDED", second_done
-        second = client.get(f"/api/v1/runs/{second_done['resourceId']}").json()
-        assert second["status"] == "COMPLETED", second
-        assert second["sessionId"] == first["sessionId"]
-        assert second["output"] == "second:turn-2"
-        assert studio.plugin_runs.active_activation_count == 1
-
-        disabled = client.post(
-            f"/api/v1/plugin-ecosystems/dsh/plugins/{PLUGIN_NAME}:disable"
-        )
-        assert disabled.status_code == 200, disabled.text
-        assert disabled.json()["item"]["state"] == "disabled"
-        assert disabled.json()["item"]["runtimeState"] == {
-            "state": "installed",
-            "providerRef": None,
-            "errorCode": None,
-        }
-        assert client.get("/api/v1/agent-providers").json()["items"] == []
-        assert studio.plugin_runs.active_activation_count == 0
-        assert manager.host_pids == ()
-        assert manager.inventory.packages[0].state == "installed"
-
-        rejected_operation = client.post(
-            f"/api/v1/builds/{build_id}/runs",
-            headers={"Idempotency-Key": "outside-node-run-disabled"},
-            json={"input": {"role": "user", "content": "must fail"}},
-        )
-        rejected = _wait(client, rejected_operation.json()["id"])
-        assert rejected["status"] == "FAILED"
-
-        removed = client.delete(
-            f"/api/v1/plugin-ecosystems/dsh/plugins/{PLUGIN_NAME}"
-        )
-        assert removed.status_code == 204, removed.text
-        assert manager.inventory.packages == ()
-        assert client.get("/api/v1/plugin-ecosystems/dsh/plugins").json()["items"] == []
 
 
 @pytest.mark.asyncio

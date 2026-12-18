@@ -76,29 +76,9 @@ _LEGACY_OVERSIZED_MAX = {
     "ksadk/plugins/providers/dsh_capabilities.py": 1450,
     "ksadk/plugins/teams/domain.py": 1501,
     "ksadk/plugins/ecosystem_bridge.py": 1105,
-    # 2026-09-18 full-suite triage froze the post-G9..M9 implementation
-    # baselines for the Studio core surfaces (context assembly, provider
-    # hooks, tool-result governance landed 2026-09-17/18). Responsibility
-    # extraction is deferred until the next feature seam change in each
-    # module; keep any further growth red.
-    "ksadk/studio/api.py": 2840,
     "ksadk/project/model_client.py": 2489,
-    "ksadk/studio/plugin_runtime.py": 1634,
-    "ksadk/studio/authoring_coordinator.py": 1034,
-    "ksadk/studio/cloud.py": 2361,
     "ksadk/project/contracts.py": 1062,
-    "ksadk/studio/dsh_capability_service.py": 1374,
-    "ksadk/studio/dsh_provider_registration.py": 1114,
-    "ksadk/studio/otel_trace.py": 1060,
     "ksadk/project/resource_catalog.py": 1416,
-    "ksadk/studio/run_activity.py": 1056,
-    "ksadk/studio/run_service.py": 3140,
-    "ksadk/studio/service.py": 3682,
-    # Responses approval continuation is intentionally colocated with the
-    # existing shared-Web response lifecycle so streaming and non-streaming
-    # entry points share one run identity.  Freeze this integrated baseline;
-    # the next lifecycle feature must first extract that coordinator.
-    "ksadk/studio/shared_web.py": 1934,
     "ksadk/toolsets/workspace.py": 1062,
     "ksadk/tui/loop.py": 1925,
     "ksadk/harness/browser_adapters/native_playwright.py": 1039,
@@ -138,13 +118,7 @@ _LEGACY_OVERSIZED_MAX.update({
     "ksadk/sessions/in_memory.py": 1030,
     "ksadk/sessions/postgres_service.py": 2193,
     "ksadk/sessions/resilient.py": 1483,
-    "ksadk/studio/api.py": 2989,
-    "ksadk/studio/authoring_coordinator.py": 1039,
-    "ksadk/studio/cloud.py": 2576,
     "ksadk/project/contracts.py": 1417,
-    "ksadk/studio/native_product.py": 1214,
-    "ksadk/studio/run_service.py": 3522,
-    "ksadk/studio/service.py": 3751,
     "ksadk/toolsets/sandbox.py": 1043,
 })
 

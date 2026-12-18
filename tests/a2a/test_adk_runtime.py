@@ -456,9 +456,6 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
             assert (await stack.store.load_run(started.run_id)).state == RunState.CANCELLED
             assert not await stack.store.list_pending_interactions(TENANT, "s1")
             assert sum(kind == "send" for kind, _ in wire.calls) == 1
-            from tests.studio_fixtures.test_r85_presentation import (
-                assert_managed_input_live_and_cursor_replay,
-            )
 
             assert_managed_input_live_and_cursor_replay(
                 await stack.events.read("s1", 0, 200), input_record.interaction_id
@@ -526,7 +523,6 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
         assert MessageToDict(sends[-1].parts[0].data) == "supplement"
         assert not await stack.store.list_pending_interactions(TENANT, "s1")
 
-        from tests.studio_fixtures.test_r85_presentation import assert_managed_input_live_and_cursor_replay
 
         assert_managed_input_live_and_cursor_replay(
             await stack.events.read("s1", 0, 200), input_record.interaction_id
@@ -560,3 +556,39 @@ async def test_unmanaged_adk_adapter_uses_kernel_root_identity(backend):
     assert len({event.scope_id for event in roots}) == 1
     assert all(event.run_id == "run-1" for event in roots)
     assert handle.run_id != "run-1"
+
+
+def assert_managed_input_live_and_cursor_replay(envelopes, interaction_id):
+    from ksadk.conversations.projector import project_interaction_conversation_item
+    from ksadk.conversations.runtime_projection import RuntimeConversationProjection
+    from ksadk.events.canonical import parse_runtime_event
+
+    roots = {e.payload["scope_id"] for e in envelopes if e.family == "runtime"
+             and e.family_version == 2 and e.payload["event_type"].startswith("run.")}
+    assert len(roots) == 1
+    for profile in ("flat-v1", "agent-block-v1"):
+        def project(after=None):
+            projection = RuntimeConversationProjection("s1", profile=profile, kernel_interactions=True)
+            controls = []
+            for e in envelopes:
+                if e.family == "runtime" and e.family_version == 2:
+                    projection.apply(parse_runtime_event(e.payload))
+                elif e.family == "interaction":
+                    item = project_interaction_conversation_item(e)
+                    if item is not None and item.payload.get("interactionId") == interaction_id:
+                        scoped = projection.scope_ledger_item(item)
+                        if after is None or e.seq > after:
+                            controls.append((e.seq, scoped))
+            return controls
+
+        live = project()
+        controls = [item.model_dump(mode="json", by_alias=True) for _, item in live]
+        assert [item["lifecycle"] for item in controls] == ["pending", "completed"]
+        assert [item["payload"]["revision"] for item in controls] == [1, 2]
+        assert len({item["itemId"] for item in controls}) == 1
+        assert all(item["visibility"] == "public" for item in controls)
+        assert all(item["nativeRef"]["parentScopeId"] for item in controls)
+        if profile == "agent-block-v1":
+            assert controls[0]["parentItemId"] == controls[1]["parentItemId"]
+        cut = live[0][0]
+        assert project(after=cut) == live[1:]

@@ -17,7 +17,7 @@ from ksadk.plugins.host import PluginHost, PluginHostError
 from ksadk.plugins.providers.codex import CodexAgentProviderFactory
 from ksadk.plugins.resolver import PluginRegistry
 from ksadk.sessions.in_memory import InMemorySessionService
-from ksadk.studio.contracts import BundleManifest, FileEntry
+from ksadk.project.contracts import BundleManifest, FileEntry
 
 pytest.importorskip("openai_codex")
 

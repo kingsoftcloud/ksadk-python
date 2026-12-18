@@ -91,13 +91,14 @@ def test_export_plan_includes_public_preflight_contract_files():
 
 def test_export_plan_keeps_build_inputs_and_excludes_generated_assets():
     module = _load_module()
-    assert module.is_excluded("ksadk/studio/react-ui/src/App.tsx") is True
+    assert module.is_excluded("ksadk/studio/api.py") is True
     assert module.is_excluded("ksadk/studio/react-ui/package-lock.json") is True
     for path in ("ksadk/studio/static/index.html", "ksadk/server/static/assets/app.js",
                  "ksadk/studio/react-ui/node_modules/react/index.js"):
         assert module.is_excluded(path) is True
     plan = module.build_export_plan(Path(__file__).resolve().parents[1])
-    assert not any(p.startswith(("ksadk/server/static/", "ksadk/studio/static/"))
+    assert "ksadk/cli/cmd_studio.py" in plan.export_paths
+    assert not any(p.startswith(("ksadk/server/static/", "ksadk/studio/", "tests/studio_fixtures/"))
                    for p in plan.export_paths)
 
 
@@ -144,6 +145,7 @@ def test_export_keeps_native_recovery_and_shared_test_fixtures():
     module = _load_module()
     exported = set(module.build_export_plan(SCRIPT_PATH.parents[1]).export_paths)
     required = {
+        "tests/harness/native/native_recovery_lease_fixture.py",
         "tests/harness/native/test_partial_summary_process.py",
         "tests/harness/native/test_summary_recovery_process.py",
         "tests/harness/native/test_compaction_reserve_process_recovery.py",

@@ -23,7 +23,6 @@ from ksadk.runtime.factory import (
     create_runtime_adapter,
 )
 from ksadk.runtime.launch import RuntimeLaunchContext, RuntimeServices
-from ksadk.studio.codex_plugin_store import _tree_digest as stored_marketplace_digest
 
 
 def _write_marketplace(
@@ -311,7 +310,16 @@ async def test_async_client_rejects_digest_drift_before_app_server_initializatio
 
 def test_marketplace_digest_rejects_executable_mode_drift(tmp_path: Path) -> None:
     bootstrap = _write_marketplace(tmp_path / "marketplace")
-    assert bootstrap.snapshot_digest == stored_marketplace_digest(bootstrap.root)
+    # Compare with the historical on-disk format independently of the current helper.
+    import hashlib
+    digest = hashlib.sha256()
+    for path in sorted(bootstrap.root.rglob("*"), key=lambda p: p.relative_to(bootstrap.root).as_posix()):
+        if path.is_file():
+            raw = path.read_bytes()
+            for data in (path.relative_to(bootstrap.root).as_posix().encode(),
+                         f"{path.stat().st_mode & 0o111:03o}".encode(), str(len(raw)).encode(), raw):
+                digest.update(data + bytes(1))
+    assert bootstrap.snapshot_digest == "sha256:" + digest.hexdigest()
     plugin_manifest = bootstrap.root / "plugins" / "alpha" / ".codex-plugin" / "plugin.json"
     plugin_manifest.chmod(0o755)
 

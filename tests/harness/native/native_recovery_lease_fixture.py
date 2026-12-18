@@ -16,7 +16,7 @@ from pathlib import Path
 from ksadk.harness.native import effect_control, effect_runtime
 from ksadk.harness.native.state import RunScope
 from ksadk.harness.stores.native_contract import LeaseBusy, encode
-from ksadk.studio.native_product import NativeHarnessEngine
+from ksadk.harness.native_facade import NativeHarnessEngine
 
 MODE_VARIABLE = "KSADK_NATIVE_RECOVERY_LEASE_MODE"
 
