@@ -65,9 +65,9 @@ OPENAI_MODEL_NAME=my-model
 | `KSADK_MODEL_PROXY_AGENTS` | comma-separated agent allowlist |
 | `KSADK_MODEL_PROXY_MODELS` | comma-separated model allowlist |
 | `KSADK_MODEL_PROXY_DENY` | comma-separated denylist for an emergency proxy disable |
-| `KSADK_STUDIO_NO_SECURITY` | controlled tests only; `1` disables the local session and CSRF checks |
-| `KSADK_STUDIO_SESSION_TOKEN` | local Studio browser session token (sensitive; generated randomly when unset) |
-| `KSADK_STUDIO_TRACE_CONTENT` | persist trace event content, default `1`; set to `0` to retain metadata only |
+| `KSADK_STUDIO_NO_SECURITY` | Legacy browser workbench only. controlled tests only; `1` disables the local session and CSRF checks |
+| `KSADK_STUDIO_SESSION_TOKEN` | Legacy browser workbench only. local Studio browser session token (sensitive; generated randomly when unset) |
+| `KSADK_STUDIO_TRACE_CONTENT` | Legacy browser workbench only. persist trace event content, default `1`; set to `0` to retain metadata only |
 
 ## Runtime, A2A, and A2UI in 0.8
 
@@ -394,7 +394,7 @@ KSADK_MCP_SERVERS='[{"name":"docs","url":"http://127.0.0.1:9000/mcp"}]'
 
 | Variable | Purpose |
 | --- | --- |
-| `KSADK_STUDIO_CHANNEL_DEFAULT` | Whether Studio activates the official Channel UI bundle in the background; defaults to `1`, and `0`, `false`, `no`, or `off` disables it |
+| `KSADK_STUDIO_CHANNEL_DEFAULT` | Legacy browser workbench only. Whether Studio activates the official Channel UI bundle in the background; defaults to `1`, and `0`, `false`, `no`, or `off` disables it |
 | `AGENTENGINE_CHANNEL_URL` | Startup default for the Channel service HTTPS address |
 | `KSYUN_ACCOUNT_ID` | Startup default for the Channel account identity |
 | `KSADK_CHANNEL_WORKSPACE_ID` | Startup default for the Connector workspace; Studio derives a stable value from the workspace when unset |

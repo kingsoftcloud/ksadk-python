@@ -20,7 +20,7 @@ agentengine studio .
 
 ## 安装与数据交接
 
-目标平台为 macOS 13 及以上的 Apple Silicon 和 Windows 11 x64。请使用本机交互终端。安装前会检查稳定渠道、平台、实际字节数、安装文件摘要和系统签名。缺少元数据或校验未通过时停止安装。后续升级由桌面应用负责。
+目标平台为 macOS 13 及以上的 Apple Silicon 和 Windows 11 x64。请使用本机交互终端。安装前会检查稳定渠道、平台、实际字节数、安装文件摘要和系统签名。缺少元数据或校验未通过时停止安装。此时请从[官方网站](https://kingsoftcloud.github.io/agentkit-studio/)获取应用并完成系统校验，再运行诊断。后续升级由桌面应用负责。
 
 启动器只通过私有本地请求传递选定目录，不加载项目配置。请先检查路径再接受请求。旧版桌面可能需要手动选择目录。
 
@@ -90,20 +90,8 @@ Studio 的插件页只展示两个明确的宿主边界：DSH Bundle/Profile 由
 
 Studio 与 `agentengine web` 都只绑定 loopback；它们不会把浏览器直接连到模型 provider。浏览器写操作由本地 session 和 CSRF token 校验，本机运行时再调用配置的框架 Runner。
 
-## 本地状态与重置
+## 升级与回退
 
-Studio 的工作区数据和会话是本地开发状态，不是需要提交的源代码。若只是想清理一次本地实验，可停止 Studio 后删除该工作区中的 `.agentengine/`，再重新启动。
+切换前备份整个旧工作区及其会话存储。请先在原环境处理未完成的审批或表单，保留旧环境和副本供查验。独立桌面不会续办旧任务。不要同时在两个版本中执行同一任务，也不要删除状态目录来消除等待。
 
-不要删除你的 Agent 源码或 `agentengine.yaml` 来重置会话；它们是项目定义，应正常纳入版本控制。
-
-## UI 包与源码
-
-安装 wheel 的用户不需要构建 Studio 前端：wheel 已包含经过审计的生产静态资源。公开仓保存 Studio 的 React / TypeScript 源码与依赖锁；构建门禁编译并审计静态资源。sdist 与 wheel 携带这些页面资源，生成文件不提交 Git。
-
-详见[构建与打包](./build-and-package.mdx)和[Web UI 源码与发布契约](./web-ui-source.mdx)。
-
-### 开发安装与页面版本核对
-
-`pip install -e` 只关联 Python 源码，不会自动编译前端。在 SDK 仓库执行 `make build-frontend` 后再重启 `ksadk studio`。wheel 用户无需执行前端构建。
-
-「设置 → 关于」显示当前服务提供的 JS/CSS 入口文件名，可以用文件名中的构建哈希核对包和页面。升级后先停止旧 Studio 进程，在激活的环境中执行 `uv pip install -U --no-cache --reinstall-package ksadk 'ksadk[all]'`，再用该环境的 `ksadk studio` 启动；浏览器使用强制刷新（macOS：Cmd+Shift+R，Windows/Linux：Ctrl+Shift+R）。如果仍旧，核对 `uv pip show ksadk`、CLI 路径与入口文件名，不能仅凭背景颜色判断安装失败。
+通过 `ksadk studio --doctor` 检查桌面识别情况。SDK 的 `make build-frontend` 只更新本地聊天页，详见[构建与打包](./build-and-package.mdx)和[Web UI 来源](./web-ui-source.mdx)。

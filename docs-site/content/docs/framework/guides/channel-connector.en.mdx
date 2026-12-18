@@ -11,9 +11,9 @@ IM ──> Channel service ──> outbound WSS ──> local Agent
 
 The Channel service is deployed separately. The KsADK wheel contains the Connector client and the official Studio Channel UI bundle; it does not install or start the `agentengine-channel` Python service. Local Studio also remains usable when the Channel service is unavailable because the first page does not wait for it.
 
-## Use it from Studio
+## Legacy workbench configuration (0.8.10)
 
-Start Studio after installing KsADK. The official DSH bundle activates the Channel page in the background by default. The listener starts first; a failed background installation only makes the Channel page unavailable and does not block the rest of Studio.
+These steps apply to the previous browser service. For the independent app, see [desktop setup](./agentkit-local-studio.mdx). The official DSH bundle activates the Channel page in the background by default. The listener starts first; a failed background installation only makes the Channel page unavailable and does not block the rest of Studio.
 
 Configure these fields on the **Channels** page:
 

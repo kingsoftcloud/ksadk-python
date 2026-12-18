@@ -20,7 +20,7 @@ The legacy flags `--port`, `-p`, `--no-open`, `--env-file`, `--codex-proxy`, `--
 
 ## Installation and data transfer
 
-The supported targets are Apple Silicon with macOS 13 or newer and x64 Windows 11. Use an interactive local terminal. The installer checks the stable channel, platform, exact byte count, file digest and system signature. Missing metadata or a failed check stops installation. The desktop handles its own updates.
+The supported targets are Apple Silicon with macOS 13 or newer and x64 Windows 11. Use an interactive local terminal. The installer checks the stable channel, platform, exact byte count, file digest and system signature. Missing metadata or a failed check stops installation. Install a verified build from the [official site](https://kingsoftcloud.github.io/agentkit-studio/) and run diagnostics again. The desktop handles its own updates.
 
 Only the chosen local path goes to the desktop through a private request. No workspace configuration is loaded by the launcher. Review the path before accepting. Older desktop versions may require manual selection.
 
@@ -90,20 +90,8 @@ The **Automations** page and the Agent detail automation tab use Scheduler Lite 
 
 Both Studio and `agentengine web` bind to loopback only; neither browser UI calls a model provider directly. Browser writes are checked with local session and CSRF tokens, then the local runtime invokes the configured framework runner.
 
-## Local state and reset
+## Upgrade and rollback
 
-Workspace data and conversations are local development state, not source code to commit. To clear a local experiment, stop Studio and remove `.agentengine/` inside that workspace before starting it again.
+Back up the legacy workspace and session storage. Finish pending approvals or forms in the original environment and retain that installation and a backup for review. The desktop app does not resume legacy tasks. Never run the same task in two versions or delete the state directory to clear a wait.
 
-Do not remove Agent source files or `agentengine.yaml` to reset conversations. Those files define the project and should remain under version control.
-
-## UI package and source
-
-Wheel users do not need to build the Studio frontend: the wheel includes the reviewed production static assets. The public repository, sdist, and wheel do not include editable Studio React / TypeScript source; the public release gate validates and packages only `ksadk/studio/static`.
-
-See [build and package](./build-and-package.mdx) and the [Web UI source and release contract](./web-ui-source.mdx) for details.
-
-### Editable installs and frontend diagnostics
-
-An editable Python install does not compile Studio assets. Run `make build-frontend` in the SDK repository and restart Studio. Wheels already contain the frontend.
-
-Settings → About shows the served JS/CSS entry filenames, including their build hashes. After stopping the old process, upgrade in the activated environment with `uv pip install -U --no-cache --reinstall-package ksadk 'ksadk[all]'`, restart that environment's `ksadk studio`, then hard-refresh the browser (Cmd+Shift+R on macOS, Ctrl+Shift+R on Windows/Linux). If the old page remains, compare `uv pip show ksadk`, the CLI path and entry filenames.
+Use `ksadk studio --doctor` to check desktop detection. The SDK target `make build-frontend` updates the local chat UI only. See [Build and package](./build-and-package.mdx) and [Web UI source](./web-ui-source.mdx).

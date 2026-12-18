@@ -11,9 +11,9 @@ IM ──> Channel service ──> outbound WSS ──> local Agent
 
 Channel 服务是独立部署的服务。KsADK wheel 只包含 Connector 客户端和 Studio 的官方 Channel UI bundle，不安装或启动 `agentengine-channel` Python 服务；本地 Studio 也不会因为 Channel 服务暂时不可用而阻塞首屏。
 
-## Studio 中使用
+## 旧工作台配置（0.8.10）
 
-安装 KsADK 后启动 Studio，Channel 页面默认随官方 DSH bundle 在后台激活。监听器先启动，后台装配失败只会让 Channel 页面暂时不可用，不会阻塞其他 Studio 页面。
+以下步骤适用于仍运行旧浏览器工作台的用户。独立桌面请查看[安装与交接说明](./agentkit-local-studio.mdx)。旧版启动后，Channel 页面默认随官方 DSH bundle 在后台激活。监听器先启动，后台装配失败只会让 Channel 页面暂时不可用，不会阻塞其他 Studio 页面。
 
 在 **消息渠道** 页面配置：
 
