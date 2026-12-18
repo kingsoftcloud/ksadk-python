@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from langgraph.graph import START, END, StateGraph, MessagesState
+from langgraph.graph import END, START, MessagesState, StateGraph
+from psycopg.conninfo import make_conninfo
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from ksadk.a2a.invocation_checkpoint import PostgresA2AInvocationCheckpointStore
@@ -55,7 +56,7 @@ async def main():
             yield event
     service.invoke = capture_invoke
     plain = dsn.replace('postgresql+asyncpg://', 'postgresql://', 1)
-    plain += '?options=-csearch_path%3D' + schema
+    plain = make_conninfo(plain, options=f'-csearch_path={schema}')
     async with AsyncPostgresSaver.from_conn_string(plain) as saver:
         await saver.setup()
         builder = StateGraph(MessagesState)

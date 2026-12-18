@@ -87,6 +87,7 @@ async def main():
 
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from langgraph.graph import END, START, MessagesState, StateGraph
+    from psycopg.conninfo import make_conninfo
 
     from ksadk.a2a.langgraph_managed import remote_node
     from ksadk.runners.langgraph_runner import LangGraphRunner
@@ -94,7 +95,7 @@ async def main():
 
     resources = AsyncExitStack()
     graph_dsn = dsn.replace("postgresql+asyncpg://", "postgresql://", 1)
-    graph_dsn += "?options=-csearch_path%3D" + native_schema
+    graph_dsn = make_conninfo(graph_dsn, options=f"-csearch_path={native_schema}")
     saver = await resources.enter_async_context(AsyncPostgresSaver.from_conn_string(graph_dsn))
     await saver.setup()
     workflow = os.environ["R85_KERNEL_NATIVE_WORKFLOW"]
