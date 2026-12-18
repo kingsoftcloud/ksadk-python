@@ -62,20 +62,13 @@ Create a new project.
 ```bash title="bash"
 agentengine init my-agent -f langgraph
 agentengine init my-agent -f adk
-agentengine init my-codex-agent -f codex
 agentengine init my-agent --from-agent ./existing_agent.py
 ```
 
 Supported framework flags include `adk`, `langchain`, `langgraph`,
-`deepagents`, `openclaw`, `hermes`, and `codex`. Public examples should prefer the
+`deepagents`, `openclaw`, and `hermes`. Public examples should prefer the
 frameworks that can run locally without internal infrastructure.
 
-<Callout type="info" title="New in 0.8: declarative Codex project">
-`agentengine init --framework codex` creates only `agentengine.yaml`, `.env`,
-`requirements.txt`, and a README; it does not create `agent.py`. Its
-`artifact_type` is `ManagedRuntime`: native Codex runs locally and the server
-selects the cloud Runtime image. See [Codex Managed Runtime](../framework/guides/managed-runtime.mdx).
-</Callout>
 
 <Callout type="info">
   After importing existing code, inspect `agentengine.yaml` before running.
@@ -131,10 +124,6 @@ agentengine web . --port 7860
 agentengine web . --model my-model
 agentengine web . --no-open
 ```
-
-Codex ManagedRuntime uses the same `agentengine web . --no-open` command. It
-validates the native Codex binary for the current operating system and reports
-when an offline Runtime version is not explicitly locked.
 
 ### `agentengine studio`
 
@@ -197,24 +186,6 @@ agentengine openclaw --help
 <Callout type="info">
   Use `--dry-run` where supported when documenting or reviewing deployment-shaped commands.
 </Callout>
-
-### Codex ManagedRuntime (New in 0.8)
-
-`artifact_type: ManagedRuntime` makes `agentengine build .` create a local audit
-zip containing only YAML and a lock. It is not a deployment upload; direct
-deployment sends an inline manifest for the server to resolve through its Runtime
-catalog:
-
-```bash title="bash"
-agentengine build .
-agentengine deploy . --target serverless --dry-run
-agentengine deploy . --target serverless
-```
-
-ManagedRuntime does not use a KS3 code package, so `--push`, `--ks3-bucket`, and
-`--ks3-path` are rejected. Forcing `--mode code` also fails so a developer-machine
-binary cannot enter a Linux deployment path. Use explicit `--mode container` when
-you maintain the image yourself.
 
 ### Runtime env pass-through
 

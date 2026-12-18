@@ -73,11 +73,9 @@ ROOT_HELP_COMMANDS = {
     "init",
     "hermes",
     "launch",
-    "managed-runtime",
     "mcp",
     "observe",
     "openclaw",
-    "plugin",
     "run",
     "studio",
     "version",
@@ -93,17 +91,15 @@ SHORT_HELP_MAP = {
     "completion": "Shell 补全管理",
     "dashboard": "打开云端 Agent Dashboard",
     "deploy": "部署到云端",
-    "eval": "评测本地、A2A 或 Codex Agent",
+    "eval": "评测本地或 A2A Agent",
     "evalset": "预览或上传 EvalSet 云端快照",
     "files": "管理 workspace 文件",
     "hermes": "Hermes Agent 资源管理",
     "init": "创建新项目",
     "launch": "一键构建+部署",
-    "managed-runtime": "启动平台托管的 YAML Agent",
     "mcp": "MCP 资源管理",
     "observe": "导出本地 Agent 观测数据",
     "openclaw": "OpenClaw 资源管理",
-    "plugin": "插件验证、安装与启停管理",
     "run": "运行 Agent",
     "studio": "打开 AgentKit Studio 官网下载页",
     "version": "Agent 版本管理",
@@ -186,7 +182,7 @@ class ColoredHelpGroup(click.Group):
         _write_colored_help_row(formatter, "agentengine run", "运行 API Server")
         _write_colored_help_row(formatter, "agentengine web", "本地调试 Agent Invoke UI")
         _write_colored_help_row(formatter, "agentengine studio", "AgentKit Studio 官网下载")
-        _write_colored_help_row(formatter, "agentengine eval", "评测本地、A2A 或 Codex Agent")
+        _write_colored_help_row(formatter, "agentengine eval", "评测本地或 A2A Agent")
         _write_colored_help_row(formatter, "agentengine evalset", "预览或上传 EvalSet 云端快照")
         _write_colored_help_row(formatter, "agentengine observe", "导出本地 Agent 观测数据")
 
@@ -195,11 +191,6 @@ class ColoredHelpGroup(click.Group):
         _write_colored_help_row(formatter, "agentengine build", "构建部署制品")
         _write_colored_help_row(formatter, "agentengine deploy", "部署到云端")
         _write_colored_help_row(formatter, "agentengine launch", "一键构建+部署")
-        _write_colored_help_row(
-            formatter,
-            "agentengine managed-runtime",
-            "启动平台托管的 YAML Agent",
-        )
         _write_colored_help_row(formatter, "agentengine agent", "Agent 资源管理")
         _write_colored_help_row(formatter, "agentengine version", "Agent 版本管理")
         _write_colored_help_row(formatter, "agentengine mcp", "MCP 资源管理")
@@ -212,7 +203,6 @@ class ColoredHelpGroup(click.Group):
         # 配置与工具
         formatter.write(click.style("  🧰  配置:\n\n", fg="yellow", bold=True))
         _write_colored_help_row(formatter, "agentengine config", "项目配置向导与模型配置")
-        _write_colored_help_row(formatter, "agentengine plugin", "插件验证、安装与启停管理")
         _write_colored_help_row(formatter, "agentengine completion", "Shell 补全管理")
 
         # 自定义 Options 格式化
@@ -355,18 +345,16 @@ def _register_commands():
     _add_command_once(cli, web)
 
     if _runtime_only:
-        # Skip create/deploy/run/managed_runtime imports on the runtime path.
+        # Skip create/deploy/run imports on the runtime path.
         return
 
     from ksadk.cli.cmd_create import create
     from ksadk.cli.cmd_deploy import deploy
-    from ksadk.cli.cmd_managed_runtime import managed_runtime
     from ksadk.cli.cmd_run import run
 
     # 注册现有命令
     _add_command_once(cli, run)
     _add_command_once(cli, deploy)
-    _add_command_once(cli, managed_runtime)
 
     # init 作为主命令 (PRD 规范)
     _add_command_once(cli, create, name="init")
@@ -392,8 +380,6 @@ def _register_commands():
     # MCP 命令组
     _register_optional_command(cli, "ksadk.cli.cmd_mcp", "mcp")
 
-    # Plugin 命令组
-    _register_optional_command(cli, "ksadk.cli.cmd_plugin", "plugin")
 
     # Completion 命令组
     _register_optional_command(cli, "ksadk.cli.cmd_completion", "completion")
@@ -473,33 +459,6 @@ def _main():
                     )
     except ImportError:
         pass
-
-    # Retain saved workspace settings for other CLI commands.
-    from pathlib import Path
-
-    from ksadk.project.configuration import WorkspaceConfiguration
-    from ksadk.project.workspace import Workspace
-
-    try:
-        root = Path.cwd()
-        if any(
-            (root / ".agentkit" / name).is_file()
-            for name in ("config.yaml", "settings.yaml", "secrets.env")
-        ):
-            configuration = WorkspaceConfiguration(Workspace(root))
-            effective = configuration.environment()
-            os.environ.update(effective)
-            if (
-                "codexProxy" in configuration.settings()
-                and "KSADK_CODEX_USE_PROXY" not in effective
-            ):
-                os.environ.pop("KSADK_CODEX_USE_PROXY", None)
-    except Exception as error:
-        cli_error = cli_error_from_exception(error, show_help=False)
-        emit_cli_error(cli_error)
-        raise SystemExit(cli_error.exit_code) from None
-
-    # 全局配置回退: .env 未设置的变量从 ~/.agentengine/settings.json 补充
     try:
         from ksadk.configs.global_config import get_env_from_global_config
 

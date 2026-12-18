@@ -102,9 +102,7 @@ async def test_output_commit_before_descriptor_completion_replays_in_canonical_o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("framework", ["codex", "langgraph"])
-async def test_framework_recovery_returns_all_persisted_parts(framework):
-    import json
+async def test_framework_recovery_returns_all_persisted_parts():
 
     from a2a.types import Artifact, Part
 
@@ -122,22 +120,10 @@ async def test_framework_recovery_returns_all_persisted_parts(framework):
     cold = A2AInvocationService(space_client=wire, event_store=events,
                                 checkpoint_store=checkpoint, policy=first._policy)
     emitted = []
-    if framework == "codex":
-        from ksadk.a2a.codex import CodexExpertInvocation, codex_expert
+    from ksadk.a2a.langgraph_managed import bind_managed_langgraph, remote_node
 
-        class Provider:
-            async def resolve(self, spec, call):
-                return CodexExpertInvocation(initial, trigger(), cold)
-
-        response = await codex_expert(initial.spec).invoke(
-            {"threadId": "t", "turnId": "turn", "callId": "call_1", "tool": "expert",
-             "arguments": {"message": "hello"}}, provider=Provider(), emit=emitted.append)
-        assert json.loads(response["contentItems"][0]["text"])["reply"] == "hello world"
-    else:
-        from ksadk.a2a.langgraph_managed import bind_managed_langgraph, remote_node
-
-        with bind_managed_langgraph(cold, lambda *_: (initial, trigger()), emitted.append):
-            result = await remote_node(initial.spec)({"messages": []}, {})
-        assert result["messages"][0].content == "hello world"
+    with bind_managed_langgraph(cold, lambda *_: (initial, trigger()), emitted.append):
+        result = await remote_node(initial.spec)({"messages": []}, {})
+    assert result["messages"][0].content == "hello world"
     assert [event.seq for event in emitted] == sorted(event.seq for event in emitted)
     assert sum(kind == "send" for kind, _ in wire.calls) == 1

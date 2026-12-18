@@ -391,7 +391,7 @@ class LangGraphRunner(
         from psycopg.rows import dict_row
         from psycopg_pool import AsyncConnectionPool
 
-        from ksadk.harness.engine.postgres_checkpointer import bounded_postgres_saver_class
+        from ksadk.runtime.postgres_checkpointer import bounded_postgres_saver_class
 
         budget = session_db_budget()
         timeout = budget.connect_seconds

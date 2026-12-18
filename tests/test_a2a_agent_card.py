@@ -85,8 +85,9 @@ def test_agent_card_uses_the_official_a2a_1_wire_shape():
 
 
 def test_a2a_card_cli_emits_the_official_wire_shape(tmp_path):
+    (tmp_path / "agent.py").write_text("root_agent = object()\n", encoding="utf-8")
     (tmp_path / "agentengine.yaml").write_text(
-        "name: local-codex\nframework: codex\n",
+        "name: local-agent\nframework: adk\n",
         encoding="utf-8",
     )
 

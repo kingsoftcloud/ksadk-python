@@ -18,7 +18,7 @@
     "guides/evaluation-observability",
     "guides/frameworks",
     "tutorials",
-    "---[Blocks]Harness and Plugins---",
+    "---[Blocks]Runtime and migration---",
     "guides/runtime-architecture",
     "guides/harness-app",
     "guides/plugins-and-automations",

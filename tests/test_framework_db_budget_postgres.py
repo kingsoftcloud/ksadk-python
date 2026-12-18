@@ -22,7 +22,7 @@ from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from sqlalchemy import event as sa_event
 from sqlalchemy import text
 
-from ksadk.harness.engine.postgres_checkpointer import (
+from ksadk.runtime.postgres_checkpointer import (
     CheckpointCommitUnknown,
     bounded_postgres_saver_class,
     create_bounded_postgres_saver,
@@ -202,7 +202,7 @@ async def test_adk_and_langgraph_survive_new_process(postgres_dsn: str) -> None:
     child = """
 import asyncio
 import os
-from ksadk.harness.engine.postgres_checkpointer import create_bounded_postgres_saver
+from ksadk.runtime.postgres_checkpointer import create_bounded_postgres_saver
 from ksadk.memory.adk.bounded_database_session_service import BoundedADKDatabaseSessionService
 from ksadk.memory.adk.short_term_memory import _normalize_database_url
 

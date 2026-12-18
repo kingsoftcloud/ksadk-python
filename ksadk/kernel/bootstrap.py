@@ -237,9 +237,6 @@ class AgentKernelReadiness:
         # 诊断字段（additive，runtime 内部端点非 wire 冻结合同）：
         # degraded 时必须能从 health 直接回答 "为什么降级、何时降级"，
         # 出问题的 session 明细同样可见，运维不必再对着布尔值猜。
-        teams_descriptor = getattr(self.runtime, "teams_host_descriptor", None)
-        if teams_descriptor is not None:
-            health["teams_host"] = await teams_descriptor()
         if quarantined:
             health["quarantined_session_ids"] = sorted(quarantined)
         if self.runtime._session_retry_after:

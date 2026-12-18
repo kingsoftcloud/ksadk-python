@@ -36,7 +36,7 @@ from ksadk.events.content import (
     ToolResultContent,
 )
 from ksadk.events.usage import usage_mode
-from ksadk.harness.service_presentation import engine_presentation, engine_view_hash
+from ksadk.conversations.service_presentation import engine_presentation, engine_view_hash
 from ksadk.kernel.contracts import SessionEventEnvelope
 
 _INTERACTION_EVENT_TYPES = frozenset(
@@ -383,7 +383,7 @@ def public_item_presentation(event: RuntimeEvent, kind: str) -> dict[str, Any]:
     """
     metadata = event.source.metadata
     if kind == "tool_call":
-        from ksadk.harness.tool_display_contract import safe_tool_display
+        from ksadk.conversations.tool_display_contract import safe_tool_display
 
         display = safe_tool_display(metadata.get("tool_display"))
         return {"toolDisplay": display} if display is not None else {}

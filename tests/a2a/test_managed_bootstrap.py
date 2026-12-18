@@ -19,7 +19,6 @@ from ksadk.a2a.identity import (
 from ksadk.a2a.resume_store import InMemoryA2AResumeStateStore
 from ksadk.a2a.task_event_outbox import SQLiteA2ATaskEventOutbox
 from ksadk.a2a.task_store import build_a2a_task_store
-from ksadk.harness import HarnessApp
 from ksadk.runtime.runner_adapter import RunnerRuntimeAdapter
 from ksadk.server.composition import configure_runtime_app
 from ksadk.server.factory import RuntimeAppConfig, create_runtime_app
@@ -491,57 +490,3 @@ async def test_inbound_only_bootstrap_does_not_require_outbound_dependencies(tmp
             bootstrap.client_for_space(SPACE_A)
     finally:
         await bootstrap.stop(flush_timeout_seconds=0)
-
-
-def test_harness_uses_the_managed_bootstrap_path(tmp_path) -> None:
-    hosted_client = httpx.AsyncClient(trust_env=False)
-
-    async def verify(request):  # noqa: ANN001, ANN202
-        if request.headers.get("x-gateway-mtls") != "verified":
-            raise PermissionError("Gateway mTLS is required")
-        return A2AIngressIdentity(
-            account_id="account-a",
-            tenant_id="tenant-a",
-            caller_principal_type="user",
-            caller_principal_id="caller-a",
-            target_agent_id="ar-00000000000040008000000000000041",
-            target_runtime_id="runtime-a",
-            target_a2a_agent_id=A2A_AGENT_ID,
-            authn_mode="api_key",
-        )
-
-    bootstrap = AgentEngineA2ABootstrap.from_platform(
-        runtime_metadata=RuntimeA2AMetadata(
-            account_id="account-a",
-            tenant_id="tenant-a",
-            agent_id="ar-00000000000040008000000000000041",
-            a2a_agent_id=A2A_AGENT_ID,
-            runtime_id="runtime-a",
-            internal_base_url="https://runtime.internal",
-            name="harness-agent",
-            version="1.0.0",
-            skills=ECHO_SKILLS,
-        ),
-        task_store=build_a2a_task_store(
-            dsn=f"sqlite+aiosqlite:///{tmp_path}/tasks.sqlite3",
-        ),
-        context_store=SQLiteA2AContextStore(tmp_path / "contexts.sqlite3"),
-        checkpoint_store=_ReadyCheckpointStore([]),
-        resume_state_store=_ReadyResumeStateStore([]),
-        gateway_identity_verifier=CallableGatewayIdentityVerifier(verify),
-        gateway_probe_verifier=CallableGatewayProbeVerifier(_allow_probe),
-        external_transport=RuntimeLocalA2AExternalTransport(),
-        control_plane=object(),
-        hosted_http_client=hosted_client,
-        event_outbox=SQLiteA2ATaskEventOutbox(tmp_path / "events.sqlite3"),
-    )
-    config_path = tmp_path / "harness.yaml"
-    config_path.write_text("model: test-model\nprompt: test prompt\n", encoding="utf-8")
-    harness = HarnessApp.from_yaml(config_path, a2a=bootstrap, workspace_root=tmp_path)
-
-    try:
-        with TestClient(harness.build_app()) as client:
-            assert client.post("/a2a/jsonrpc", json={}).status_code == 401
-            assert harness.build_app().state.runtime.a2a_server is bootstrap.server
-    finally:
-        asyncio.run(hosted_client.aclose())

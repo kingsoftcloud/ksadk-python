@@ -13,8 +13,7 @@ import pytest
 from ksadk.version import VERSION
 from scripts.release_preflight import (
     COMPATIBILITY_TESTS,
-    CREDENTIAL_FREE_NATIVE_TESTS,
-    MANAGED_DSH_TOOLCHAIN_TESTS,
+    CUSTOM_AGENT_TESTS,
     RELEASE_E2E_STATUS_KEYS,
     Phase2PreflightError,
     build_release_evidence_report,
@@ -34,69 +33,24 @@ SOURCE_COMMIT = "a" * 40
 def test_preflight_executes_release_journeys() -> None:
     assert "tests/compat/test_release_082_asset_compat.py" in COMPATIBILITY_TESTS
     assert "tests/compat/test_release_legacy_compat.py" in COMPATIBILITY_TESTS
-    assert "tests/e2e/test_codex_plugin_bridge_e2e.py" in CREDENTIAL_FREE_NATIVE_TESTS
-    assert "tests/e2e/test_codex_provider_app_server_e2e.py" in CREDENTIAL_FREE_NATIVE_TESTS
-    assert "tests/e2e/test_codex_subagent_provider_e2e.py" in CREDENTIAL_FREE_NATIVE_TESTS
-    assert MANAGED_DSH_TOOLCHAIN_TESTS == (
-        "tests/e2e/test_dsh_managed_toolchain_e2e.py",
-        "tests/plugins/test_dsh_node_provider_e2e.py",
-        "tests/plugins/test_dsh_capability_host_e2e.py",
-        "tests/plugins/test_dsh_upstream_plugin_e2e.py",
-    )
+    assert "tests/test_deepagents_integration.py" in CUSTOM_AGENT_TESTS
+    assert "tests/agui/test_local_approval_recovery.py" in CUSTOM_AGENT_TESTS
 
 
 def test_preflight_references_only_existing_tests() -> None:
-    for path in (
-        *COMPATIBILITY_TESTS,
-        *CREDENTIAL_FREE_NATIVE_TESTS,
-        *MANAGED_DSH_TOOLCHAIN_TESTS,
-    ):
+    for path in (*COMPATIBILITY_TESTS, *CUSTOM_AGENT_TESTS):
         assert (Path(__file__).resolve().parents[2] / path).is_file(), path
 
 
-def test_preflight_enables_real_managed_dsh_toolchain_gate(monkeypatch) -> None:
-    calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
-
-    def record(command, *, environment=None) -> None:
-        calls.append((tuple(command), environment))
-
-    monkeypatch.setattr("scripts.release_preflight._run", record)
+def test_preflight_runs_custom_agents_and_compatibility(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr("scripts.release_preflight._run", lambda cmd: calls.append(cmd))
     statuses = run_release_test_gates()
-
-    toolchain_calls = [
-        (command, environment)
-        for command, environment in calls
-        if any(path in command for path in MANAGED_DSH_TOOLCHAIN_TESTS)
+    assert calls == [
+        [sys.executable, "-m", "pytest", "-q", *suite]
+        for suite in (COMPATIBILITY_TESTS, CUSTOM_AGENT_TESTS)
     ]
-    assert toolchain_calls == [
-        (
-            (
-                sys.executable,
-                "-m",
-                "pytest",
-                "-q",
-                "tests/e2e/test_dsh_managed_toolchain_e2e.py",
-                "tests/plugins/test_dsh_node_provider_e2e.py",
-                "tests/plugins/test_dsh_capability_host_e2e.py",
-                "tests/plugins/test_dsh_upstream_plugin_e2e.py",
-            ),
-            {
-                "KSADK_DSH_TOOLCHAIN_E2E": "1",
-                "KSADK_DSH_UPSTREAM_E2E": "1",
-            },
-        )
-    ]
-    assert statuses == {
-        "compatibilityRegression": "passed",
-        "codexNative": "passed",
-        "managedDshToolchain": "passed",
-    }
-    installs = [
-        (command, environment) for command, environment in calls
-        if command[1:] == ("-m", "ksadk.cli", "plugin", "toolchain", "install")
-    ]
-    assert not installs
-    assert "studioBrowser" not in statuses
+    assert statuses == {"compatibilityRegression": "passed", "customAgentRuntimes": "passed"}
 
 
 def test_release_check_builds_provenance_bound_pair_before_release_gate() -> None:
@@ -374,7 +328,7 @@ def test_clean_install_gate_installs_wheel_and_rebuilt_sdist_wheel_separately(
         and any(item.endswith(".whl") and item != str(artifacts[0]) for item in command)
     )
     assert sdist_build < rebuilt_install
-    assert sum(command[-3:] == ("plugin", "toolchain", "--help") for command in commands) == 2
+    assert sum(command[-2:] == ("web", "--help") for command in commands) == 2
     smoke_calls = [command for command in commands if "-c" in command]
     assert len(smoke_calls) == 6
     persistence_calls = [command for command in smoke_calls if "-I" in command]

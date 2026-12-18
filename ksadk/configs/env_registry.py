@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from ksadk.configs.env_registry_a2a import A2A_ENV_VAR_REGISTRY_ITEMS
 from ksadk.configs.env_registry_pcm import PCM_ENV_VAR_REGISTRY_ITEMS
-from ksadk.configs.env_registry_teams import TEAMS_ENV_VAR_REGISTRY_ITEMS
 from ksadk.configs.env_var_spec import EnvVarSpec
 
 _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
@@ -13,18 +12,12 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "",
     ),
     EnvVarSpec("KSADK_CHAT_PREFERRED_TRANSPORT", "agui", "Preferred available chat transport: ag-ui or responses; existing endpoints remain available."),
-    EnvVarSpec("KSADK_HARNESS_SERVICE_URL", "harness", "Opt-in external Harness service base URL."),
-    EnvVarSpec("KSADK_HARNESS_SERVICE_TOKEN", "harness", "External Harness service access credential.", sensitive=True),
-    EnvVarSpec("KSADK_HARNESS_SERVICE_WORKSPACE", "harness", "Existing absolute local workspace mount for the Harness service adapter."),
-    EnvVarSpec("KSADK_HARNESS_SERVICE_CA_FILE", "harness", "CA file used to verify the Harness service TLS certificate."),
-    EnvVarSpec("KSADK_HARNESS_SERVICE_DURABLE_APPROVALS", "harness", "Enable the external service durable approval contract only when supported.", "0"),
     EnvVarSpec(
         "KSADK_TRAFFIC_SOURCE",
         "cloud",
         "Cloud resource request X-Traffic-Source header.",
         "agentkit",
     ),
-    *TEAMS_ENV_VAR_REGISTRY_ITEMS,
     EnvVarSpec("KSADK_KERNEL_STREAM_HEARTBEAT_SECONDS", "server",
                "Transport-only authenticated Kernel SSE heartbeat interval; positive finite seconds.", "15"),
     EnvVarSpec("KSADK_A2A_INBOUND_ADMISSION_SECONDS", "a2a", "Bounded recovery of the same inbound Task's Kernel command admission.", "60"),
@@ -53,21 +46,8 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
     EnvVarSpec(
         "KSADK_MEMORY_POSTGRES_DSN",
         "memory",
-        "Harness memory PostgreSQL DSN.",
+        "PostgreSQL DSN for the local memory provider.",
         sensitive=True,
-        documented=False,
-    ),
-    EnvVarSpec(
-        "KSADK_OTEL_ENDPOINT",
-        "harness",
-        "Optional Harness trace export endpoint.",
-        documented=False,
-    ),
-    EnvVarSpec(
-        "KSADK_OTEL_SERVICE_NAME",
-        "harness",
-        "Harness trace service name.",
-        "ksadk-harness",
         documented=False,
     ),
     EnvVarSpec(
@@ -168,58 +148,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "KSADK_CHECKPOINT_BACKEND", "sessions", "LangGraph checkpoint backend selector.", "local"
     ),
     EnvVarSpec("KSADK_CHECKPOINT_PATH", "sessions", "Local SQLite checkpoint database path."),
-    EnvVarSpec(
-        "KSADK_CODEX_USE_PROXY",
-        "codex",
-        "Codex proxy override: 1 forces the local Responses-to-Chat proxy and "
-        "0 forces direct mode.",
-    ),
-    EnvVarSpec(
-        "KSADK_CODEX_SANDBOX",
-        "codex",
-        "Codex sandbox mode: read_only (default, no writes) / workspace_write "
-        "(write inside workspace) / full_access (write anywhere).",
-    ),
-    EnvVarSpec(
-        "KSADK_CODEX_APPROVAL",
-        "codex",
-        "Codex approval mode: deny_all (default for read_only) / auto_review "
-        "(auto-approve with review log).",
-    ),
-    EnvVarSpec(
-        "KSADK_CODEX_HOME",
-        "codex",
-        "Explicit Codex home directory override for the native runtime.",
-    ),
-    EnvVarSpec(
-        "KSADK_CODEX_ISOLATE_HOME",
-        "codex",
-        "Isolate native Codex state under the project workspace; set to 0 for debugging only.",
-        "1",
-    ),
-    EnvVarSpec(
-        "KSADK_DSH_BIN",
-        "plugins",
-        (
-            "Optional absolute path to the managed DSH command; must match the pinned "
-            "toolchain version."
-        ),
-    ),
-    EnvVarSpec(
-        "KSADK_DSH_HOME",
-        "plugins",
-        (
-            "Directory containing isolated DSH Profiles; defaults to "
-            ".agentkit/dsh-homes/<pinned DSH version> in the workspace. "
-            "An existing explicit home requires a compatible version receipt before Core starts."
-        ),
-    ),
-    EnvVarSpec(
-        "KSADK_DSH_PROFILE",
-        "plugins",
-        "DSH Profile name used by Studio and the plugin bridge; defaults to the web profile.",
-        "web",
-    ),
     EnvVarSpec(
         "KSADK_COMMAND_", "sandbox", "Internal prefix for command policy environment controls."
     ),
@@ -340,11 +268,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
             "and explicit opt-out; PostgreSQL failures never fall back to local storage."
         ),
         "false",
-    ),
-    EnvVarSpec(
-        "KSADK_HARNESS_STATE_DIR",
-        "harness",
-        "Runtime server durable state directory (checkpoints and receipts).",
     ),
     EnvVarSpec(
         "KSADK_LANGGRAPH_POSTGRES_REQUIREMENTS",
@@ -532,22 +455,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
     EnvVarSpec("KSADK_MEMORY_TTL", "memory", "Generic memory default TTL seconds."),
     EnvVarSpec("KSADK_MEMORY_URL", "memory", "Generic memory backend URL.", sensitive=True),
     EnvVarSpec(
-        "KSADK_MODEL_PROFILE_MAP",
-        "models",
-        "JSON object mapping model profile refs to provider model ids.",
-        sensitive=True,
-    ),
-    EnvVarSpec(
-        "KSADK_MODEL_STREAMING",
-        "models",
-        "Enable streaming model responses when supported (unset = auto).",
-    ),
-    EnvVarSpec(
-        "KSADK_MODEL_CAPABILITY_FILE",
-        "models",
-        "Provider capability declaration file produced by the model matrix.",
-    ),
-    EnvVarSpec(
         "KSADK_MODEL_GATEWAY_METADATA_FILE",
         "models",
         "Platform-provided model metadata consumed before measured capability probes.",
@@ -562,11 +469,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "KSADK_MODEL_COMPAT_RULE",
         "models",
         "Explicit model endpoint compatibility profile override.",
-    ),
-    EnvVarSpec(
-        "KSADK_DELEGATION_DECISION_MAX_OUTPUT_TOKENS",
-        "harness",
-        "Maximum output-token budget for a delegation decision turn.",
     ),
     EnvVarSpec(
         "KSADK_MODEL_PROXY_AGENTS",
@@ -615,17 +517,17 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "KSADK_PROJECT_DIR", "sessions", "Project root used for local session/workspace state."
     ),
     EnvVarSpec(
-        "KSADK_PROXY_TOKEN", "model_proxy", "Local Codex proxy bearer token.", sensitive=True
+        "KSADK_PROXY_TOKEN", "model_proxy", "Local model proxy bearer token.", sensitive=True
     ),
     EnvVarSpec(
         "KSADK_PROXY_UPSTREAM_BASE",
         "model_proxy",
-        "Override URL for the Codex proxy upstream provider.",
+        "Override URL for the model proxy upstream provider.",
     ),
     EnvVarSpec(
         "KSADK_PROXY_UPSTREAM_KEY",
         "model_proxy",
-        "Override credential for the Codex proxy upstream provider.",
+        "Override credential for the model proxy upstream provider.",
         sensitive=True,
     ),
     EnvVarSpec(
@@ -1105,11 +1007,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "tracing",
         "Maximum spans exported per OTLP batch to avoid oversized collector requests.",
         "64",
-    ),
-    EnvVarSpec(
-        "KSADK_HARNESS_SPEC",
-        "harness",
-        "Path to the HarnessSpec JSON consumed by `python -m ksadk.harness.rpc`.",
     ),
 )
 

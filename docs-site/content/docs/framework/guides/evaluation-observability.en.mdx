@@ -27,7 +27,7 @@ identifiers.
 
 <Callout type="warning" title="Current target boundary">
   The CLI executes local `--agent-dir` and remote `--a2a-url` targets.
-  `--codex-worktree` currently supports `--validate-only`; execution returns an
+Use `--agent-dir` for local Agents or `--a2a-url` for remote Agents.
   explicit not-implemented error. Studio also supports successful Studio Builds
   that have an immutable digest.
 </Callout>
@@ -285,23 +285,6 @@ evidence for a local target is stored in `evidence/` beside the report.
 
 A successful target invocation is not an evaluation pass. Check both
 `EvalRunReport.status` and every required metric.
-
-## Use Studio
-
-In the 0.8.10 browser workbench, open **Evaluations** in the sidebar. The current `agentengine studio` command only provides the desktop download page.
-
-Upload a YAML or JSON EvalSet, select an A2A Agent, local source, or Studio
-Build, configure timeout, fail-fast behavior, and evaluators, then start the
-background operation. The list shows status and summary; details show cases,
-metrics, target usage, and `TraceRef`. A running evaluation can be cancelled.
-
-A Studio Build target must already be successful and carry an immutable digest.
-Studio does not treat an unfrozen Codex source tree as a reproducible build.
-
-Open **Observability** for local traces, span parent/child trees, waterfalls,
-attributes, events, resources, instrumentation scope, raw OTLP JSON, and
-`traceparent`. Local OTLP files live in `.agentkit/traces/` inside the workspace
-and are intended only for local diagnosis.
 
 ## Export to an OTLP backend
 

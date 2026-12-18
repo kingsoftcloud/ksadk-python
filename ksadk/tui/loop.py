@@ -1,4 +1,4 @@
-"""Agent TUI based on a Codex-style inline prompt_toolkit application.
+"""Agent TUI based on a inline prompt_toolkit application.
 
 Transcript 使用 ANSI 保留 rich 颜色和 Markdown 落定格式，composer 紧跟内容，
 终端原生 scrollback 保留。支持键盘滚动、流式跟底和输入排队。
@@ -41,7 +41,7 @@ def _parse_terminal_rgb(response: str) -> tuple[int, int, int] | None:
 
 
 def _terminal_background() -> tuple[int, int, int] | None:
-    """Query the terminal default background using the same OSC 11 signal as Codex."""
+    """Query the terminal default background using OSC 11."""
     global _TERMINAL_BG, _TERMINAL_BG_PROBED
     if _TERMINAL_BG_PROBED:
         return _TERMINAL_BG
@@ -91,12 +91,12 @@ def _terminal_background() -> tuple[int, int, int] | None:
     return _TERMINAL_BG
 
 
-def _codex_surface_rgb(
+def _message_surface_rgb(
     background: tuple[int, int, int] | None,
     *,
     composer: bool = False,
 ) -> tuple[int, int, int] | None:
-    """Match Codex's user-message/composer surface blend for light and dark terminals."""
+    """Blend message/composer surface blend for light and dark terminals."""
     if background is None:
         return None
     r, g, b = background
@@ -113,8 +113,8 @@ def _codex_surface_rgb(
     )
 
 
-def _codex_surface_style(background: tuple[int, int, int] | None) -> str:
-    blended = _codex_surface_rgb(background, composer=True)
+def _message_surface_style(background: tuple[int, int, int] | None) -> str:
+    blended = _message_surface_rgb(background, composer=True)
     if blended is None:
         return ""
     return f"bg:#{blended[0]:02x}{blended[1]:02x}{blended[2]:02x}"
@@ -490,7 +490,7 @@ class RichLiveRenderer:
 
 
 class InteractionLoop:
-    """Inline Codex-style prompt_toolkit interaction loop."""
+    """Inline prompt_toolkit interaction loop."""
 
     def __init__(
         self,
@@ -740,7 +740,7 @@ class InteractionLoop:
             ],
             style="class:app",
         )
-        # Codex-style model selection surface: unframed title/subtitle, numbered
+        # model selection surface: unframed title/subtitle, numbered
         # rows, and a short confirmation hint above the composer.
         picker_width = Dimension(min=32, preferred=68, max=88)
         self._picker_window = Window(
@@ -891,7 +891,7 @@ class InteractionLoop:
 
         layout = Layout(root)
         layout.focus(self._input_window)
-        composer_surface = _codex_surface_style(_terminal_background())
+        composer_surface = _message_surface_style(_terminal_background())
         app = Application(
             layout=layout,
             key_bindings=bindings,
@@ -1293,7 +1293,7 @@ class InteractionLoop:
             ("class:model-picker-title", "Select Model and Effort\n"),
             (
                 "class:model-picker-subtitle",
-                "Access legacy models by running codex -m <model_name> or in your config.toml\n\n",
+                "Choose a model configured for this Agent.\n\n",
             ),
         ]
 
@@ -1301,7 +1301,7 @@ class InteractionLoop:
         return [("class:model-picker-footer", "\nPress enter to confirm or esc to go back")]
 
     def _model_picker_fragments(self):
-        """Codex-style numbered list with a selection chevron and current marker."""
+        """numbered list with a selection chevron and current marker."""
         from prompt_toolkit.formatted_text import FormattedText
 
         current = self._current_model_name()
@@ -1580,7 +1580,7 @@ def _help_text() -> str:
 
 
 def _welcome_block(session_id: str, model_name: str, project_dir: Path, *, show_help: bool) -> str:
-    """Render the compact Codex-style session card and one-line tip."""
+    """Render the compact session card and one-line tip."""
     try:
         from ksadk.version import VERSION
 
@@ -1722,7 +1722,7 @@ def _render_entry_ansi(
 
     if entry.role == "user":
         suffix = f" · {entry.status}" if entry.status else ""
-        surface = _codex_surface_rgb(_terminal_background())
+        surface = _message_surface_rgb(_terminal_background())
         surface_style = "bold"
         if surface is not None:
             surface_style += f" on #{surface[0]:02x}{surface[1]:02x}{surface[2]:02x}"

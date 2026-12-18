@@ -174,7 +174,7 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
     # intersect this surface with their renderer catalogue before selecting a
     # presentation profile; an older runtime has no such declaration.
     presentation_capabilities: dict[str, Any] = {}
-    managed_remote_surface = framework in {"codex", "langgraph"} and bool(
+    managed_remote_surface = framework == "langgraph" and bool(
         getattr(state.a2a_bootstrap, "outbound_enabled", False)
     )
     if framework == "adk" or managed_remote_surface:

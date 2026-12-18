@@ -70,7 +70,7 @@ def _should_project_compiled_prompt(
        （仅 ``prompt_ownership=ksadk``）；
     3. 已编译出真实 CompiledPrompt 且含非空 ``prompt_content``（agent_system/agent_task 非空，
        非 resume 旁路）；
-    4. runner 类型为 langgraph（ADK/Codex 接管错位，排除）。
+    4. runner 类型为 langgraph（ADK 接管错位，排除）。
 
     任一不满足 → 返回 False → 调用方走 ``elif`` 分支 == 旧 ``if``，字节级一致。
     """
@@ -92,8 +92,6 @@ def _should_use_hosted_assembly(*, prepared: PreparedConversationTurn, runner: A
 
     条件：``assembled_input`` 已生成（build_run_input 在 V2 门控下产出）且 runner 为
     langgraph 系（prompt_owner=ksadk）。该分支优先于 PR B/D2；满足时直接 return，不双重注入。
-    native_runtime（codex）的 ``assembled_input`` 恒为 None（build_run_input 不为它生成），
-    故 Managed Codex 不受影响（方案 §6.2 / PCM-RUNNER-003）。
     """
     if not isinstance(prepared.assembled_input, Mapping):
         return False

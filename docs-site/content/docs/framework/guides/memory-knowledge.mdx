@@ -125,7 +125,6 @@ service.save_event_strings(
 entries = service.search_entries(user_id="example-user", query="说明偏好")
 ```
 
-自定义 HarnessSpec 可通过 `memory_policy=MemoryPolicy(enabled=True, scopes=("user",), provider_ref="mem0")` 选择 provider。`MemoryPolicy` 从 `ksadk.harness.spec` 导入；凭证仍取自环境变量。禁用策略不会装配 provider；未知 provider 或缺失必需 mem0 连接配置会明确失败，不静默改用本地库。
 
 普通 Runtime 的受支持记忆召回和保存使用线程执行同步后端 I/O。Responses 发出终态后最多等待 10 秒完成事件流收尾；记忆自动保存属于 best-effort，不把对话完成当作远端已抽取且可检索的确认。调用记忆工具后仍应检查结果中的失败状态。
 

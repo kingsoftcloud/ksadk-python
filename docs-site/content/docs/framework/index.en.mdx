@@ -3,11 +3,7 @@ title: KsADK
 description: The user path from a first local Agent to a managed cloud Runtime.
 ---
 
-**Kingsoft Cloud Agent Development Kit** builds, debugs, deploys, and observes
-enterprise AI Agents. In 0.8.5, the trusted kernel closes concurrency, recovery,
-and state-consistency boundaries; the Harness owns the execution lifecycle; and
-pluggable Providers connect execution engines. Choose a project shape, then reuse
-the same Studio, API, session, and event capabilities.
+KsADK supports developing, running, debugging and deploying custom Python Agents built with Google ADK, LangGraph, LangChain or DeepAgents. Build and deployment commands for Hermes and OpenClaw remain available.
 
 ```bash
 pip install -U "ksadk[all]"
@@ -17,7 +13,6 @@ pip install -U "ksadk[all]"
 
 <Cards>
   <Card title="Your first Python Agent" href="/en/docs/framework/getting-started/quickstart" description="Start from a LangGraph template: configure a model, run in the terminal, then open the local Web UI." />
-  <Card title="YAML Is the Agent: Codex" href="/en/docs/framework/tutorials/best-practices/codex-yaml-agent" description="One agentengine.yaml; native debugging on macOS, Windows, and Linux, with no KS3 code package for managed deployment." />
   <Card title="Bring an existing Agent" href="/en/docs/framework/tutorials/existing-agent" description="Wrap an existing Python Agent in an explicit, debuggable KsADK project." />
 </Cards>
 
@@ -31,12 +26,11 @@ pip install -U "ksadk[all]"
   <Card title="Evaluation and observability" href="/en/docs/framework/guides/evaluation-observability" description="Validate responses, events, traces, and evaluation results in a reproducible local loop." />
 </Cards>
 
-## Harness and plugins
+## Runtime and migration
 
 <Cards>
-  <Card title="Runtime architecture" href="/en/docs/framework/guides/runtime-architecture" description="Understand the responsibility boundaries between the trusted kernel, Harness, Providers, and shared capabilities." />
-  <Card title="HarnessApp" href="/en/docs/framework/guides/harness-app" description="Compose a unified runtime data plane from validated YAML while Providers retain framework semantics." />
-  <Card title="Plugins and local automation" href="/en/docs/framework/guides/plugins-and-automations" description="Compose Providers, toolchains, and scheduled tasks; each Activation selects exactly one Provider." />
+  <Card title="Runtime architecture" href="/en/docs/framework/guides/runtime-architecture">Frameworks, sessions, tools and deployment.</Card>
+  <Card title="Desktop migration" href="/en/docs/framework/guides/plugins-and-automations">Migrate a legacy workspace.</Card>
 </Cards>
 
 ## Events, interoperability, and delivery

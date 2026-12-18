@@ -1,6 +1,6 @@
 """RuntimeAdapter 框架共用 contract test (goal-07 + goal-09)。
 
-**同一套 contract test 跑 ADK / LangGraph / Codex 三个 adapter**,统一强制覆盖(对未来
+**同一套 contract test 跑 ADK / LangGraph / MiniFlow 三个 adapter**,统一强制覆盖(对未来
 第 4 框架同样适用,见 goal-15):
 
 - cancel 全语义:活跃 turn interrupt / 无活跃 turn 记 pending-cancel /
@@ -19,8 +19,6 @@ from typing import Any, Optional
 
 import pytest
 
-from ksadk.codex.client import CodexClient
-from ksadk.codex.runtime import CodexRuntimeAdapter
 from ksadk.events.canonical import EventEnvelope
 from ksadk.runners.base_runner import BaseRunner
 from ksadk.runtime.adapter import (
@@ -151,82 +149,6 @@ class _ContextBoundRunner(_ContractRunner):
             self.context_reset = True
 
 
-class _FakeCodexClient(CodexClient):
-    """受控 codex 后端:与 _ContractRunner 同构——先发 approval,再阻塞等中断,最后 completed。"""
-
-    def __init__(self, *, block: bool = True, with_approval: bool = True) -> None:
-        self._block = block
-        self._with_approval = with_approval
-        self._release = asyncio.Event()
-        self.started_threads: list[str] = []
-        self.resumed_threads: list[str] = []
-        self.interrupted: list[str] = []
-        self.stream_interrupted = False
-        self._seq = 0
-
-    async def start_thread(self, config=None) -> str:
-        self._seq += 1
-        thread_id = f"codex_thread_{self._seq}"
-        self.started_threads.append(thread_id)
-        return thread_id
-
-    async def resume_thread(self, thread_id: str, config=None) -> str:
-        self.resumed_threads.append(thread_id)
-        return thread_id
-
-    def run_turn(self, thread_id, prompt, *, config=None):
-        async def gen():
-            turn_id = f"turn_{thread_id}"
-            # turn/started → RunStarted + ContinuationCreated
-            yield {
-                "id": f"evt_turn_start_{self._seq}",
-                "method": "turn/started",
-                "params": {
-                    "threadId": thread_id,
-                    "turn": {"id": turn_id, "status": "inProgress"},
-                },
-            }
-            if self._with_approval:
-                # item/permissions/requestApproval → InteractionRequested + RunInterrupted
-                yield {
-                    "id": f"evt_approval_{self._seq}",
-                    "method": "item/permissions/requestApproval",
-                    "params": {
-                        "threadId": thread_id,
-                        "turnId": turn_id,
-                        "itemId": "item-approval-1",
-                        "approvalId": "call-1",
-                    },
-                }
-            if self._block:
-                try:
-                    await self._release.wait()
-                except (asyncio.CancelledError, GeneratorExit):
-                    self.stream_interrupted = True
-                    raise
-            # turn/completed → RunCompleted
-            yield {
-                "id": f"evt_turn_end_{self._seq}",
-                "method": "turn/completed",
-                "params": {
-                    "threadId": thread_id,
-                    "turn": {"id": turn_id, "status": "completed", "items": []},
-                },
-            }
-
-        return gen()
-
-    async def interrupt_active_turn(self, thread_id: str) -> bool:
-        self.interrupted.append(thread_id)
-        # Codex 使用原生 interrupt RPC；后端随后把 terminal 通知写入
-        # 同一 turn 流。这与 ADK/LangGraph 取消本地生成器的机制不同，
-        # fixture 必须释放流来模拟真实 SDK，避免伪造一个永不终止的 turn。
-        self.stream_interrupted = True
-        self._release.set()
-        return True
-
-    async def close(self) -> None:
-        return None
 
 
 def _make_adk(**kw):
@@ -239,9 +161,6 @@ def _make_langgraph(**kw):
     return LangGraphRuntimeAdapter(runner), runner
 
 
-def _make_codex(**kw):
-    client = _FakeCodexClient(**kw)
-    return CodexRuntimeAdapter(client), client
 
 
 def _make_miniflow(**kw):
@@ -256,7 +175,6 @@ def _make_miniflow(**kw):
 ADAPTERS = [
     (_make_adk, "adk", "invocation_id"),
     (_make_langgraph, "langgraph", "checkpoint_id"),
-    (_make_codex, "codex", "thread_id"),
     (_make_miniflow, "miniflow", "checkpoint_id"),
 ]
 
@@ -405,13 +323,7 @@ class TestAdapterContract:
             await asyncio.sleep(0.01)
         result = await adapter.cancel(handle)
         assert result is CancelResult.INTERRUPTED_ACTIVE_TURN
-        if framework == "codex":
-            # 旧 PRODUCTION BUG 已修复:canonical 路径在 stream 中跟踪
-            # InteractionRequested/pending review, cancel 时级联丢弃。
-            assert adapter.last_cancel_dropped_approvals
-            assert "item-approval-1" in adapter.last_cancel_dropped_approvals
-        else:
-            assert adapter.last_cancel_dropped_approvals == {"call-1"}
+        assert adapter.last_cancel_dropped_approvals == {"call-1"}
         await asyncio.wait_for(consume, timeout=2)
 
     # ---- cancel:无活跃 turn 记 pending ----
@@ -459,14 +371,6 @@ class TestAdapterContract:
             handle.native_ref["pending_approval_ids"] = ["call-1"]
         resumed = await adapter.resume(handle, target, payload)
 
-        if framework == "codex":
-            # Codex 走自己的 thread_resume 机制(native_ref 驱动,见 P0-1)。
-            resume_input = resumed.native_ref.get("resume_input")
-            assert resume_input is not None
-            assert resume_input.get(resume_kind) == "ref-1"
-            assert resume_input["payload"] == {"d": "ok"}
-            return
-
         # ADK / LangGraph:resume 必须把 ``checkpoint_resume`` + 框架 ``framework_ref``
         # 真注入下一次 stream() 的 runner 输入(非摆设 native_ref)。
         _ = [e async for e in adapter.stream(resumed)]
@@ -504,7 +408,4 @@ class TestAdapterContract:
             # LangGraph time-travel / MiniFlow snapshot:snapshot/turn,支持 fork。
             assert capability.granularity == "snapshot"
             assert capability.rollback_scope == "turn"
-            assert capability.fork_supported is True
-        else:
-            # Codex:thread resume/fork。
             assert capability.fork_supported is True

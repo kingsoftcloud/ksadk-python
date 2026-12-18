@@ -35,7 +35,7 @@ def test_projection_survives_process_restart_and_historical_resume(tmp_path, bac
                 async with AsyncSqliteSaver.from_conn_string(path) as saver:
                     yield saver
             else:
-                from ksadk.harness.engine.postgres_checkpointer import create_bounded_postgres_saver
+                from ksadk.runtime.postgres_checkpointer import create_bounded_postgres_saver
                 dsn = os.environ['KSADK_TEST_FRAMEWORK_DSN']
                 saver, pool = await create_bounded_postgres_saver(dsn)
                 try:

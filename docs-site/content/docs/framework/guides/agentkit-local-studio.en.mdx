@@ -19,56 +19,5 @@ Back up the legacy workspace and session storage. Finish pending approvals or fo
 
 The SDK target `make build-frontend` updates the local chat UI only. See [Build and package](./build-and-package.mdx) and [Web UI source](./web-ui-source.mdx).
 
-## Browser service reference for 0.8.10
 
-The following sections describe the previous SDK service. Desktop features and releases are maintained separately.
-
-### Create, build, and chat
-
-In Studio's **Create Agent** flow, choose a runtime, template, and model profile, then provide the Agent name and task. The runtimes currently available for local creation and execution are:
-
-- **Codex**: a declarative YAML Agent for debugging with the native local Codex Runtime.
-- **ADK**: a Python Agent that exports `root_agent`.
-- **LangGraph**: a Python Agent that exports a compiled graph.
-
-The flow creates an editable Agent definition and can build it immediately. After a successful build, open the Agent's conversation view to send a message and inspect its response, run history, and traces in the same workspace. Model credentials stay in the local environment or explicit configuration file; they are not written into the Agent definition.
-
-You can also keep using CLI templates and then debug the generated project in the local Web UI:
-
-```bash title="shell"
-ksadk init --framework langgraph my-langgraph-agent
-cd my-langgraph-agent
-agentengine web .
-```
-
-For generated files, runtime entry-point conventions, and deployment paths, see [Create a project](../getting-started/quickstart.mdx), [Codex Managed Runtime](./managed-runtime.mdx), and [cloud deployment](./cloud-deployment.mdx).
-
-### Cloud deployment and lifecycle
-
-After a successful build, Studio can start deployment directly. It reuses AgentEngine's existing `CreateAgent`, `UpdateAgent`, status, and delete APIs instead of introducing a parallel deployment API:
-
-1. Choose a successful build on the **Builds** page and deploy it, or start a deployment on the **Deployments** page.
-2. Follow progress, then inspect the Endpoint, runtime status, current build, and version history on the detail page.
-3. **Chat** opens the cloud Agent inside Studio by default. Hosted UI and third-party Runtime dashboards remain secondary actions.
-4. Rebuild after editing the Agent and publish with `UpdateAgent`; select an older version and confirm to roll back.
-5. Deleting an Agent calls the cloud lifecycle API and removes the corresponding local receipt.
-
-Cloud targets combine Studio deployment receipts with Agents already present in the account, including high-code Agents deployed by the CLI. Identity always uses the complete `agent_id`, so changing the source does not create duplicate conversations. If Hermes or OpenClaw does not advertise the capabilities required by Studio chat, Studio says so and links to the official dashboard instead of pretending full compatibility.
-
-Ordinary chat is a foreground streaming request and does not require Background mode. Background sessions are reserved for tasks that must continue after the foreground connection closes. Conversations support incremental text, reasoning, tools, approvals, attachments, model selection, three approval levels, and Goal / Plan controls. There is no separate “Loop” mode in the composer.
-
-### Messaging channels and local Agent connections
-
-The SDK ships the outbound WSS client in `ksadk.connector`. Channel UI and the Channel service are distributed separately.
-
-On the **Channels** page, configure the independently deployed Channel service's HTTPS URL, account, workspace, and API token, then enable the local Agents that should receive IM messages. Studio opens outbound WSS only for explicitly enabled Agents. You do not run `agentengine-channel` locally or expose a local listening port. The service owns deployment and credential issuance; ksadk provides the client protocol and UI.
-
-ADK, LangGraph, and other high-code Agents can skip Studio and call `ksadk.connector.create_channel_connector` directly against the same Channel service. Channel routes IM to an Agent; A2A handles Agent-to-Agent interoperability. They can be used together, but they are different protocols.
-
-See [Channel Connector](./channel-connector.mdx) for configuration, failure boundaries, and a code example.
-
-### Plugins and local automation in 0.8.5
-
-The Studio plugin page exposes two explicit host boundaries. A managed DSH toolchain owns DSH Bundle/Profile lifecycle operations, while official Codex plugins remain owned by Codex App Server. KsADK does not copy plugin implementations or present an arbitrary local directory as an installed capability.
-
-The **Automations** page and the Agent detail automation tab use Scheduler Lite for once, interval, cron, IANA timezone, run-now, and occurrence-history flows. Scheduling belongs to the current Studio process: stopping Studio stops 24x7 wakeups, and no cross-Pod high availability is implied. See [Plugins and automations](./plugins-and-automations.mdx) for the complete boundary.
+The SDK no longer includes the workbench or the `plugin` and `managed-runtime` commands. Codex YAML, Harness and Teams workspaces cannot be run directly as Python projects. Keep the existing SDK, images and data backups for legacy projects. Create a custom Agent project, configure tools and credentials, and verify sessions, approvals, history and deployment before switching. The CLI does not migrate workspaces, plugins or credentials.

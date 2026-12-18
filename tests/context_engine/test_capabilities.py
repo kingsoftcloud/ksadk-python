@@ -9,7 +9,6 @@ from ksadk.context_engine.capabilities import (
     capabilities_for_runner,
     capabilities_for_runtime_type,
     capability_hash,
-    codex_context_capabilities,
     deepagents_context_capabilities,
     langchain_context_capabilities,
     langgraph_context_capabilities,
@@ -77,22 +76,6 @@ def test_langchain_and_deepagents_inherit_langgraph_projection_but_hand_off_hist
         assert caps.supports_context_snapshot is False
 
 
-def test_codex_capabilities_are_native_runtime() -> None:
-    caps = codex_context_capabilities()
-    assert caps.integration_mode == "native_runtime"
-    for owner in (
-        caps.prompt_owner,
-        caps.history_owner,
-        caps.compaction_owner,
-        caps.memory_owner,
-        caps.skill_owner,
-    ):
-        assert owner == "native"
-    assert not caps.memory_read and not caps.memory_write
-    assert caps.token_accounting == "runtime_reported"
-    assert "base_instructions" in caps.prompt_projection
-
-
 def _runner_with_type(value: str) -> SimpleNamespace:
     return SimpleNamespace(detection_result=SimpleNamespace(type=SimpleNamespace(value=value)))
 
@@ -103,7 +86,6 @@ def test_capabilities_for_runner_dispatches_known_types() -> None:
         "langgraph": langgraph_context_capabilities(),
         "langchain": langchain_context_capabilities(),
         "deepagents": deepagents_context_capabilities(),
-        "codex": codex_context_capabilities(),
         "ADK": adk_context_capabilities(),  # 大小写不敏感
     }
     for value, expected in cases.items():
@@ -129,7 +111,7 @@ def test_capabilities_for_runner_unknown_falls_back_to_default_without_hasattr_g
 
 def test_capabilities_for_runner_prefers_explicit_describe_method() -> None:
     # Runner 显式声明优先于 detection type 分派（自定义 Runner 可声明真实 ownership）。
-    explicit = codex_context_capabilities()
+    explicit = adk_context_capabilities()
 
     class _ExplicitRunner:
         def describe_context_capabilities(self):
@@ -150,7 +132,6 @@ def test_capabilities_for_runtime_type_dispatches_known_types() -> None:
     """canonical conversation execution 路径用 runtime_type 取 capability，不再 opaque。"""
     assert capabilities_for_runtime_type("adk") == adk_context_capabilities()
     assert capabilities_for_runtime_type("langgraph") == langgraph_context_capabilities()
-    assert capabilities_for_runtime_type("codex") == codex_context_capabilities()
     # 大小写/空白不敏感
     assert capabilities_for_runtime_type("  LangGraph  ") == langgraph_context_capabilities()
     # 未知 → DEFAULT
@@ -166,9 +147,9 @@ def test_capability_hash_is_stable_and_distinguishes_ownerships() -> None:
     assert a == b
     assert a.startswith("sha256:")
 
-    codex_h = capability_hash(codex_context_capabilities())
+    adk_h = capability_hash(adk_context_capabilities())
     default_h = capability_hash(DEFAULT_CONTEXT_CAPABILITIES())
-    assert a != codex_h != default_h
+    assert a != adk_h != default_h
 
 
 def test_capability_hash_ignores_prompt_projection_order() -> None:

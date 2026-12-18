@@ -6,7 +6,7 @@
     "local-web-ui",
     "evaluation-observability",
     "frameworks",
-    "---[Blocks]Harness and Plugins---",
+    "---[Blocks]Runtime and migration---",
     "runtime-architecture",
     "harness-app",
     "plugins-and-automations",

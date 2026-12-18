@@ -3,107 +3,16 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    from ksadk.harness.spec import MemoryPolicy
-
-from ksadk.plugins.providers.codex_native import (
-    _apply_codex_overrides as _apply_codex_overrides,
-)
-from ksadk.plugins.providers.codex_native import (
-    _codex_home_key as _codex_home_key,
-)
-from ksadk.plugins.providers.codex_native import (
-    _codex_plugin_bootstrap as _codex_plugin_bootstrap,
-)
-from ksadk.plugins.providers.codex_native import (
-    _isolated_codex_home as _isolated_codex_home,
-)
-from ksadk.plugins.providers.codex_native import (
-    _manifest_has_network_mcp as _manifest_has_network_mcp,
-)
-from ksadk.plugins.providers.codex_native import (
-    _manifest_mcp_overrides as _manifest_mcp_overrides,
-)
-from ksadk.plugins.providers.codex_native import (
-    _materialize_bound_codex_skills as _materialize_bound_codex_skills,
-)
-from ksadk.plugins.providers.codex_native import (
-    codex_request_config,
-)
-from ksadk.plugins.providers.codex_native import (
-    create_codex_adapter as _create_codex,
-)
 from ksadk.runners.base_runner import BaseRunner
 from ksadk.runtime.adapter import (
     RuntimeAdapter,
-    RuntimeAdapterFactory,
     RuntimeRegistry,
     StartRequest,
 )
 from ksadk.runtime.framework_adapters import ADKRuntimeAdapter, LangGraphRuntimeAdapter
 from ksadk.runtime.launch import RuntimeLaunchContext
-
-
-def _create_harness(context: RuntimeLaunchContext) -> RuntimeAdapter:
-    """Create the managed KsADK Harness adapter from an immutable launch manifest."""
-
-    from ksadk.harness.service_runtime import harness_service_from_env
-
-    config = dict(context.config)
-    prompt = str(config.get("prompt") or config.get("base_instructions") or "").strip()
-    model = str(config.get("model") or "").strip()
-    service = harness_service_from_env(instructions=prompt, model=model or None)
-    if service is not None:
-        return service
-
-    import re
-
-    from ksadk.harness.managed_runtime import ManagedHarnessRuntimeAdapter
-    from ksadk.harness.reasoner import ModelGatewayHarnessReasoner
-    from ksadk.harness.spec import HarnessSpec, MemoryPolicy, ModelBinding, PromptSpec
-
-    if not prompt:
-        raise ValueError("harness runtime requires prompt/base_instructions")
-    if not model:
-        raise ValueError("harness runtime requires model")
-    model_ref_name = re.sub(r"[^A-Za-z0-9._-]+", "-", model).strip("-") or "studio-model"
-    agent_ref_name = re.sub(
-        r"[^A-Za-z0-9._-]+", "-", str(config.get("agent_id") or "studio-agent")
-    ).strip("-") or "studio-agent"
-    spec = HarnessSpec(
-        agent_revision_ref=f"agent-revision://{agent_ref_name}@1",
-        model=ModelBinding(profile_ref=f"model-profile://{model_ref_name}@1"),
-        prompt=PromptSpec(instructions=prompt),
-        memory_policy=_harness_memory_policy() or MemoryPolicy(),
-    )
-    return ManagedHarnessRuntimeAdapter(
-        spec,
-        reasoner=ModelGatewayHarnessReasoner(
-            base_url=str(config.get("base_url") or ""),
-        ),
-        workspace_root=context.project_dir,
-    )
-
-
-def _harness_memory_policy() -> "MemoryPolicy | None":
-    """Project the runtime's configured LTM backend onto ``HarnessSpec.memory_policy``.
-
-    Backend selection defers to :func:`ksadk.memory.service.resolve_ltm_backend` so the
-    adapter and the long-term memory service cannot disagree about which backend a
-    deployment actually uses: the server injects ``KSADK_LTM_BACKEND`` for component
-    bindings and only ``MEM0_*``/``KSMEM_*`` credentials for ``Advanced.MemoryConfig``.
-    """
-
-    from ksadk.harness.spec import MemoryPolicy
-    from ksadk.memory.service import LongTermMemoryService, resolve_ltm_backend
-
-    if not LongTermMemoryService.is_configured():
-        return None
-    backend = resolve_ltm_backend()
-    provider_ref = "local-sqlite" if backend == "local" else backend
-    return MemoryPolicy(enabled=True, scopes=("user",), provider_ref=provider_ref)
 
 
 def kernel_start_request_defaults(context: RuntimeLaunchContext) -> dict[str, Any]:
@@ -138,10 +47,6 @@ def kernel_start_request_defaults(context: RuntimeLaunchContext) -> dict[str, An
     # 时才存在(显式声明 = 收紧;只配默认 = 不限制 run 级覆盖)。
     if allowed_models:
         defaults["allowed_models"] = sorted(allowed_models)
-    if context.runtime_type != "codex":
-        return defaults
-
-    defaults["config"] = codex_request_config(context)
     return defaults
 
 
@@ -152,13 +57,7 @@ def apply_runtime_start_request_defaults(
     """Apply deployment-owned launch policy to a direct runtime start.
 
     AgentKernelWorker already projects these defaults before ``adapter.start``.
-    Foreground RunAgent, ``/run_sse`` and OpenAI-compatible routes also create
-    ``StartRequest`` objects directly, so they must use the same projection or
-    a deployed Codex agent silently falls back to the generic Codex role.
-
-    Request-local config is internal runtime state, not caller-owned policy;
-    retain it for local Studio builds while using the manifest model as the
-    fallback (and as the fail-closed fallback for an explicit allow-list).
+    Foreground HTTP requests share the same model selection policy.
     """
 
     defaults = kernel_start_request_defaults(context)
@@ -226,14 +125,9 @@ def _create_langgraph(context: RuntimeLaunchContext) -> RuntimeAdapter:
     return adapter
 
 
-def build_default_runtime_registry(
-    *, harness_factory: RuntimeAdapterFactory | None = None
-) -> RuntimeRegistry:
-    """注册内置 Runtime；宿主可为 Harness 注入已授权的 opt-in factory。"""
-
+def build_default_runtime_registry() -> RuntimeRegistry:
+    """Register the runtime adapters for custom Python Agents."""
     registry = RuntimeRegistry()
-    registry.register("codex", _create_codex)
-    registry.register("harness", harness_factory or _create_harness)
     registry.register("adk", _create_adk)
     registry.register("langgraph", _create_langgraph)
     return registry

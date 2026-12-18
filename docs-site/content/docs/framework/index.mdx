@@ -3,10 +3,7 @@ title: KsADK
 description: 从第一个本地 Agent 到云端托管 Runtime 的用户文档入口。
 ---
 
-**Kingsoft Cloud Agent Development Kit** 用于构建、调试、部署和观测企业级 AI
-Agent。0.8.5 以可信内核收口并发、恢复和状态一致性，以 Harness 统一执行生命周期，
-再通过可插拔 Provider 接入不同执行内核。先选择项目形态，随后复用同一套 Studio、
-API、会话和事件能力。
+KsADK 用于开发、运行、调试和部署 Python 自定义 Agent。支持 Google ADK、LangGraph、LangChain 和 DeepAgents。Hermes 和 OpenClaw 保留构建部署入口。
 
 ```bash
 pip install -U "ksadk[all]"
@@ -16,7 +13,6 @@ pip install -U "ksadk[all]"
 
 <Cards>
   <Card title="第一个 Python Agent" href="/cn/docs/framework/getting-started/quickstart" description="从 LangGraph 模板开始：配置模型、在终端运行，再打开本地 Web UI。" />
-  <Card title="YAML 即 Agent：Codex" href="/cn/docs/framework/tutorials/best-practices/codex-yaml-agent" description="只有 agentengine.yaml；macOS、Windows、Linux 原生调试，托管部署不上传 KS3 代码包。" />
   <Card title="导入已有 Agent" href="/cn/docs/framework/tutorials/existing-agent" description="把现有 Python Agent 包装成显式、可调试的 KsADK 项目。" />
 </Cards>
 
@@ -30,12 +26,11 @@ pip install -U "ksadk[all]"
   <Card title="评测与可观测" href="/cn/docs/framework/guides/evaluation-observability" description="验证响应、事件、轨迹和评测结果，形成可复现的本地闭环。" />
 </Cards>
 
-## Harness 与插件化
+## 运行时与迁移
 
 <Cards>
-  <Card title="运行时架构" href="/cn/docs/framework/guides/runtime-architecture" description="理解可信内核、Harness 执行层、Provider 与共用能力之间的责任边界。" />
-  <Card title="HarnessApp" href="/cn/docs/framework/guides/harness-app" description="使用严格 YAML 组装统一运行时数据面，保持框架语义由 Provider 持有。" />
-  <Card title="插件与本地自动化" href="/cn/docs/framework/guides/plugins-and-automations" description="组合 Provider、工具链和自动任务；一次 Activation 只选择一个 Provider。" />
+  <Card title="运行时架构" href="/cn/docs/framework/guides/runtime-architecture">框架适配、会话、工具与托管运行</Card>
+  <Card title="桌面插件迁移" href="/cn/docs/framework/guides/plugins-and-automations">旧工作区与 SDK 的迁移边界</Card>
 </Cards>
 
 ## 事件、互操作与交付

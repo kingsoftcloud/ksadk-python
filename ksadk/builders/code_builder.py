@@ -431,14 +431,6 @@ class CodeBuilder(BaseBuilder):
 
         if detection_result.type.value == "unknown":
             return BuildResult(success=False, error_message="未检测到支持的框架")
-        if detection_result.type.value == "codex":
-            return BuildResult(
-                success=False,
-                error_message=(
-                    "Codex 是 ManagedRuntime，不能构建宿主机 Code zip；"
-                    "请使用 `ksadk build .` 的 managed 模式，或显式构建 Container"
-                ),
-            )
 
         click.echo(f"📦 框架: {click.style(detection_result.type.value, fg='green')}")
         click.echo(f"🤖 Agent: {click.style(detection_result.name, fg='blue')}")

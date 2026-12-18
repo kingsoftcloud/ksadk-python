@@ -43,7 +43,7 @@ agentengine web . --no-open
 
 0.8.10 requires Python 3.12+ and upgrades Web companion to `0.3.26`. Check GitHub Releases and PyPI for publication status.
 
-This version adds a mem0 gateway memory backend and Harness memory provider selection, completes ordinary Runtime recall/turn persistence and stream cleanup, restores the RuntimeAdapter interactive TUI, and aligns Sandbox defaults with their documentation. Web 0.3.26 negotiates sparse `timeline-v1` history and deferred reasoning with supporting backends, with fallback to the existing history path. Long sessions restore across refreshes and session switches. Approval recovery preserves tool and remote-agent card order, and internal LangGraph state stays out of the chat. Existing chat, paginated history, Tunnel, AG-UI/A2UI, A2A, OAuth MCP, and API Key MCP interfaces remain available.
+This version adds a mem0 gateway memory backend, completes ordinary Runtime recall/turn persistence and stream cleanup, restores the RuntimeAdapter interactive TUI, and aligns Sandbox defaults with their documentation. Web 0.3.26 negotiates sparse `timeline-v1` history and deferred reasoning with supporting backends, with fallback to the existing history path. Long sessions restore across refreshes and session switches. Approval recovery preserves tool and remote-agent card order, and internal LangGraph state stays out of the chat. Existing chat, paginated history, Tunnel, AG-UI/A2UI, A2A, OAuth MCP, and API Key MCP interfaces remain available.
 
 | Capability | Integration |
 | --- | --- |
@@ -71,15 +71,11 @@ Google ADK and LangGraph agents can use one enterprise Connector to call private
 KsADK converges framework adaptation into stable runtime layers while preserving each framework's native execution semantics:
 
 - **Trusted kernel**: owns concurrency, cancellation, recovery, state consistency, and runtime safety boundaries.
-- **Harness execution layer**: owns composition, Activation, lifecycle, and shared-capability injection; each Activation selects exactly one Provider.
-- **Pluggable Providers**: Codex, KsADK Harness, DSH/Cordis, and Subagent run behind one Harness contract while retaining native thread, checkpoint, and event semantics.
-- **Unified events**: `RuntimeEvent(schema_version=2)` is the event source of truth for storage, replay, APIs, Studio, and hosted surfaces; v1 is read-only compatibility projection only.
-- **Controlled plugins**: DSH Bundle/Profile uses a pinned toolchain, immutable source digests, and rollback on failed upgrades; official Codex plugins remain owned by Codex App Server.
-- **Platform resource plugins**: Studio can bind knowledge bases, long-term memory, and Skill Center. The Agent Revision stores the selection, the Build freezes connection references and plugin digests, and Runtime resolves platform authorization during Activation.
-- **Messaging channel connectivity**: Studio ships the official Channel UI; local and high-code Agents connect to an independently deployed Channel service through `ksadk.connector` outbound WSS, without a local listening port or an `agentengine-channel` install.
+- **Frameworks** · KsADK supports developing, running, debugging and deploying custom Python Agents built with Google ADK, LangGraph, LangChain or DeepAgents. Build and deployment commands for Hermes and OpenClaw remain available.
+- **Sessions and tools** · Runtime handles messages, tools and interactions. Agent Kernel coordinates concurrency and recovery.
 - **Desktop development** · Run `ksadk studio` for the [AgentKit Studio download page](https://kingsoftcloud.github.io/agentkit-studio/). Install and launch the app manually. Use `ksadk web .` for the embedded chat page.
 
-Start with the [runtime architecture](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/runtime-architecture/), [AgentKit Local Studio](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/agentkit-local-studio/), [Channel Connector](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/channel-connector/), and [plugins and automations](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/plugins-and-automations/). See [GitHub Releases](https://github.com/kingsoftcloud/ksadk-python/releases) for version notes and artifact verification details.
+Start with the [runtime architecture](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/runtime-architecture/), [AgentKit Local Studio](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/agentkit-local-studio/), [Channel Connector](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/channel-connector/), and [desktop migrations](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/plugins-and-automations/). See [GitHub Releases](https://github.com/kingsoftcloud/ksadk-python/releases) for version notes and artifact verification details.
 
 ### RuntimeEvent Schema v2 Contract
 
@@ -103,7 +99,7 @@ Most agent frameworks solve how to build agents. KsADK solves how to run, debug,
 
 <p align="center"><img alt="KsADK technical architecture" src="docs-site/public/assets/ksadk-runtime-architecture.en.png" width="860" /></p>
 
-Agent Kernel centralizes trusted control, Harness owns composition and lifecycle, and pluggable Providers preserve native execution semantics. RuntimeEvent v2 supplies one event fact chain for APIs, Studio, and hosted surfaces.
+KsADK supports developing, running, debugging and deploying custom Python Agents built with Google ADK, LangGraph, LangChain or DeepAgents. Build and deployment commands for Hermes and OpenClaw remain available.
 
 ## Docs And Examples
 

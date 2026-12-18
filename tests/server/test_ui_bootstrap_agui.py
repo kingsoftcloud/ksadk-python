@@ -217,7 +217,7 @@ def test_bootstrap_refreshes_capability_without_loading_lazy_runner():
 def test_runtime_bootstrap_declares_adk_presentation_surface_only_for_supported_producer():
     from ksadk.conversations.contracts import ConversationSurface
 
-    for framework in ("adk", "langgraph", "codex"):
+    for framework in ("adk", "langgraph"):
         executor, context = _execution_for(_Runner(), framework)
         app = create_runtime_app(RuntimeAppConfig(
             runtime_executor=executor, launch_context=context, route_groups={"ui_bootstrap"},
@@ -235,10 +235,10 @@ def test_runtime_bootstrap_declares_adk_presentation_surface_only_for_supported_
             assert "ConversationSurface" not in capabilities
 
 
-def test_managed_codex_and_langgraph_declare_remote_agent_surface():
+def test_managed_langgraph_declares_remote_agent_surface():
     from ksadk.conversations.contracts import ConversationSurface
 
-    for framework in ("codex", "langgraph"):
+    for framework in ("langgraph",):
         executor, context = _execution_for(_Runner(), framework)
         app = create_runtime_app(RuntimeAppConfig(
             runtime_executor=executor, launch_context=context, route_groups={"ui_bootstrap"},

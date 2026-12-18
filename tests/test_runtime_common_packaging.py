@@ -23,18 +23,6 @@ from ksadk.detection import DetectionResult, FrameworkType
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("streaming", [False, True])
-def test_public_native_runtime_without_studio_or_framework_imports(streaming):
-    command = [sys.executable, str(REPO_ROOT / "scripts/verify_native_runtime_install.py")]
-    if streaming:
-        command.append("--streaming")
-    result = subprocess.run(command, cwd=REPO_ROOT, check=False, text=True,
-                            capture_output=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert '"storage_selection": "sqlite"' in result.stdout
-    assert '"engine": "native"' in result.stdout
-
-
 def _build_wheel_in_isolated_source(tmp_path: Path, *, include_static: bool = False) -> Path:
     source_dir = tmp_path / "source"
     wheel_dir = tmp_path / "wheel"

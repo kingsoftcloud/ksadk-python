@@ -33,10 +33,10 @@ def spec(
     [
         ("adk", "auto", "native"),
         ("langgraph", "auto", "native"),
-        ("codex", "auto", "expert_tool"),
+        ("custom", "auto", "dynamic_tool"),
         ("custom", "auto", "dynamic_tool"),
         ("adk", "tool", "dynamic_tool"),
-        ("codex", "tool", "dynamic_tool"),
+        ("custom", "tool", "dynamic_tool"),
         ("langgraph", "native", "native"),
     ],
 )
@@ -49,7 +49,7 @@ def test_framework_strategy_is_resolved_before_runtime(
     assert plan.entries[0].exposure == want
 
 
-@pytest.mark.parametrize("framework", ["codex", "custom"])
+@pytest.mark.parametrize("framework", ["external", "custom"])
 def test_explicit_unsupported_native_is_not_silently_downgraded(framework: str) -> None:
     with pytest.raises(ValueError, match="NATIVE_UNSUPPORTED"):
         compile_exposure_plan(
@@ -79,8 +79,8 @@ def test_target_or_local_name_conflicts_are_rejected() -> None:
         )
 
 
-def test_generic_guard_blocks_native_and_expert_but_not_dynamic() -> None:
-    for framework in ("adk", "codex"):
+def test_generic_guard_blocks_native_but_not_dynamic() -> None:
+    for framework in ("adk", "langgraph"):
         plan = compile_exposure_plan([spec()], framework=framework, consumer_id="root")
         with pytest.raises(ValueError, match="EXPOSURE_CONFLICT"):
             plan.assert_generic_target_allowed(TARGET)

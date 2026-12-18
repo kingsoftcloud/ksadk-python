@@ -1,8 +1,6 @@
 """Framework-native adapters for canonical RuntimeEvent schema v2.
 
-ADK adapter 依赖可选 extra ``ksadk[adk]``(google-adk)。托管 Codex 镜像只装
-默认依赖,这里必须惰性导出,否则 ``ksadk.events.adapters`` 的传递 import 会
-让 codex-only 环境在启动期直接崩溃。
+Framework-specific imports are resolved lazily.
 """
 
 from __future__ import annotations

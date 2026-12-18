@@ -57,7 +57,6 @@ def test_export_plan_includes_public_preflight_contract_files():
         "ksadk/memory/scope_ids.py",
         "tests/memory/test_agent_user_scope_id.py",
         "tests/memory/test_memory_namespace_compat.py",
-        "contracts/plugin/v1/manifest.json",
         "contracts/conversation/v1/manifest.json",
         "contracts/scheduler/v1/manifest.json",
         ".github/BRANCH_PROTECTION.md",
@@ -74,11 +73,6 @@ def test_export_plan_includes_public_preflight_contract_files():
         "tests/test_public_secret_audit.py",
         "tests/packaging/test_reviewed_web_assets.py",
         "tests/compat/test_release_legacy_compat.py",
-        "tests/e2e/fixtures/codex-marketplace/.agents/plugins/marketplace.json",
-        "tests/e2e/fixtures/codex-marketplace/plugins/ksadk-bridge-e2e/skills/bridge-check/SKILL.md",
-        "tests/e2e/test_dsh_managed_toolchain_e2e.py",
-        "tests/fixtures/dsh-node-agent-provider/provider-host.mjs",
-        "tests/plugins/test_dsh_node_provider_e2e.py",
         "tests/events/fixtures/runtime_projection_golden.json",
         "tests/packaging/test_release_preflight.py",
         "tests/test_config_env_registry.py",
@@ -141,17 +135,11 @@ def test_export_contains_ci_tests_and_their_local_imports():
     assert not missing_imports, f"test imports excluded: {sorted(missing_imports)}"
 
 
-def test_export_keeps_native_recovery_and_shared_test_fixtures():
+def test_export_keeps_postgres_and_shared_test_fixtures():
     module = _load_module()
     exported = set(module.build_export_plan(SCRIPT_PATH.parents[1]).export_paths)
     required = {
-        "tests/harness/native/native_recovery_lease_fixture.py",
-        "tests/harness/native/test_partial_summary_process.py",
-        "tests/harness/native/test_summary_recovery_process.py",
-        "tests/harness/native/test_compaction_reserve_process_recovery.py",
-        "tests/harness/native/partial_summary_process_fixture.py",
-        "tests/harness/native/summary_recovery_process_fixture.py",
-        "tests/harness/native/compaction_reserve_process_fixture.py",
+        "tests/server/postgres_fixtures.py",
         "tests/a2a/fixtures/remote_agent/v1/a2a_stream_tool_terminal.jsonl",
         "tests/fixtures/adk_two_llm_outputs.json",
     }
@@ -210,10 +198,6 @@ def test_public_export_keeps_new_protocol_regressions_and_local_fixtures():
         "tests/test_mcp_oauth_declarations.py",
         "tests/test_mcp_oauth_documented_graph.py",
         "tests/fixtures/local_oauth_provider.py",
-        "tests/codex/fake_app_server.py",
-        "tests/codex/test_managed_process_recovery.py",
-        "tests/codex/managed_recovery_process.py",
-        "tests/codex/test_managed_checkpoint_real.py",
         "tests/events/adapters/test_adk.py",
         "tests/a2a/test_control_plane.py",
         "tests/a2a/test_workload_token_public_compat.py",

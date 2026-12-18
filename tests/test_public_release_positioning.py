@@ -304,7 +304,7 @@ def test_docs_navigation_exposes_the_083_user_journeys():
     english = _read("docs-site/content/docs/framework/meta.en.json")
     for expected in (
         "Studio 与本地开发",
-        "Harness 与插件化",
+        "运行时与迁移",
         "统一事件与互操作",
         "构建与部署",
         "运维与维护",
@@ -312,7 +312,7 @@ def test_docs_navigation_exposes_the_083_user_journeys():
         assert expected in chinese
     for expected in (
         "Studio and Local Development",
-        "Harness and Plugins",
+        "Runtime and migration",
         "Events and Interoperability",
         "Build and Deploy",
         "Operations and Maintenance",
@@ -331,7 +331,7 @@ def test_docs_navigation_exposes_the_083_user_journeys():
     )
 
     landing = _read("docs-site/content/docs/framework/index.mdx")
-    assert "Harness 与插件化" in landing
+    assert "运行时与迁移" in landing
     assert "/cn/docs/framework/guides/runtime-architecture" in landing
     assert "/cn/docs/framework/guides/plugins-and-automations" in landing
 
@@ -414,7 +414,7 @@ def test_documented_cli_snippets_only_use_registered_top_level_commands():
 
     registered = set(cli.commands)
     assert documented <= registered, sorted(documented - registered)
-    for required in ("init", "run", "web", "studio", "plugin", "eval", "deploy"):
+    for required in ("init", "run", "web", "studio", "eval", "deploy"):
         assert required in documented
 
 
@@ -425,9 +425,6 @@ def test_083_runtime_configuration_is_present_in_the_public_reference():
         "KSADK_AGENT_KERNEL",
         "KSADK_A2A_CONTROL_PLANE_URL",
         "KSADK_A2UI_GENERATION_TIMEOUT_SECONDS",
-        "KSADK_DSH_BIN",
-        "KSADK_DSH_HOME",
-        "KSADK_DSH_PROFILE",
         "KSADK_WEB_VERSION",
     ):
         assert name in chinese
@@ -599,8 +596,8 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
         "PUBLIC_TEST_TARGETS ?= tests/test_check_release_version.py "
         "tests/test_public_release_positioning.py "
         "tests/test_docs_site_output_audit.py tests/test_config_env_registry.py "
-        "tests/test_managed_runtime_builder.py "
-        "tests/test_managed_runtime_resolution.py tests/cli/test_cmd_create_codex.py "
+        "tests/test_custom_agent_boundary.py tests/test_deepagents_integration.py "
+        "tests/runners/test_langchain_hitl_langgraph.py "
         "tests/runners/test_adapter_contract.py" in makefile
     )
     assert "public-sync-ksadk-web-static: sync-ksadk-web-static" in makefile

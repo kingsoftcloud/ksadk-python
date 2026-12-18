@@ -18,7 +18,7 @@
     "guides/evaluation-observability",
     "guides/frameworks",
     "tutorials",
-    "---[Blocks]Harness 与插件化---",
+    "---[Blocks]运行时与迁移---",
     "guides/runtime-architecture",
     "guides/harness-app",
     "guides/plugins-and-automations",

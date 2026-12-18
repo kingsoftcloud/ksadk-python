@@ -18,7 +18,6 @@ import click
 import yaml
 
 from ksadk.api import AgentEngineClient, DryRunExit
-from ksadk.builders.base import BaseBuilder
 from ksadk.builders.code_builder import CodeBuilder
 from ksadk.builders.container_builder import (
     ContainerBuilder,
@@ -418,9 +417,7 @@ class ServerlessProvider(BaseDeployProvider):
         artifact_type = target.extra.get("artifact_type", "Code")
 
         if artifact_type == "ManagedRuntime":
-            from ksadk.deployment.managed_runtime import build_managed_runtime_package
-
-            return build_managed_runtime_package(package_info, target)
+            raise ValueError("Only Code and Container artifacts can be built by this SDK")
 
         if artifact_type == "Code":
             # 1. 检查是否已有 KS3 路径
@@ -462,23 +459,9 @@ class ServerlessProvider(BaseDeployProvider):
             builder_config["no_cache"] = no_cache
             builder_config["repackage"] = repackage
 
-            artifact_builder: BaseBuilder
-            if artifact_type == "ManagedRuntime":
-                from ksadk.builders.managed_runtime_builder import ManagedRuntimeBuilder
-
-                artifact_builder = ManagedRuntimeBuilder(
-                    Path(package_info.project_dir),
-                    config=builder_config,
-                    runtime_version=str(target.extra.get("runtime_version") or ""),
-                )
-            else:
-                # CodeBuilder 直接操作原始 project_dir。
-                if target.extra.get("env_vars"):
-                    builder_config = {**builder_config, "mcp_environment": target.extra["env_vars"]}
-                artifact_builder = CodeBuilder(
-                    Path(package_info.project_dir),
-                    config=builder_config,
-                )
+            if target.extra.get("env_vars"):
+                builder_config = {**builder_config, "mcp_environment": target.extra["env_vars"]}
+            artifact_builder = CodeBuilder(Path(package_info.project_dir), config=builder_config)
 
             # 执行构建
             build_result = artifact_builder.build()
@@ -506,7 +489,7 @@ class ServerlessProvider(BaseDeployProvider):
 
             # 3. 直接上传 KS3 (使用本地 AK/SK)
             # 3. 直接上传 KS3 (使用本地 AK/SK)
-            artifact_label = "Runtime manifest" if artifact_type == "ManagedRuntime" else "代码包"
+            artifact_label = "代码包"
             click.echo(f"\n正在上传{artifact_label}到 KS3...")
             upload_started_at = time.monotonic()
 
@@ -519,7 +502,7 @@ class ServerlessProvider(BaseDeployProvider):
             from datetime import datetime
 
             timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-            object_prefix = "runtime" if artifact_type == "ManagedRuntime" else "code"
+            object_prefix = "code"
             object_key = f"agents/{package_info.name}/{object_prefix}_{timestamp}.zip"
 
             ks3_path = await uploader.upload(zip_path, object_key)

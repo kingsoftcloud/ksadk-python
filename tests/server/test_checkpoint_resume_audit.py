@@ -22,7 +22,7 @@ from ksadk.sessions.base import SessionEvent
 from ksadk.sessions.in_memory import InMemorySessionService
 from ksadk.sessions.local_service import LocalSessionService
 
-pytest_plugins = ("tests.kernel.teams_host_harness",)
+pytest_plugins = ("tests.server.postgres_fixtures",)
 
 
 def _continuation_created() -> ContinuationCreated:

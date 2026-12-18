@@ -11,11 +11,6 @@ on:
       - "ksadk/**"
       - "ksadk_runtime_common/**"
       - "tests/compat/**"
-      - "tests/e2e/test_codex_plugin_bridge_e2e.py"
-      - "tests/e2e/test_codex_provider_app_server_e2e.py"
-      - "tests/e2e/test_dsh_managed_toolchain_e2e.py"
-      - "tests/plugins/test_dsh_node_provider_e2e.py"
-      - "tests/fixtures/dsh-node-agent-provider/**"
       - "tests/packaging/test_release_preflight.py"
       - "tests/packaging/test_alias_distribution.py"
       - "tests/test_cloud_headers.py"
@@ -32,7 +27,6 @@ on:
       - "scripts/reviewed_web_assets.py"
       - "scripts/verify_ksadk_web_static.py"
       - "scripts/write_build_provenance.py"
-      - "docs/release-plugin-compatibility.md"
       - ".github/workflows/release-check.yml"
       - ".github/actions/prepare-web-candidate/action.yml"
 
@@ -66,13 +60,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/resolve_release_approval.py --check-api-access --output-dir "$RUNNER_TEMP/ksadk-release-approval"
 
-      # pnpm 11.7.0 can hang after removing the official Codex bundle.
-      # Match the verified profile CLI; managed bootstrap still uses its own pin.
-      - name: Set up pnpm for DSH profile plugins
-        uses: pnpm/action-setup@v6
-        with:
-          version: "10.33.2"
-
       - name: Install dependencies
         run: uv sync --extra all
 
@@ -102,10 +89,7 @@ jobs:
       - name: Build and audit compatibility distribution
         run: make public-build-alias-check
 
-      # PR checks keep artifact validation independent from native runtime E2E.
-      # On #67, the combined source gate stopped emitting output after the
-      # compatibility group passed; the same full gate passed locally. CI's
-      # separate test, browser and real plugin jobs remain required checks.
+      # PR checks validate packages separately from the custom Agent tests.
       # A source-only skip deliberately records incomplete release evidence.
       - name: Run package preflight (PR)
         if: github.event_name == 'pull_request'

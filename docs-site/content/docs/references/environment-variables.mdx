@@ -49,17 +49,12 @@ OPENAI_BASE_URL=https://api.example.com/v1
 OPENAI_MODEL_NAME=my-model
 ```
 
-## Codex 与模型代理
+## 模型代理
 
 | 变量 | 用途 |
 | --- | --- |
-| `KSADK_CODEX_APPROVAL` | Codex 审批策略；Studio 可按下一轮对话传入审批等级 |
-| `KSADK_CODEX_HOME` | 原生 Codex HOME 显式覆盖；通常由运行时自动隔离 |
-| `KSADK_CODEX_ISOLATE_HOME` | 默认 `1`；设为 `0` 仅用于调试复用进程 HOME |
-| `KSADK_CODEX_SANDBOX` | Codex 沙箱模式：`read_only`、`workspace_write` 或 `full_access` |
-| `KSADK_CODEX_USE_PROXY` | `1` 强制启用 Codex 本地协议代理，`0` 强制直连；未设置时只对自定义上游做保守探测 |
-| `KSADK_PROXY_UPSTREAM_BASE` | Codex proxy 上游 URL 覆盖，默认读取 OpenAI 兼容 base URL |
-| `KSADK_PROXY_UPSTREAM_KEY` | Codex proxy 上游凭据覆盖（敏感） |
+| `KSADK_PROXY_UPSTREAM_BASE` | model proxy 上游 URL 覆盖，默认读取 OpenAI 兼容 base URL |
+| `KSADK_PROXY_UPSTREAM_KEY` | model proxy 上游凭据覆盖（敏感） |
 | `KSADK_PROXY_TOKEN` | 本地回环 proxy 与 Codex 子进程之间的 bearer token（敏感，通常由 SDK 生成） |
 | `KSADK_MODEL_PROXY_ENABLED` | 启用实验性模型协议转换层，默认 `0` |
 | `KSADK_MODEL_PROXY_AGENTS` | 逗号分隔的 agent allowlist |
@@ -75,10 +70,7 @@ OPENAI_MODEL_NAME=my-model
 
 | 变量 | 所有者 | 用途 |
 | --- | --- | --- |
-| `AGENTENGINE_BASE_INSTRUCTIONS` | 控制台 / Server | 声明式创建 Codex Agent 时写入 manifest `prompt` 的服务端输入；本机 `web` 直接读取 YAML。 |
 | `AGENTENGINE_MANAGED_RUNTIME_NAME` | 平台注入 | catalog 解析后的 Runtime 名称；镜像启动时必须匹配 manifest `runtime.name`。 |
-| `AGENTENGINE_MANAGED_RUNTIME_VERSION` | 平台注入 | catalog 解析后的 Runtime 版本；镜像同时校验已安装的 `openai-codex`。 |
-| `AGENTENGINE_MANIFEST_PROTOCOL` | 平台注入 | 内联 manifest 协议；当前为 `runtime-manifest/v1`。 |
 | `AGENTENGINE_MANIFEST_SHA256` | 平台注入 | 规范化 `agentengine.yaml` 的 SHA-256；启动时用于防止静默漂移。 |
 
 ### A2A Runtime
@@ -376,15 +368,6 @@ KSADK_MCP_SERVERS='[{"name":"docs","url":"http://127.0.0.1:9000/mcp"}]'
   `make build` / `make build-wheel` 会自动执行 `sync-ksadk-web-static`，无需手动同步。
 </Callout>
 
-## DSH 插件桥接
-
-| 变量 | 用途 |
-| --- | --- |
-| `KSADK_DSH_HOME` | 受管理 DSH Profile 的隔离目录；默认是工作区中的 `.agentkit/dsh-homes/<dsh-version>`，当前版本为 `0.1.7-rc.1`。显式设置后 Studio 不会改写该目录。 |
-| `KSADK_DSH_PROFILE` | 要使用的 DSH Profile 名称，默认 Studio `web` profile。 |
-| `KSADK_DSH_BIN` | 可选的 DSH 命令绝对路径，仅用于固定版本工具链的核心开发或 CI 验证；不匹配时拒绝执行。 |
-
-
 ## 可观测
 
 | 变量 | 用途 |
@@ -436,13 +419,8 @@ KSADK_MCP_SERVERS='[{"name":"docs","url":"http://127.0.0.1:9000/mcp"}]'
 按用途区分部署凭据、应用变量和平台注入值的完整示例见[0.8.7 接入手册](/cn/docs/framework/guides/integration-0-8-7/)。
 
 
-## 0.8.8 Harness 服务与聊天传输
+## 0.8.8 聊天传输
 
 | 变量 | 说明 |
 | --- | --- |
 | `KSADK_CHAT_PREFERRED_TRANSPORT` | `ag-ui` / `responses`：优先选择可用的聊天传输，其他端点继续可用。 |
-| `KSADK_HARNESS_SERVICE_URL` | 显式指定外部 Harness 服务地址；不设置时沿用现有运行路径。 |
-| `KSADK_HARNESS_SERVICE_TOKEN` | 服务访问凭据，必须通过私密环境注入。 |
-| `KSADK_HARNESS_SERVICE_WORKSPACE` | 已存在的本地工作区绝对路径，用于服务适配器挂载。 |
-| `KSADK_HARNESS_SERVICE_CA_FILE` | 验证服务 TLS 证书所需的可信 CA 文件。 |
-| `KSADK_HARNESS_SERVICE_DURABLE_APPROVALS` | 仅服务支持持久化审批协议时设置 `1`，默认关闭。 |

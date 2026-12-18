@@ -11,7 +11,6 @@ from pathlib import Path
 
 import click
 import questionary
-from rich.markup import escape
 
 from ksadk.cli.cmd_config import custom_style
 from ksadk.cli.ui import (
@@ -413,7 +412,7 @@ def _load_framework_from_agentengine_yaml(directory: Path) -> str | None:
     if not isinstance(framework, str):
         return None
     framework = framework.strip().lower()
-    if framework in {"adk", "langchain", "langgraph", "deepagents", "openclaw", "hermes", "codex"}:
+    if framework in {"adk", "langchain", "langgraph", "deepagents", "openclaw", "hermes"}:
         return framework
     return None
 
@@ -654,32 +653,6 @@ def _generate_env_content(global_env: dict) -> str:
     env_content += "# KSYUN_ACCOUNT_ID=\n"
 
     return env_content
-
-
-def _generate_codex_env_content(global_env: dict) -> str:
-    """Generate the intentionally small local-only environment for a Codex project.
-
-    A ManagedRuntime manifest is declarative and must never acquire cloud, storage or
-    observability credentials merely because the developer ran ``init``.  The three
-    OpenAI-compatible values are enough for native ``ksadk web`` debugging.  The
-    optional proxy knobs are documented rather than copied from the global profile,
-    because their upstream key can be different from the model key.
-    """
-    base_url = global_env.get("OPENAI_BASE_URL", "")
-    model_name = global_env.get("OPENAI_MODEL_NAME", "")
-    lines = [
-        "# 本地 Codex 模型配置（仅用于 ksadk web，不会进入 ManagedRuntime bundle）",
-        "# OPENAI_API_KEY=",
-        f"OPENAI_BASE_URL={base_url}" if base_url else "# OPENAI_BASE_URL=",
-        f"OPENAI_MODEL_NAME={model_name}" if model_name else "# OPENAI_MODEL_NAME=deepseek-v4.1-flash",
-        "",
-        "# 可选：自定义上游仅支持 Chat Completions 时，强制启用协议转换代理",
-        "# KSADK_CODEX_USE_PROXY=1",
-        "# KSADK_PROXY_UPSTREAM_BASE=",
-        "# KSADK_PROXY_UPSTREAM_KEY=",
-        "",
-    ]
-    return "\n".join(lines)
 
 
 def _generate_requirements_from_imports(directory: Path, framework: str) -> str:
@@ -1579,72 +1552,13 @@ deploy:
     )
 
 
-def _write_codex_project_config(project_path: Path, package_name: str) -> None:
-    """Write the minimal codex runtime project:yaml 驱动,无 package/agent.py。
-
-    codex 的 agent 逻辑由 prompt 承载，所以只生成
-    canonical agentengine.yaml(framework: codex,model+prompt)+ requirements +
-    README。model/prompt 经 CodexRuntimeAdapter 传入 codex thread(开发者指令)。
-    """
-    (project_path / "agentengine.yaml").write_text(
-        f"""# AgentEngine codex runtime 项目配置
-name: {package_name}
-version: "1.0.0"
-
-# 框架:codex（本地和部署统一使用 CodexRuntimeAdapter）
-framework: codex
-artifact_type: ManagedRuntime
-
-# 托管运行时版本可选；省略时云端由 Runtime catalog 选择默认值。
-# 本地 `ksadk web` 会使用已安装的 openai-codex 并提示该版本未锁定。
-runtime:
-  name: codex
-
-# codex 的模型与开发者指令（CodexRuntimeAdapter 传入 codex thread）
-model: deepseek-v4.1-flash
-prompt: |
-  你是 codex 编码助手。简洁回答,能跑命令验证就跑(shell 工具),中文回复。
-""",
-        encoding="utf-8-sig",
-    )
-    (project_path / "requirements.txt").write_text(
-        "ksadk[codex]\n",
-        encoding="utf-8",  # 无 BOM:pip 解析 BOM 会报 Invalid requirement
-    )
-    (project_path / "README.md").write_text(
-        f"""# {package_name} — codex runtime agent
-
-## 快速开始
-
-```bash
-# 1. 编辑 .env 填 OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL_NAME
-# 2. 本地运行(浏览器对话,codex 自动探测并启用代理)
-agentengine web .
-# 或
-ksadk web .
-```
-
-## 说明
-
-- codex 的 agent 逻辑由 `agentengine.yaml` 的 `prompt`(开发者指令)承载,无 agent.py。
-- codex 自动探测模型协议:OpenAI 官方直连,星流 chat 模型自动启用转换代理。
-- `agentengine build .` 只生成 YAML manifest bundle，不打包本机 Codex 二进制。若
-  `runtime.version` 未指定，build 需要连接到已配置 Runtime catalog；离线构建请显式锁定版本。
-- 部署时服务端解析 ManagedRuntime 版本和 Linux 镜像 digest。云端必须已发布 Runtime
-  catalog、对应镜像和内联 manifest 控制面；未发布时请继续使用本地 `ksadk web`，不要把
-  `runtime.version` 随意改成开发机版本，KsADK 不回退为 Code 部署。
-""",
-        encoding="utf-8-sig",
-    )
-
-
 @click.command(context_settings=dict(help_option_names=["-h", "--help"]))
 @click.argument("project_name", required=False)
 @click.option(
     "--framework",
     "-f",
     type=click.Choice(
-        ["adk", "langchain", "langgraph", "deepagents", "openclaw", "hermes", "codex"]
+        ["adk", "langchain", "langgraph", "deepagents", "openclaw", "hermes"]
     ),
     default="langgraph",
     help="框架类型 (default: langgraph)",
@@ -1758,7 +1672,7 @@ def create(project_name: str, framework: str, from_agent_path: str):
 
         framework = questionary.select(
             "请选择开发框架:",
-            choices=["langgraph", "langchain", "deepagents", "adk", "openclaw", "hermes", "codex"],
+            choices=["langgraph", "langchain", "deepagents", "adk", "openclaw", "hermes"],
             default="langgraph",
             style=custom_style,
         ).ask()
@@ -1778,7 +1692,7 @@ def create(project_name: str, framework: str, from_agent_path: str):
 
     package_name = _runtime_package_name_or_exit(project_path.name)
     project_path.mkdir(parents=True)
-    if framework not in {"openclaw", "hermes", "codex"}:
+    if framework not in {"openclaw", "hermes"}:
         (project_path / package_name).mkdir(parents=True)
 
     # 检测全局配置
@@ -1875,8 +1789,6 @@ PORT=8080
 # HERMES_CONTEXT_LENGTH=200000
 # HERMES_FALLBACK_MODEL=glm-5.3-flash
 """
-    elif framework == "codex":
-        env_content = _generate_codex_env_content(global_env)
     else:
         env_content = """# ======================
 # 模型配置 (必填, 可以从星流平台获取https://ksp.console.ksyun.com/#/apiKey)
@@ -1936,25 +1848,6 @@ PORT=8080
         _print_quick_start_commands(project_name, ["agentengine hermes deploy"])
         print_info("部署前如需覆盖模型/运行时参数，可先编辑 .env")
         return
-    if framework == "codex":
-        _write_codex_project_config(project_path, package_name)
-        print_success("项目创建成功")
-        print_rule("快速开始")
-        print_info("快速开始 (复制并执行):")
-        _print_quick_start_commands(project_name, ["ksadk web ."])
-        print_info("编辑 .env 填星流 OPENAI_API_KEY/BASE/MODEL_NAME;codex 自动探测并启用代理")
-        # codex 本地环境检测(不阻断):缺 openai-codex SDK 时提醒
-        import importlib.util
-
-        if importlib.util.find_spec("openai_codex") is None:
-            print_warn(
-                escape(
-                    "缺少 codex runtime SDK:请先 `pip install 'ksadk[codex]'`"
-                    "(内含 codex CLI 二进制)"
-                )
-            )
-        return
-
     # agentengine.yaml - Agent 配置
     (project_path / "agentengine.yaml").write_text(
         f"""# AgentEngine 项目配置

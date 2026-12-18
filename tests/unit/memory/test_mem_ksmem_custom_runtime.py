@@ -204,66 +204,8 @@ class TestMem0LTMBackend:
         assert results == ["fact 1", "fact 2"]
 
 
-class TestHarnessMemoryPolicy:
-    def test_provider_ref_default(self):
-        from ksadk.harness.spec import MemoryPolicy
-
-        policy = MemoryPolicy()
-        assert policy.provider_ref == "local-sqlite"
-
-    def test_provider_ref_custom(self):
-        from ksadk.harness.spec import MemoryPolicy
-
-        policy = MemoryPolicy(enabled=True, provider_ref="sdk")
-        assert policy.provider_ref == "sdk"
-
-    def test_provider_ref_max_length(self):
-        from ksadk.harness.spec import MemoryPolicy
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            MemoryPolicy(provider_ref="x" * 200)
 
 
-class TestHarnessMemoryRuntimeFromPolicy:
-    def test_from_policy_disabled_returns_none(self):
-        from ksadk.harness.memory_runtime import HarnessMemoryRuntime
-        from ksadk.harness.spec import MemoryPolicy
-
-        spec = MagicMock()
-        spec.memory_policy = MemoryPolicy(enabled=False)
-
-        assert HarnessMemoryRuntime.from_policy(spec) is None
-
-    def test_from_policy_no_policy_returns_none(self):
-        from ksadk.harness.memory_runtime import HarnessMemoryRuntime
-
-        spec = MagicMock()
-        spec.memory_policy = None
-
-        assert HarnessMemoryRuntime.from_policy(spec) is None
-
-    def test_from_policy_local_sqlite(self):
-        from ksadk.harness.memory_runtime import HarnessMemoryRuntime
-        from ksadk.harness.spec import MemoryPolicy
-
-        spec = MagicMock()
-        spec.memory_policy = MemoryPolicy(enabled=True, provider_ref="local-sqlite")
-
-        runtime = HarnessMemoryRuntime.from_policy(spec)
-        assert runtime is not None
-        assert hasattr(runtime, "coordinator")
-
-    def test_from_policy_sdk(self):
-        from ksadk.harness.memory_runtime import HarnessMemoryRuntime
-        from ksadk.harness.spec import MemoryPolicy
-
-        spec = MagicMock()
-        spec.memory_policy = MemoryPolicy(enabled=True, provider_ref="sdk")
-
-        runtime = HarnessMemoryRuntime.from_policy(spec)
-        assert runtime is not None
-        assert hasattr(runtime, "coordinator")
 
 
 class TestLegacyMemoryAdapterCapabilities:
@@ -401,73 +343,6 @@ class TestReviewHardening:
         svc = LongTermMemoryService.from_env()
         assert svc.backend_config["scene_id"] == "_sys_coding_assistant"
 
-    def test_harness_write_and_read_use_same_user_partition(self, monkeypatch):
-        from ksadk.harness.memory_loop import _pick_scope
-        from ksadk.harness.spec import HarnessSpec
-        from ksadk.memory.models import MemoryRecord, MemorySearchRequest
-        from ksadk.memory.provider_adapter import LegacyMemoryAdapter
-        from ksadk.runtime.factory import _harness_memory_policy
-
-        monkeypatch.setenv("MEM0_BASE_URL", "https://gw.example.com")
-        monkeypatch.setenv("MEM0_API_KEY", "k")
-        monkeypatch.setenv("MEM0_MEMORY_ID", "m")
-        monkeypatch.delenv("KSADK_LTM_BACKEND", raising=False)
-        monkeypatch.delenv("KSMEM_MEMORY_ID", raising=False)
-
-        policy = _harness_memory_policy()
-        assert policy is not None
-        assert policy.provider_ref == "mem0"
-        from types import SimpleNamespace
-        spec = SimpleNamespace(memory_policy=policy)
-        assert _pick_scope(spec) == ("user", "user")
-
-        seen = []
-
-        class StubBackend:
-            last_error = ""
-
-            def save_memory(self, user_id, event_strings):
-                seen.append(("write", user_id))
-                return True
-
-            def search_memory(self, user_id, query, top_k=5):
-                seen.append(("read", user_id))
-                return ["ok"]
-
-        adapter = LegacyMemoryAdapter(StubBackend())
-        adapter.upsert(
-            MemoryRecord(
-                memory_id="m1",
-                tenant_id="t",
-                workspace_id="w",
-                scope="user",
-                scope_id="user:u42",
-                memory_type="fact",
-                content="prefers green tea",
-                summary="prefers green tea",
-                status="active",
-                confidence=0.9,
-                importance=0.6,
-                valid_from="",
-                valid_to="",
-                expires_at="",
-                source_session_id="",
-                source_event_ids=[],
-                source_seq_range=None,
-                content_hash="h",
-                version=1,
-            ),
-            expected_version=None,
-        )
-        adapter.search(
-            MemorySearchRequest(
-                scopes=[("user", "user:u42")],
-                memory_types=("fact",),
-                query="tea",
-                top_k=5,
-            )
-        )
-        assert seen == [("write", "u42"), ("read", "u42")]
 
     def test_mem0_headers_include_traffic_source_and_pre_route(self, monkeypatch):
         from ksadk.memory.adk.backends.mem0_ltm_backend import Mem0LTMBackend
@@ -481,9 +356,8 @@ class TestReviewHardening:
         assert headers["X-KSC-CUSTOM-SOURCE"] == "pre"
 
     def test_mem0_missing_base_url_fails_fast_and_does_not_auto_select(self, monkeypatch):
-        from ksadk.harness.memory_runtime import HarnessMemoryError, HarnessMemoryRuntime
-        from ksadk.harness.spec import HarnessSpec, MemoryPolicy
         from ksadk.memory.service import resolve_ltm_backend
+
 
         monkeypatch.delenv("KSADK_LTM_BACKEND", raising=False)
         monkeypatch.delenv("KSMEM_MEMORY_ID", raising=False)
@@ -491,10 +365,3 @@ class TestReviewHardening:
         monkeypatch.setenv("MEM0_API_KEY", "k")
         monkeypatch.setenv("MEM0_MEMORY_ID", "m")
         assert resolve_ltm_backend() == "local"
-
-        from types import SimpleNamespace
-        spec = SimpleNamespace(
-            memory_policy=MemoryPolicy(enabled=True, scopes=("user",), provider_ref="mem0"),
-        )
-        with pytest.raises(HarnessMemoryError):
-            HarnessMemoryRuntime.from_policy(spec)

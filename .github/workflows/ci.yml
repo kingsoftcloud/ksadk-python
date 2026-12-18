@@ -36,7 +36,6 @@ jobs:
       R86_TEST_CHECKPOINT_DSN: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
       KSADK_TEST_A2UI_POSTGRES_DSN: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
       KSADK_TEST_MEMORY_POSTGRES_DSN: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
-      KSADK_TEST_TEAMS_POSTGRES_DSN: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
       KSADK_TEST_GRANTS_POSTGRES_DSN: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
       KSADK_SELECTED_KERNEL_TEST_PG: postgresql://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
       KSADK_A2A_TEST_DATABASE_URL: postgresql+asyncpg://ksadk_ci:ksadk_ci_password@127.0.0.1:5432/ksadk_ci
@@ -53,7 +52,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        run: uv sync --extra dev --extra langgraph --extra a2a --extra agui --extra codex
+        run: uv sync --extra dev --extra langgraph --extra a2a --extra agui
 
       - name: Run live PostgreSQL persistence tests
         run: |
@@ -75,20 +74,8 @@ jobs:
             tests/kernel/test_a2a_bounded_reads_postgres.py \
             tests/kernel/test_a2a_observation_recovery_postgres.py \
             tests/kernel/test_postgres_locks.py \
-            tests/kernel/test_teams_execution_context.py \
-            tests/kernel/test_teams_effects.py \
-            tests/kernel/test_teams_artifact_tools.py \
-            tests/kernel/test_teams_host_http.py \
-            tests/kernel/test_teams_host_ingress.py \
-            tests/kernel/test_teams_material_transport.py \
-            tests/kernel/test_teams_materials.py \
-            tests/kernel/test_teams_runtime_bootstrap.py \
-            tests/kernel/test_teams_sqlite_concurrency.py \
-            tests/kernel/test_teams_tool_runtime.py \
-            tests/kernel/test_teams_workspace.py \
             tests/interaction/test_ledger_conformance.py::test_postgres_ledger_conformance \
             tests/memory/test_postgres_provider_live.py \
-            tests/plugins/test_teams_postgres.py \
             tests/a2a/test_selected_kernel_database.py \
             tests/server/test_checkpoint_resume_audit.py \
             tests/runners/test_langgraph_tunnel_history.py::test_postgres_recovery_matches_delayed_receipt_to_its_call \
@@ -123,8 +110,6 @@ jobs:
             tests/a2a/test_langgraph_kernel_process_recovery.py \
             tests/a2a/test_langgraph_process_recovery.py \
             tests/a2a/test_native_process_recovery.py \
-            tests/codex/test_managed_process_recovery.py \
-            tests/codex/test_managed_checkpoint_real.py \
             'tests/server/test_app_factory_agui.py::test_factory_agui_resilient_cold_miss_race_skips_full_hydration[postgres]' \
             -q --junitxml="$RUNNER_TEMP/postgres-junit.xml"
           test_code=$?
@@ -279,11 +264,6 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Set up pnpm for DSH toolchain tests
-        uses: pnpm/action-setup@v6
-        with:
-          version: "10.33.2"
-
       - name: Install dependencies
         run: uv sync --extra all
 
@@ -416,11 +396,6 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Set up pnpm for DSH toolchain tests
-        uses: pnpm/action-setup@v6
-        with:
-          version: "10.33.2"
-
       - name: Install dependencies
         run: uv sync --extra all
 
@@ -453,9 +428,6 @@ jobs:
         # Missing tests and zero collection must fail this gate.
         run: |
           uv run --no-sync python -c 'import os; from importlib.metadata import version; actual = version("google-adk"); expected = os.environ["EXPECTED_GOOGLE_ADK"]; print("google-adk under test:", actual); assert actual == expected, (actual, expected); print("resolved packages:", {name: version(name) for name in ("google-adk", "mcp", "fastmcp", "pydantic", "openai", "langchain-core", "langgraph", "asyncpg", "psycopg")})'
-          test -f tests/harness/native/test_partial_summary_process.py
-          test -f tests/harness/native/test_summary_recovery_process.py
-          test -f tests/harness/native/test_compaction_reserve_process_recovery.py
           uv run --no-sync pytest tests/ -q -m local_process_heavy
 
   # goal-16: Windows a2a 命令 bug 回归(用户首报:"No such command 'a2a'")。
@@ -494,83 +466,3 @@ jobs:
           tests/test_mcp_oauth_local_storage.py::test_existing_windows_vault_protects_key_and_files
           tests/test_mcp_oauth_vault_lock.py::test_native_cross_process_owner_and_reopen
           tests/test_mcp_oauth_vault_lock.py::test_native_process_exit_releases_lock
-
-  test-codex-native-runtime:
-    name: Codex native ManagedRuntime (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install KsADK and native Codex runtime
-        run: uv sync --extra dev --extra codex
-
-      - name: Import platform package, resolve binary, and start local Web
-        run: uv run --no-sync pytest tests/test_managed_runtime_native_smoke.py -q
-
-  # DSH/Codex plugin E2E: installs the pinned DSH toolchain and a real upstream
-  # Cordis plugin, then exercises the single full-Core Web UI + MCP host.
-  # Test env vars enable real native hosts after this job installs the toolchains.
-  test-plugin-e2e:
-    name: DSH/Codex plugin E2E (real toolchain + upstream plugin)
-    runs-on: ubuntu-24.04
-    env:
-      KSADK_DSH_TOOLCHAIN_E2E: "1"
-      KSADK_DSH_UPSTREAM_E2E: "1"
-      KSADK_CODEX_PLUGIN_E2E: "1"
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-
-      # Core invokes pnpm by name when mutating a profile, even when its
-      # managed installation was bootstrapped through corepack.
-      # pnpm 11.7.0 can hang after removing the official Codex bundle.
-      # Match the verified profile CLI; managed bootstrap still uses its own pin.
-      - name: Set up pnpm for DSH profile plugins
-        uses: pnpm/action-setup@v6
-        with:
-          version: "10.33.2"
-
-      - name: Install KsADK with the pinned Codex SDK and binary
-        run: uv sync --extra dev --extra codex
-
-      - name: Install Playwright Chromium
-        run: uv run playwright install chromium --with-deps
-
-      - name: Run DSH capability + upstream plugin E2E
-        run: |
-          uv run --no-sync pytest \
-            tests/plugins/test_dsh_capability_host_e2e.py \
-            tests/plugins/test_dsh_upstream_plugin_e2e.py \
-            -v
-
-      - name: Run real Codex plugin E2E against the deterministic model
-        env:
-          KSADK_CODEX_PLUGIN_E2E_BIN: ${{ secrets.KSADK_CODEX_PLUGIN_E2E_BIN }}
-        run: |
-          uv run --no-sync pytest \
-            tests/e2e/test_codex_plugin_bridge_e2e.py \
-            -v

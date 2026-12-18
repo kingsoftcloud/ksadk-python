@@ -632,16 +632,6 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
         if prepared_conversation is not None:
             conversation_metadata[CONVERSATION_PREPROCESSING_METADATA_KEY] = prepared_conversation
             conversation_metadata["invocation_id"] = run_id
-        if adapter.runtime.runtime_type == "harness" and self._session_events is not None:
-            from ksadk.kernel.worker_history import harness_conversation_messages
-
-            conversation_metadata[CONVERSATION_PREPROCESSING_METADATA_KEY] = {
-                "messages": await harness_conversation_messages(
-                    command,
-                    store=self._store,
-                    session_events=self._session_events,
-                ),
-            }
 
         start_request = StartRequest(
             input=command.payload.get("content"),
@@ -661,7 +651,7 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                 "command_id": str(command.command_id),
                 "run_id": run_id,
                 # Managed tools and runners consume the canonical tool profile
-                # from invocation metadata, alongside the Harness config above.
+                # from invocation metadata, for the custom Agent.
                 **(
                     {"tool_approval_mode": approval_mode}
                     if approval_mode in {"ask", "risk", "full"} else {}
