@@ -1324,20 +1324,10 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
             if data is None:
                 file_uri = att.get("file_uri")
                 if file_uri:
-                    data = read_attachment_uri_bytes(file_uri)
+                    _, owner_scope = self._invocation_session_owner()
+                    data = read_attachment_uri_bytes(file_uri, owner_scope_ref=owner_scope or None)
                     if data is None:
-                        logger.warning("Failed to load stored attachment %s", file_uri)
-
-            if data is None:
-                file_uri = att.get("file_uri", "")
-                if file_uri.startswith("local:"):
-                    logger.warning(
-                        (
-                            "Ignoring direct local attachment reference %s; "
-                            "only resolved storage paths are allowed."
-                        ),
-                        file_uri,
-                    )
+                        logger.warning("Stored attachment unavailable for this invocation")
 
             if data is not None:
                 parts.append(types.Part.from_bytes(data=data, mime_type=mime_type))

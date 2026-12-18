@@ -13,7 +13,6 @@ from ksadk.conversations.attachment_storage import (
     AttachmentStorageService,
     is_hosted_upload_uri,
     is_runtime_upload_uri,
-    parse_file_id,
 )
 from ksadk.sessions.local_service import resolve_local_session_dir
 
@@ -144,53 +143,16 @@ def resolve_uploads_dir() -> Path:
     return uploads_dir
 
 
-def _path_within_root(path: Path, root: Path) -> bool:
-    resolved = path.expanduser().resolve(strict=False)
-    resolved_root = root.expanduser().resolve(strict=False)
-    return resolved == resolved_root or resolved_root in resolved.parents
-
-
 def resolve_attachment_storage_path(
     file_uri: str, *, owner_scope_ref: str | None = None
 ) -> Optional[Path]:
     normalized_uri = (file_uri or "").strip()
-    if not normalized_uri:
+    if not (is_runtime_upload_uri(normalized_uri) or is_hosted_upload_uri(normalized_uri)):
         return None
-
-    if normalized_uri.startswith("local:"):
-        return None
-
-    if is_runtime_upload_uri(normalized_uri) or is_hosted_upload_uri(normalized_uri):
-        file_id = parse_file_id(normalized_uri)
-        if not file_id:
-            return None
-
-        restored = AttachmentStorageService(owner_scope_ref=owner_scope_ref).ensure_local_path(
-            normalized_uri
-        )
-        if restored is not None and restored.is_file():
-            return restored.resolve()
-
-        uploads_dir = resolve_uploads_dir()
-        normalized_owner = str(owner_scope_ref or "").strip()
-        if normalized_owner:
-            uploads_dir = uploads_dir / "identities" / normalized_owner
-        uploads_dir = uploads_dir.resolve()
-        safe_file_id = Path(file_id).name
-        if not safe_file_id:
-            return None
-        try:
-            candidates = sorted(uploads_dir.iterdir(), key=lambda item: item.name)
-        except OSError:
-            return None
-        for candidate in candidates:
-            if not candidate.name.startswith(safe_file_id):
-                continue
-            resolved = candidate.resolve(strict=False)
-            if _path_within_root(resolved, uploads_dir) and resolved.is_file():
-                return resolved
-
-    return None
+    # Storage owns legacy filename resolution. Never retry a denied hosted
+    # lookup by searching the local directory for a similar name.
+    store = AttachmentStorageService(owner_scope_ref=owner_scope_ref)
+    return store.ensure_local_path(normalized_uri)
 
 
 def read_attachment_bytes(
