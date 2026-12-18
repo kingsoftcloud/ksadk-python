@@ -51,7 +51,7 @@ def parse_file_id(file_uri: str) -> str:
     for scheme in (UPLOAD_URI_SCHEME, HOSTED_UPLOAD_URI_SCHEME):
         if normalized.startswith(scheme):
             key = normalized.removeprefix(scheme)
-            if key.endswith(UPLOAD_METADATA_SUFFIX) or not re.fullmatch(
+            if key.casefold().endswith(UPLOAD_METADATA_SUFFIX) or not re.fullmatch(
                 r"[\w-]+(?:\.[\w-]+)*", key
             ):
                 return ""
@@ -205,6 +205,9 @@ class AttachmentStorageService:
                 local_path=local_path,
             )
         metadata = self._read_metadata(file_id)
+        if not metadata and self._metadata_path(file_id).exists():
+            # Unreadable metadata must not turn a managed file into a legacy upload.
+            return None
         if metadata:
             # A local reference cannot authorize a previously cached hosted file.
             if metadata.get("backend") == "hosted" or (
@@ -276,17 +279,25 @@ class AttachmentStorageService:
             not path.is_symlink()
             and path.is_file()
             and path.resolve().parent == self.root_dir.resolve()
-            and not path.name.endswith(UPLOAD_METADATA_SUFFIX)
+            and not path.name.casefold().endswith(UPLOAD_METADATA_SUFFIX)
         )
 
     def resolve_legacy_local_path(self, file_id: str) -> Path | None:
         # Older uploads stored either the full ID or ID + the original suffix.
         # A partial ID must never bind to a different file or a sidecar.
         direct = self.root_dir / file_id
-        if self._local_file(direct):
+        # The same filename can be generated from an ID with or without
+        # its suffix. Only the ID owning the metadata may access that file.
+        if self._local_file(direct) and (
+            direct.stem == file_id or not self._metadata_path(direct.stem).exists()
+        ):
             return direct.resolve()
         for candidate in sorted(self.root_dir.glob(f"{file_id}.*")):
-            if candidate.stem == file_id and self._local_file(candidate):
+            if (
+                candidate.stem == file_id
+                and self._local_file(candidate)
+                and not self._metadata_path(candidate.name).exists()
+            ):
                 return candidate.resolve()
         return None
 

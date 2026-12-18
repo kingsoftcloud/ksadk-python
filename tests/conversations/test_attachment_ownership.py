@@ -72,6 +72,8 @@ def test_legacy_lookup_respects_complete_id_and_excludes_metadata(uploads):
     (uploads / "one.meta.json").write_text("{}")
     assert read_attachment_uri_bytes("ksadk-upload://one") is None
     (uploads / "one.txt").write_bytes(b"matching")
+    assert read_attachment_uri_bytes("ksadk-upload://one") is None
+    (uploads / "one.meta.json").unlink()
     assert read_attachment_uri_bytes("ksadk-upload://one") == b"matching"
 
 
@@ -169,3 +171,22 @@ async def test_two_verified_owners_cannot_open_each_others_sessions():
         with pytest.raises(HTTPException) as error:
             await read(other)
         assert error.value.status_code == 404
+
+
+@pytest.mark.parametrize(("key", "alternate"), [("asset.txt", "asset"), ("asset", "asset.txt")])
+def test_legacy_filenames_do_not_reopen_managed_attachments(uploads, monkeypatch, key, alternate):
+    monkeypatch.setattr(
+        storage,
+        "_download_hosted_attachment",
+        lambda _: storage.AttachmentBytes(b"fixture", "example.txt", "text/plain"),
+    )
+    assert read_attachment_uri_bytes("ae-upload://" + key) == b"fixture"
+    assert read_attachment_uri_bytes("ksadk-upload://" + alternate) is None
+
+
+def test_unreadable_metadata_is_not_a_legacy_upload(uploads):
+    (uploads / "one.txt").write_bytes(b"fixture")
+    (uploads / "one.meta.json").write_text("{")
+    assert read_attachment_uri_bytes("ksadk-upload://one") is None
+    assert read_attachment_uri_bytes("ksadk-upload://one.txt") is None
+    assert read_attachment_uri_bytes("ksadk-upload://one.META.JSON") is None
