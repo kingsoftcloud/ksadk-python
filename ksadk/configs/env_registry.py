@@ -455,17 +455,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
     EnvVarSpec("KSADK_MEMORY_TTL", "memory", "Generic memory default TTL seconds."),
     EnvVarSpec("KSADK_MEMORY_URL", "memory", "Generic memory backend URL.", sensitive=True),
     EnvVarSpec(
-        "KSADK_MODEL_GATEWAY_METADATA_FILE",
-        "models",
-        "Platform-provided model metadata consumed before measured capability probes.",
-    ),
-    EnvVarSpec(
-        "KSADK_MODEL_WIRE_API",
-        "models",
-        "Direct SDK model wire protocol: chat or responses.",
-        "chat",
-    ),
-    EnvVarSpec(
         "KSADK_MODEL_COMPAT_RULE",
         "models",
         "Explicit model endpoint compatibility profile override.",
@@ -539,11 +528,6 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "KSADK_PUBLIC_SKILL_SPACE_IDS",
         "skills",
         "Comma-separated public Skill Space ids appended after user spaces.",
-    ),
-    EnvVarSpec(
-        "KSADK_RESOURCE_IAM_ENDPOINT",
-        "platform_resources",
-        "Operator-owned IAM endpoint used to authorize Studio platform-resource bindings.",
     ),
     EnvVarSpec(
         "KSADK_RESPONSES_SESSION_HEADER",

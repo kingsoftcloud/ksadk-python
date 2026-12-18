@@ -37,7 +37,8 @@ def _require_exact_file(archives, source: Path) -> None:
 
 def test_archives_exclude_retired_products(archives):
     wheel, sdist, prefix = archives
-    for name in ("studio", "plugins", "codex", "harness", "project", "resource_runtime"):
+    for name in ("studio", "plugins", "codex", "harness", "project", "resource_runtime",
+                 "model_gateway", "scheduler"):
         directory = f"ksadk/{name}/"
         assert not any(n.startswith(directory) for n in wheel.namelist())
         assert not any(n.startswith(prefix + directory) for n in sdist.getnames())

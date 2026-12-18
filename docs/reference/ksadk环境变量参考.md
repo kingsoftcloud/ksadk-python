@@ -201,9 +201,6 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | `COZE_INTEGRATION_MODEL_BASE_URL` | Coze 导出项目兼容 | 条件必传 | 未设置 | 未设置时可由 `OPENAI_BASE_URL` 自动补齐 | 否 | 开发者 / 平台 | 否 | Coze model endpoint。 |
 | `COZE_MODEL_NAME` | Coze 导出项目兼容 | 条件必传 | 未设置 | 通常跟随业务导出项目 | 否 | 开发者 / 平台 | 否 | Coze 导出项目模型名。 |
 
-### 3.1 Harness 模型配置
-
-
 ## 4. 金山云账号、KOP、KS3 与镜像仓库
 
 | 变量 | 作用层级 | 是否必传 | 默认值 | 别名/兼容 | 敏感 | 配置方/来源 | 是否业务自定义 | 说明 |
@@ -450,13 +447,13 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | `KSADK_UI_BUNDLE_PATH` | Runtime bootstrap | 否 | 自动探测 `research-ui/dist` | 无 | 否 | 开发者 / 平台 | 否 | 自定义 UI 静态 bundle 相对项目路径。 |
 | `KSADK_WEB_VERSION` | Hosted Web UI static sync | 否 | 来源清单中的版本 | 可显式设置已发布版本 | 否 | 构建环境 / 发版负责人 | 否 | 默认构建保留来源清单中的版本及摘要校验；显式传入本地 `KSADK_WEB_TARBALL` 时，以该包实际版本为准，不与默认清单比对。 |
 | `KSADK_WEB_PACKAGE` | Hosted Web UI static sync | 否 | `@kingsoftcloud/ksadk-web` | 无 | 否 | 构建环境 / 开发者 | 否 | 本地 UI static 同步使用的 npm 包名。 |
-| `KSADK_WEB_TARBALL` | Web static / Studio / wheel 构建 | 否 | 未设置 | 无 | 否 | 本地开发者 | 否 | 显式本地 npm `.tgz` 路径。无需匹配默认来源 SHA256，也无需私有 `SOURCE_CANDIDATE.json`；仍校验包名、目录结构及安全解包，记录实际摘要并标记本地来源。同步、验证和打包使用同一路径。未配置时保持默认来源校验。 |
+| `KSADK_WEB_TARBALL` | Hosted UI 静态资源构建 | 否 | 未设置 | 无 | 否 | 本地开发者 | 否 | 显式本地 npm `.tgz` 路径。无需匹配默认来源 SHA256，也无需私有 `SOURCE_CANDIDATE.json`；仍校验包名、目录结构及安全解包，记录实际摘要并标记本地来源。同步、验证和打包使用同一路径。未配置时保持默认来源校验。 |
 | `KSADK_WEB_TARBALL_NAME` | Hosted Web UI static sync | 否 | 根据 `KSADK_WEB_VERSION` 派生 | 无 | 否 | 构建环境 | 否 | 历史参数，当前来源清单构建不读取；本地归档使用 `KSADK_WEB_TARBALL`，默认缓存为 `.cache/ksadk-web`。 |
 | `KSADK_WEB_RELEASE_URL` | Hosted Web UI static sync | 否 | 未设置 | 无 | 否 | 构建环境 / 开发者 | 否 | 历史参数，当前来源清单构建不读取；本地归档使用 `KSADK_WEB_TARBALL`，默认缓存为 `.cache/ksadk-web`。 |
 | `KSADK_WEB_CACHE_DIR` | Hosted Web UI static sync | 否 | `.cache/ksadk-web` | 无 | 否 | 构建环境 / 开发者 | 否 | 历史参数，当前来源清单构建不读取；本地归档使用 `KSADK_WEB_TARBALL`，默认缓存为 `.cache/ksadk-web`。 |
 | `KSADK_PROXY_UPSTREAM_BASE` | Model proxy | 否 | `OPENAI_BASE_URL` / `OPENAI_API_BASE` | 无 | 否 | 开发者 / 平台 | 否 | model proxy 上游 base URL 覆盖。 |
 | `KSADK_PROXY_UPSTREAM_KEY` | Model proxy | 否 | `OPENAI_API_KEY` | 无 | 是 | 开发者 / 平台 | 否 | model proxy 上游凭据覆盖。 |
-| `KSADK_PROXY_TOKEN` | Model proxy | 否 | 运行时生成 | 无 | 是 | SDK 内部 | 否 | 本地回环 proxy 与 Codex 子进程之间的 bearer token；通常不应手动设置。 |
+| `KSADK_PROXY_TOKEN` | Model proxy | 否 | 运行时生成 | 无 | 是 | SDK 内部 | 否 | 本地回环代理的 bearer token；通常不应手动设置。 |
 | `AGENTENGINE_MANAGED_RUNTIME_NAME` | 平台运行时 | 是（平台注入） | 未设置 | 无 | 否 | AgentEngine Server | 否 | 服务端 catalog 解析后的 Runtime 名称；镜像启动时必须与挂载 YAML 的 `runtime.name` 一致。 |
 | `AGENTENGINE_MANIFEST_SHA256` | 平台运行时 | 是（平台注入） | 未设置 | 无 | 否 | AgentEngine Server | 否 | 服务端规范化 `agentengine.yaml` 的 SHA-256；镜像启动时校验挂载内容。 |
 | `KSADK_MODEL_PROXY_ENABLED` | Model proxy | 否 | `0` | 无 | 否 | 开发者 / 平台 | 否 | 启用实验性模型协议转换层。 |
@@ -465,7 +462,6 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | `KSADK_MODEL_PROXY_DENY` | Model proxy | 否 | 未设置 | 无 | 否 | 开发者 / 平台 | 否 | 逗号分隔的 denylist；用于紧急关闭代理。 |
 | `KSADK_GLOBAL_CONFIG_ENV_KEYS` | CLI | 否 | 未设置 | 无 | 否 | CLI 内部 | 否 | CLI 启动时记录哪些环境变量由 `~/.agentengine/settings.json` 补入，用于区分用户显式环境变量和全局配置默认值。 |
 | `KSADK_HOSTED_UI_GUIDELINES` | Hosted A2UI（内部常量） | 否 | 代码常量 | 无 | 否 | SDK 内部 | 否 | Hosted A2UI 的内置生成与设计指引；它不是受支持的环境变量，不应通过部署配置覆盖。 |
-| `KSADK_RESOURCE_IAM_ENDPOINT` | Studio 平台资源授权 | 否 | 根据 AgentEngine Server 地址选择公网或内网 IAM | 无 | 否 | 平台运维 | 否 | 覆盖知识库、记忆库和 Skill Space 绑定前身份校验使用的 IAM endpoint。仅使用平台运维提供的地址，不要写入项目文件。 |
 | `KSYUN_IAM_URL` | 身份反查 | 否 | `https://iam.api.ksyun.com` | 无 | 否 | CLI | 否 | 覆盖 IAM endpoint，用于 AK/SK 反查子账号 user uuid。专用 endpoint 仅在平台运维方明确提供时配置，不要写入项目文件。 |
 | `AGENTENGINE_LOCAL_RUNTIME_VENV_REEXEC` | 本地 runtime CLI | 否 | 自动判断 | 无 | 否 | 本地开发者 / 测试 | 否 | 控制本地 runtime 是否在虚拟环境中 re-exec。普通用户通常无需设置。 |
 | `AGENTENGINE_WEB_VENV_REEXEC` | 本地 Web CLI | 否 | 自动判断 | 无 | 否 | 本地开发者 / 测试 | 否 | 控制本地 Web 命令是否在虚拟环境中 re-exec。普通用户通常无需设置。 |
@@ -782,15 +778,6 @@ Hermes / OpenClaw 有大量镜像启动和安全策略变量，本文只列常�
 - `KSYUN_ACCESS_KEY` / `KSYUN_SECRET_KEY` 是多个服务的 fallback。生产 sandbox 中建议使用更窄权限的 `KSADK_SKILL_SERVICE_ACCESS_KEY` / `KSADK_SKILL_SERVICE_SECRET_KEY`。
 
 
-## 17. Teams 云端执行协同
-
-以下变量由可信部署配置提供，不用于浏览器输入。仅设置签发者不会开启云执行；启用时地址、冻结目标、Provider 和签发者必须完整，缺少任意项会拒绝启动。云端执行状态使用原有共享 PostgreSQL。
-
-| 变量 | 是否必传 | 配置方/来源 | 默认值与含义 |
-| --- | --- | --- | --- |
-
-这些是 SDK 标准变量，没有兼容别名，不属于业务自定义变量。身份、凭据、冻结目标与共享数据库应使用同一部署的可信配置；工作区文件目录不能充当重建或接管执行身份的依据。
-
 ### A2A Gateway 附加 CA
 
 `KSADK_A2A_GATEWAY_CA_FILE` 可选，指定用于 A2A 数据面 HTTPS 的 PEM CA 文件。它在标准公共信任根上增加指定 CA，独立于 `KSADK_A2A_CONTROL_PLANE_CA_FILE` 指定的控制面 CA；未设置时沿用标准公共信任根。文件不可读或内容无效时启动失败，不关闭 TLS 校验，也不自动降级为 HTTP。
@@ -830,12 +817,10 @@ Hermes / OpenClaw 有大量镜像启动和安全策略变量，本文只列常�
 
 Kernel 续聊只查询 continuation 元数据；managed A2A 的根事件按当前 run 查询。数据库超时、锁等待和瞬时连接故障使用 0.5–30 秒退避恢复，保留 fencing 和幂等命令身份。provider 启动结果不确定时先收口原 run，不重复执行外部副作用。确定性坏历史继续隔离，新命令返回 `session_quarantined`；健康信息分别提供 recovering/quarantined session 数量与 ID。
 
-## 18. Harness 运行控制
+## 模型兼容策略
 
 | 变量 | 是否必传 | 默认值与含义 |
 | --- | --- | --- |
-| `KSADK_MODEL_GATEWAY_METADATA_FILE` | 否 | 未设置；模型网关能力元数据文件，在实测探针前读取。文件只应包含能力元数据，不应包含密钥。 |
-| `KSADK_MODEL_WIRE_API` | 否 | 默认 `chat`；直接 SDK 模型请求的协议，可选 `chat/responses`。 |
 | `KSADK_MODEL_COMPAT_RULE` | 否 | 未设置；显式端点兼容规则，优先级为调用参数、此变量、按端点和模型推断。 |
 
 
@@ -865,7 +850,7 @@ Kernel 续聊只查询 continuation 元数据；managed A2A 的根事件按当�
 
 `KSADK_A2A_CHECKPOINT_READY_SECONDS` 默认 45 秒。在发布 A2A 审批/输入等待前，等同一次 native checkpoint 后台写入完成并出现可恢复的 pending state，只读轮询、不执行图或工具；不可恢复错误立即失败，取消传播。到期仍明确拒绝，不凭空宣称持久化成功。
 
-`KSADK_A2A_INVOCATION_SECONDS` 默认 600 秒，统一用于 LangGraph、ADK 与 Codex 托管调用的整次 invocation；显式 RemoteAgentSpec.timeout_seconds 优先。准入、检查点准备及网络各阶段消耗同一次剩余时间，恢复旧调用不会刷新原 deadline。首事件/空闲仍默认 300 秒，不修改授权 TTL。该总期限适用于长工具研究，不用于历史 HTTP 读取。
+`KSADK_A2A_INVOCATION_SECONDS` 默认 600 秒，统一用于 LangGraph、ADK 托管调用的整次 invocation；显式 RemoteAgentSpec.timeout_seconds 优先。准入、检查点准备及网络各阶段消耗同一次剩余时间，恢复旧调用不会刷新原 deadline。首事件/空闲仍默认 300 秒，不修改授权 TTL。该总期限适用于长工具研究，不用于历史 HTTP 读取。
 
 ## 0.8.8 聊天传输
 

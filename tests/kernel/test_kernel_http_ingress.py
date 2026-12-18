@@ -247,6 +247,21 @@ def test_kernel_ingress_path_constants():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("wrapped_context", [True, False])
+def test_teams_requests_do_not_reach_the_custom_agent(app_with_kernel, wrapped_context):
+    client, stub = app_with_kernel
+    command = _command_payload()
+    body = {"command": command}
+    if wrapped_context:
+        body["teams"] = {"context": "example"}
+    else:
+        command["payload"]["teams_context_ref"] = "example"
+    response = client.post(ingress.KERNEL_INGRESS_SUBMIT_PATH, json=body)
+    assert response.status_code == 403
+    assert response.json()["error"]["Code"] == "teams_authorization_required"
+    assert not stub.submits
+
+
 def test_submit_agent_control_wrapped_command_and_permit(app_with_kernel):
     client, stub = app_with_kernel
     response = client.post(

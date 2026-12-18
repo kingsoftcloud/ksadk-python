@@ -57,9 +57,17 @@ def test_retired_project_markers_do_not_activate_a_runtime(tmp_path):
     assert not FrameworkDetector(str(tmp_path)).detect().is_valid
 
 
+def test_no_desktop_command_mappers():
+    from ksadk.kernel import ingress
+
+    assert not hasattr(ingress, "map_studio_request")
+    assert not hasattr(ingress, "map_scheduler_request")
+
+
 def test_no_workbench_implementation_in_source():
     root = Path(__file__).resolve().parents[1] / "ksadk"
-    for directory in ("studio", "plugins", "codex", "harness", "project", "resource_runtime"):
+    for directory in ("studio", "plugins", "codex", "harness", "project", "resource_runtime",
+                 "model_gateway", "scheduler"):
         assert not list((root / directory).rglob("*.py"))
     assert not (root / "cli/cmd_plugin.py").exists()
     assert not (root / "cli/cmd_managed_runtime.py").exists()

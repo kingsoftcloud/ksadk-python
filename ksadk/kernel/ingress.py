@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Agent Kernel ingress 收敛层（Kernel Task 8）。
 
-把 KsADK 现有五个入口（RunAgent / Responses / AG-UI / A2A / Studio）的
+把 RunAgent、Responses、AG-UI、A2A 入口的
 mutation 统一收敛到 ``AgentKernel.submit``：
 
 - **opt-in 灰度**：只有 ``KSADK_AGENT_KERNEL=1`` 且进程内注册了 kernel
@@ -445,55 +445,6 @@ def map_a2a_task(
         idempotency_key=idempotency_key,
         payload={"content": content},
         correlation_id=task_id,
-    )
-
-
-def map_studio_request(
-    *,
-    session_id: str,
-    idempotency_key: str,
-    content: Any,
-    run_id: str | None = None,
-    trusted: TrustedRuntimeContext,
-    runtime_options: Mapping[str, Any] | None = None,
-    execution_grant_id: str | None = None,
-    command_id: uuid.UUID | None = None,
-) -> AgentControlCommand:
-    """Studio run -> enqueue；studio run id 保存在 correlation ref。"""
-
-    payload: dict[str, Any] = {"content": content}
-    if runtime_options:
-        payload["runtime_options"] = dict(runtime_options)
-    if execution_grant_id:
-        payload["execution_grant_id"] = execution_grant_id
-    return _command(
-        trusted=trusted,
-        command_type="enqueue",
-        session_id=session_id,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        correlation_id=run_id,
-        command_id=command_id,
-    )
-
-
-def map_scheduler_request(
-    *,
-    session_id: str,
-    idempotency_key: str,
-    content: Any,
-    occurrence_id: str,
-    trusted: TrustedRuntimeContext,
-) -> AgentControlCommand:
-    """Scheduler occurrence -> enqueue with durable source and correlation IDs."""
-
-    return _command(
-        trusted=trusted,
-        command_type="enqueue",
-        session_id=session_id,
-        idempotency_key=idempotency_key,
-        payload={"content": content},
-        correlation_id=occurrence_id,
     )
 
 
@@ -1095,8 +1046,6 @@ __all__ = [
     "map_control_request",
     "map_responses_request",
     "map_run_request",
-    "map_scheduler_request",
-    "map_studio_request",
     "receipt_error_payload",
     "receipt_http_status",
     "receipt_response_headers",

@@ -4,6 +4,6 @@ title: Harness 项目迁移
 
 SDK 已移除内嵌工作台和 `plugin`、`managed-runtime` 命令。Codex YAML、Harness 和 Teams 工作区不能直接作为 Python 项目运行。旧项目请保留原 SDK、镜像和数据备份。迁移时，先为自定义 Agent 新建项目，重新配置工具和凭据，再验证会话、审批、历史和部署。SDK 不自动迁移工作区、插件或凭据。
 
-桌面工作区、DSH 和插件管理由独立应用负责。执行 `ksadk studio` 获取 [AgentKit Studio 官网下载地址](https://kingsoftcloud.github.io/agentkit-studio/)，手动安装应用。调试当前 Agent 请执行 `ksadk web .`。
+桌面工作区、DSH 和插件管理由独立应用负责。执行 `ksadk studio` 获取 [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) 官网下载地址，手动安装应用。调试当前 Agent 请执行 `ksadk web .`。
 
 自定义项目示例见[框架接入](/cn/docs/framework/guides/frameworks/)。

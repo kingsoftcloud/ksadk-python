@@ -302,7 +302,6 @@ agentengine replay <session-id> \
 
 | 现象 | 检查 |
 | --- | --- |
-| Codex worktree 提示执行尚未实现 | 当前仅支持 `--validate-only`；改用本地源码或 A2A Target 执行 |
 | 工具断言为 `UNAVAILABLE` | 检查 Target 是否提供 RuntimeEvent 工具证据；A2A 常缺少标准化工具轨迹 |
 | Token 预算为 `UNAVAILABLE` | Target 没有上报用量；KsADK 不会把未知值伪装为 `0` |
 | 结果是质量不可用 | Case 缺少参考答案和回复断言；补充业务标准或使用显式评估器 |

@@ -1,23 +1,9 @@
-"""create_runtime_app — 普通 runtime 与 HarnessApp 共用的 app factory (goal-01)。
+"""为自定义 Agent 创建独立的 FastAPI 应用。
 
-H2 §4.2:这是三线公共装配入口,替代 `ksadk/server/app.py` 的模块级单例 +
-`set_runner` 全局态。纯结构性重构,不动业务逻辑。
-
-设计要点:
-
-- **per-app state**:RuntimeExecutor / RuntimeLaunchContext / detached-stream registry 全部挂在
-  `app.state.runtime`(:class:`RuntimeAppState`)上,每个 app 实例一份,普通 app 与
-  HarnessApp 互不共享。不再有模块级 ``runner`` / ``_DETACHED_*`` 全局可变态。
-- **请求级桥接**:中间件把当前 app 的 state 写入 :data:`current_state` 的
-  contextvar,handler 内既有辅助函数经 :func:`get_state` 取 state,从而**不必逐个
-  改写约 30 个 handler 的签名**。后台 detached task 脱离请求上下文,在创建时
-  从 state 捕获 registry(见 ``_detached_streaming_response``)。
-- **route group 化**:路由按域拆成 APIRouter,factory 按 ``config.route_groups``
-  可插拔装配;数据面 group 进 HarnessApp,控制面(cancel/resume/builder/debug)
-  不进。
-- **薄兼容壳**:`ksadk/server/app.py` 仍以 ``app`` / ``set_runner`` 暴露,内部
-  改为调用本 factory,老调用方(TestClient / run_server / builders / deploy
-  manager)零改动。
+每个实例的 RuntimeExecutor、RuntimeLaunchContext 和后台流注册表由
+``app.state.runtime`` 管理。中间件通过 :data:`current_state` 提供请求级
+上下文，后台任务在创建时捕获自己的注册表。调用方可通过
+``config.route_groups`` 选择需要装配的路由。
 """
 
 from __future__ import annotations
@@ -51,7 +37,7 @@ if TYPE_CHECKING:
 # route group 注册表(冻结稿 G0.1):数据面 vs 控制面
 # ---------------------------------------------------------------------------
 
-#: 数据面 route group —— 可插拔装配进 HarnessApp。
+#: 数据面 route group —— 按需装配。
 DATA_PLANE_GROUPS: frozenset[str] = frozenset(
     {
         "health_meta",
@@ -69,7 +55,7 @@ DATA_PLANE_GROUPS: frozenset[str] = frozenset(
     }
 )
 
-#: 控制面 route group —— 不进入 HarnessApp(H2 §4.2:控制面 action 不进入)。
+#: 控制面 route group —— 版本管理与运行控制。
 CONTROL_PLANE_GROUPS: frozenset[str] = frozenset(
     {
         "control",  # cancel / resume / checkpoint-resume-preview
@@ -220,7 +206,7 @@ class RuntimeAppConfig:
     - ``launch_context``:当前 Runtime 与项目的不可变启动上下文。
     - ``runtime_type``:自定义 Agent 运行时类型。
     - ``route_groups``:要装配的 route group 集合;默认 :data:`ALL_GROUPS`,
-      HarnessApp 传 :data:`DATA_PLANE_GROUPS`。
+      仅需数据面时传 :data:`DATA_PLANE_GROUPS`。
     """
 
     def __init__(

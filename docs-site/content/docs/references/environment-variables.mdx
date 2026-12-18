@@ -55,7 +55,7 @@ OPENAI_MODEL_NAME=my-model
 | --- | --- |
 | `KSADK_PROXY_UPSTREAM_BASE` | model proxy 上游 URL 覆盖，默认读取 OpenAI 兼容 base URL |
 | `KSADK_PROXY_UPSTREAM_KEY` | model proxy 上游凭据覆盖（敏感） |
-| `KSADK_PROXY_TOKEN` | 本地回环 proxy 与 Codex 子进程之间的 bearer token（敏感，通常由 SDK 生成） |
+| `KSADK_PROXY_TOKEN` | 本地回环代理的 bearer token（敏感，通常由 SDK 生成） |
 | `KSADK_MODEL_PROXY_ENABLED` | 启用实验性模型协议转换层，默认 `0` |
 | `KSADK_MODEL_PROXY_AGENTS` | 逗号分隔的 agent allowlist |
 | `KSADK_MODEL_PROXY_MODELS` | 逗号分隔的 model allowlist |
@@ -66,17 +66,11 @@ OPENAI_MODEL_NAME=my-model
 以下变量由 0.8 的托管 Runtime 和 A2A 数据面使用。标记为“平台注入”的变量是部署契约，
 用户不应写进 `.env` 或提交到仓库。
 
-### Codex ManagedRuntime
-
-| 变量 | 所有者 | 用途 |
-| --- | --- | --- |
-| `AGENTENGINE_MANAGED_RUNTIME_NAME` | 平台注入 | catalog 解析后的 Runtime 名称；镜像启动时必须匹配 manifest `runtime.name`。 |
-| `AGENTENGINE_MANIFEST_SHA256` | 平台注入 | 规范化 `agentengine.yaml` 的 SHA-256；启动时用于防止静默漂移。 |
-
 ### A2A Runtime
 
 | 变量 | 所有者 | 用途 |
 | --- | --- | --- |
+| `AGENTENGINE_MANAGED_RUNTIME_NAME` | 平台注入 | 兼容旧运行环境，未设置 `KSADK_A2A_AGENT_NAME` 时用作 A2A Agent 名称。 |
 | `KSADK_A2A_SPACE_IDS` | 平台注入 | Runtime 已配置 A2A Space 的 JSON 数组；一个以上 Space 时调用方必须显式选择 `space_id`。 |
 | `KSADK_A2A_CONTROL_PLANE_URL` | 平台注入 | A2A control plane 基地址；不会回退到通用 AgentEngine server URL。 |
 | `KSADK_A2A_ENABLE_PUBLIC_EGRESS` | 部署层注入 | 是否允许 `external_public`；未注入时按 `false` fail-closed。 |

@@ -10,8 +10,8 @@ def create_runtime_app(config):
     return app
 ```
 
-A2A route、TaskStore、task adapter 和 card 构造**只有一份实现**,普通 runtime app
-与 HarnessApp 共用;A2A 是数据面 route group,不承载注册副作用。``A2AConfig``
+A2A route、TaskStore、task adapter 和 card 构造**只有一份实现**,各运行入口共用。
+A2A 是数据面 route group,不承载注册副作用。``A2AConfig``
 保留给本地开发和协议一致性测试；AgentEngine 产品 Runtime 必须通过
 ``AgentEngineA2ABootstrap`` 装配 durable storage、trusted ingress 和 egress guard。
 """
