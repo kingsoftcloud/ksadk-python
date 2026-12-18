@@ -8,6 +8,7 @@ import json
 import re
 import tempfile
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 
 import click
@@ -122,7 +123,7 @@ def install_stable(target):
         finally:
             lock.unlink(missing_ok=True)
         return True
-    except (OSError, KeyError, AttributeError, TypeError, ValueError) as exc:
+    except (OSError, HTTPException, KeyError, AttributeError, TypeError, ValueError) as exc:
         raise click.ClickException(
-            f"稳定版暂不可验证或安装未完成。请检查其他安装进程或访问 {desktop.SITE}"
+            f"无法完成校验或安装。请检查网络和其他安装进程，或从官网手动安装 {desktop.SITE}"
         ) from exc

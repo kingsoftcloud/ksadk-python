@@ -140,3 +140,66 @@ def test_studio_dry_run_never_launches_or_reads_the_workspace(tmp_path, options)
     )
     assert result.returncode == 0 and "Dry run" in result.stdout, result.stderr
     assert not (tmp_path / ".agentkit/config.yaml").exists()
+
+
+@pytest.mark.parametrize("target", ["mac-arm64", "win-x64"])
+@pytest.mark.parametrize("failure", ["missing", "interrupted", "cancel"])
+def test_unavailable_installation_keeps_manual_route(monkeypatch, tmp_path, target, failure):
+    from http.client import IncompleteRead
+
+    win = target == "win-x64"
+    payload = b"fixture"
+    asset = {
+        "bytes": len(payload),
+        "sha512": base64.b64encode(hashlib.sha512(payload).digest()).decode(),
+        "platform": target,
+        "signature": "authenticode" if win else "apple-developer-id",
+        "url": install.BASE + "AgentKit-Studio-fixture." + ("exe" if win else "dmg"),
+    }
+    manifest = {"schemaVersion": 1, "channel": "stable"}
+    platform = manifest["win" if win else "mac"] = {"version": "1.2.3"}
+    if failure != "missing":
+        if win:
+            platform.update(asset)
+        else:
+            platform["dmgAsset"] = asset
+
+    class Opener:
+        def open(self, url, **kwargs):
+            if url.endswith("latest.json"):
+                return io.BytesIO(json.dumps(manifest).encode())
+            assert failure == "interrupted"
+            raise IncompleteRead(b"private-fixture")
+
+    monkeypatch.setattr(install.urllib.request, "build_opener", lambda *_: Opener())
+    monkeypatch.setattr(desktop, "inbox", lambda **kwargs: tmp_path)
+    monkeypatch.setattr(desktop, "detect", lambda *_: None)
+    monkeypatch.setattr(desktop, "checked", lambda *_: pytest.fail("executed"))
+    monkeypatch.setattr(click, "confirm", lambda *_a, **_kw: failure != "cancel")
+    if failure == "cancel":
+        assert install.install_stable(target) is False
+    else:
+        with pytest.raises(click.ClickException) as error:
+            install.install_stable(target)
+        assert desktop.SITE in str(error.value)
+        assert "private-fixture" not in str(error.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("value", [[], None, {"protocolVersion": True}])
+def test_malformed_workspace_receipt_is_never_success(tmp_path, monkeypatch, value):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path.resolve())
+
+    def activate(_):
+        [request] = desktop.inbox().glob("*.request")
+        ack = (
+            dict(value, requestId=request.stem, status="opened")
+            if isinstance(value, dict)
+            else value
+        )
+        request.with_suffix(".reply").write_text(json.dumps(ack))
+
+    monkeypatch.setattr(desktop, "activate", activate)
+    with pytest.raises(click.ClickException, match="回执无效"):
+        desktop.launch("product", tmp_path, timeout=1)
+    assert not list(desktop.inbox().iterdir())

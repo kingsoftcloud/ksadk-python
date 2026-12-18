@@ -226,7 +226,12 @@ def launch(app, workspace, timeout=60):
         while time.monotonic() < deadline:
             if reply.exists() and not reply.is_symlink() and reply.stat().st_size <= 1024:
                 ack = json.loads(reply.read_bytes())
-                if ack.get("protocolVersion") != 1 or ack.get("requestId") != key:
+                if (
+                    not isinstance(ack, dict)
+                    or type(ack.get("protocolVersion")) is not int
+                    or ack["protocolVersion"] != 1
+                    or ack.get("requestId") != key
+                ):
                     raise click.ClickException("工作区回执无效。")
                 status = ack.get("status")
                 if status == "opened":
