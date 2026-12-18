@@ -30,6 +30,7 @@ from ksadk.runners.base_runner import BaseRunner
 from ksadk.runners.usage_accumulator import ADKUsageAccumulator
 from ksadk.runners.utils import load_agent_module
 from ksadk.sessions.continuity import ADKSessionAdapter
+from ksadk.tracing.identity import business_user_id, current_trace_identity, set_user_attributes
 
 if TYPE_CHECKING:
     from ksadk.events.canonical import RuntimeEvent
@@ -1256,6 +1257,28 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
 
         return prepare_trace_metadata(detection_result=getattr(self, "detection_result", None))
 
+    def _set_trace_attributes(
+        self, span: Any, input_data: Mapping[str, Any], session_id: str
+    ) -> None:
+        configured_user, tags, _, _ = self._prepare_trace_metadata(session_id)
+        identity = current_trace_identity()
+        # An anonymous hosted turn must never pick up a process-wide USER_ID.
+        user_id = (
+            identity.user_id
+            if identity is not None
+            else business_user_id(None, input_data.get("user_id", configured_user))
+        )
+        business_session_id = input_data.get("session_id") or session_id
+        for key in (
+            "ksadk.session_id", "session.id", "gen_ai.conversation.id", "langfuse.session_id",
+        ):
+            span.set_attribute(key, business_session_id)
+        if user_id:
+            set_user_attributes(span, user_id)
+            span.set_attribute("langfuse.user_id", user_id)
+        if tags:
+            span.set_attribute("langfuse.tags", ",".join(tags))
+
     async def save_session_to_long_term_memory(
         self, session_id: str, user_id: str = "ksadk_user"
     ) -> bool:
@@ -2097,19 +2120,7 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
             session_id = await self._ensure_session(req_session_id)
             native_user_id = self._native_user_for_session(req_session_id)
 
-            # 准备 Metadata 并设置 Span Attributes
-            # Langfuse Exporter 会读取这些 span attributes
-            agent_user_id, tags, _, _ = self._prepare_trace_metadata(session_id)
-
-            business_session_id = req_session_id or session_id
-            span.set_attribute("ksadk.session_id", business_session_id)
-            span.set_attribute("session.id", business_session_id)
-            span.set_attribute("gen_ai.conversation.id", business_session_id)
-            span.set_attribute("langfuse.session_id", business_session_id)
-            if agent_user_id:
-                span.set_attribute("langfuse.user_id", agent_user_id)
-            if tags:
-                span.set_attribute("langfuse.tags", ",".join(tags))
+            self._set_trace_attributes(span, input_data, session_id)
 
             wrapped_async = await self._prepare_run_events(
                 input_data=input_data,
@@ -2230,18 +2241,7 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
             session_id = await self._ensure_session(req_session_id)
             native_user_id = self._native_user_for_session(req_session_id)
 
-            # 准备 Metadata 并设置 Span Attributes
-            agent_user_id, tags, _, _ = self._prepare_trace_metadata(session_id)
-
-            business_session_id = req_session_id or session_id
-            span.set_attribute("ksadk.session_id", business_session_id)
-            span.set_attribute("session.id", business_session_id)
-            span.set_attribute("gen_ai.conversation.id", business_session_id)
-            span.set_attribute("langfuse.session_id", business_session_id)
-            if agent_user_id:
-                span.set_attribute("langfuse.user_id", agent_user_id)
-            if tags:
-                span.set_attribute("langfuse.tags", ",".join(tags))
+            self._set_trace_attributes(span, input_data, session_id)
 
             run_config = RunConfig(streaming_mode=StreamingMode.SSE)
             wrapped_async = await self._prepare_run_events(

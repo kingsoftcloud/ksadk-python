@@ -1249,6 +1249,7 @@ class StudioRunService(StudioRunControlsMixin):
             request = StartRequest(
                 input=runtime_input if runtime_input is not None else user_input,
                 user_id="local-user",
+                trace_user_id="",
                 session_id=session,
                 agent_id=spec.agent_id,
                 model=spec.model,
@@ -2040,18 +2041,21 @@ class StudioRunService(StudioRunControlsMixin):
             }
             tail_task = asyncio.create_task(tail_live_events())
             try:
-                result = await self.plugin_runtime.execute(
-                    spec,
-                    {
-                        "user_id": "local-user",
-                        "session_id": record.session_id,
-                        "invocation_id": record.id,
-                        "messages": [{"role": "user", "content": user_input}],
-                        "model": spec.model,
-                        "request_metadata": request_metadata,
-                    },
-                    session_id=record.session_id,
-                )
+                from ksadk.tracing.identity import storage_only_turn
+
+                with storage_only_turn(record.session_id, record.id, "local-user"):
+                    result = await self.plugin_runtime.execute(
+                        spec,
+                        {
+                            "user_id": "local-user",
+                            "session_id": record.session_id,
+                            "invocation_id": record.id,
+                            "messages": [{"role": "user", "content": user_input}],
+                            "model": spec.model,
+                            "request_metadata": request_metadata,
+                        },
+                        session_id=record.session_id,
+                    )
             finally:
                 await stop_tail()
             if result.session_id != record.session_id:

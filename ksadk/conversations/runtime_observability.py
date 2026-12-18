@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, nullcontext
 from typing import Any, Mapping, Sequence
 
 from ksadk.sessions import SessionEvent
+from ksadk.tracing.identity import set_user_attributes
 
 
 def _extract_deferred_tool_names(output: Any) -> list[str]:
@@ -426,25 +427,26 @@ def _set_conversation_span_attributes(
     runner_name: str,
     model: str | None,
     response_id: str | None = None,
+    identity_only: bool = False,
 ) -> None:
     if span is None:
         return
     try:
+        set_user_attributes(span, user_id)
+        span.set_attribute("ksadk.session_id", session_id)
+        span.set_attribute("langfuse.session.id", session_id)
+        span.set_attribute("session.id", session_id)
+        span.set_attribute("gen_ai.conversation.id", session_id)
+        if identity_only:
+            return
         # A conversation span wraps the whole run. Real token-bearing model
         # calls are separate child generations; keep this span out of the
         # generation namespace so trace aggregation does not double-count.
         span.set_attribute("openinference.span.kind", "AGENT")
         span.set_attribute("ksadk.agent_id", agent_id)
-        span.set_attribute("ksadk.user_id", user_id)
-        span.set_attribute("ksadk.session_id", session_id)
         span.set_attribute("ksadk.invocation_id", invocation_id)
         span.set_attribute("ksadk.runner", runner_name)
         span.set_attribute("langfuse.trace.name", runner_name)
-        span.set_attribute("langfuse.session.id", session_id)
-        span.set_attribute("session.id", session_id)
-        span.set_attribute("gen_ai.conversation.id", session_id)
-        span.set_attribute("langfuse.user.id", user_id)
-        span.set_attribute("user.id", user_id)
         if model:
             span.set_attribute("llm.model_name", model)
             span.set_attribute("gen_ai.request.model", model)
