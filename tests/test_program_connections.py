@@ -205,18 +205,30 @@ async def test_studio_preserves_mcp_wait_fields_errors_and_extensions_without_br
     assert all(x["LinkType"] == "studio-mcp" and x["AgentId"] == AGENT for x in control)
 
 
-async def test_studio_ticket_timeout_returns_gateway_error(control, monkeypatch):
+async def test_studio_retries_with_a_fresh_ticket_after_timeout(control, monkeypatch):
+    tickets = []
+
+    async def respond(transport, request):
+        tickets.append(request.headers["X-AgentEngine-Connection-Ticket"])
+        return httpx.Response(200, json={"Code": 0, "Data": {"Revision": len(tickets)}})
+
     def timeout(*args, **kwargs):
         raise requests.Timeout("private transport detail")
 
-    monkeypatch.setattr(requests.Session, "send", timeout)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
     studio = DirectAgentEngineCloudDeploymentGateway(region="example")
-    with pytest.raises(StudioError) as error:
-        await studio.shared_web_action(
-            AccountCloudAgentReference(agent_id=AGENT),
-            "GetMcpAuthorizationWait",
-            {"WaitId": "wait"},
-        )
+    deployment = AccountCloudAgentReference(agent_id=AGENT)
+    args = (deployment, "GetMcpAuthorizationWait", {"WaitId": "wait"})
+    assert await studio.shared_web_action(*args) == {"Revision": 1}
+
+    with monkeypatch.context() as failed_request:
+        failed_request.setattr(requests.Session, "send", timeout)
+        with pytest.raises(StudioError) as error:
+            await studio.shared_web_action(*args)
     assert error.value.status_code == 502
     assert error.value.code == "CLOUD_GATEWAY_UNAVAILABLE"
     assert "private transport detail" not in str(error.value)
+    assert tickets == ["fixture-1"]
+
+    assert await studio.shared_web_action(*args) == {"Revision": 2}
+    assert tickets == ["fixture-1", "fixture-2"]
