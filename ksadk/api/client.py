@@ -1810,7 +1810,7 @@ class AgentEngineClient(MCPActions):
             params["AgentId"] = agent_id
         if name:
             params["Name"] = name
-        return self._action("CreateDashboardAccessLink", params)
+        return await self._action_async("CreateDashboardAccessLink", params)
 
     async def get_client_bootstrap_config(
         self,

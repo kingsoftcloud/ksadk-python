@@ -1,6 +1,7 @@
 """Signed CLI and Studio connections do not redeem a browser credential."""
 
 import json
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -30,6 +31,7 @@ def control(monkeypatch, tmp_path):
     monkeypatch.setattr("ksadk.identity.resolve_identity", lambda **_: None)
     monkeypatch.setattr("webbrowser.open", lambda url: pytest.fail("unexpected browser launch"))
     requests_seen = []
+    caller_thread = threading.current_thread()
 
     def send(session, request, **kwargs):
         assert request.method == "POST"
@@ -57,6 +59,7 @@ def control(monkeypatch, tmp_path):
                     "ExpiresAt": 2000000000,
                 }
             elif body["LinkType"] == "studio-mcp":
+                assert threading.current_thread() is not caller_thread
                 data = {
                     "AgentId": AGENT,
                     "Ticket": f"fixture-{len(requests_seen)}",
@@ -200,3 +203,20 @@ async def test_studio_preserves_mcp_wait_fields_errors_and_extensions_without_br
     ]
     assert len(control) == len(requests_seen)
     assert all(x["LinkType"] == "studio-mcp" and x["AgentId"] == AGENT for x in control)
+
+
+async def test_studio_ticket_timeout_returns_gateway_error(control, monkeypatch):
+    def timeout(*args, **kwargs):
+        raise requests.Timeout("private transport detail")
+
+    monkeypatch.setattr(requests.Session, "send", timeout)
+    studio = DirectAgentEngineCloudDeploymentGateway(region="example")
+    with pytest.raises(StudioError) as error:
+        await studio.shared_web_action(
+            AccountCloudAgentReference(agent_id=AGENT),
+            "GetMcpAuthorizationWait",
+            {"WaitId": "wait"},
+        )
+    assert error.value.status_code == 502
+    assert error.value.code == "CLOUD_GATEWAY_UNAVAILABLE"
+    assert "private transport detail" not in str(error.value)

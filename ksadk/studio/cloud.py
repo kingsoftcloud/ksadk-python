@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
+import requests
 import yaml
 from pydantic import JsonValue, ValidationError
 
@@ -1349,7 +1350,7 @@ class DirectAgentEngineCloudDeploymentGateway:
                     reason = result.get("ReasonCode") or "CLOUD_ACTION_FAILED"
                     raise StudioError(reason, reason, status_code=response.status_code if not response.is_success else 502)
                 return result["Data"]
-        except (httpx.HTTPError, ValueError, KeyError, AgentEngineAPIError):
+        except (httpx.HTTPError, requests.RequestException, ValueError, KeyError, AgentEngineAPIError):
             raise StudioError("CLOUD_GATEWAY_UNAVAILABLE", "无法访问云端 Gateway", status_code=502) from None
 
     async def shared_web_action(
