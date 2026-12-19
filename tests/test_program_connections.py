@@ -308,10 +308,29 @@ def test_doctor_does_not_print_a_truncated_ticket(failed_issuance, command, stat
     assert any(check["name"] == "gateway_connectivity" and not check["ok"] for check in checks)
 
 
+def _studio_issuance(*, ticket="fixture", origin=f"https://{HOST}", agent_id=AGENT):
+    data = {"AgentId": agent_id, "Ticket": ticket, "Origin": origin}
+    return json.dumps({"Code": 0, "Data": data}).encode()
+
+
 @pytest.mark.parametrize(
-    "body", [b'{"Data":{"Ticket":"partial-ticket"', b'{"Error":{"Message":"denied"}}', b"[]"]
+    "body",
+    [
+        b'{"Data":{"Ticket":"partial-ticket"',
+        b'{"Error":{"Message":"denied"}}',
+        b"[]",
+        _studio_issuance(agent_id="ar-other"),
+        _studio_issuance(ticket=123),
+        _studio_issuance(origin=f"https://{HOST}:bad"),
+        _studio_issuance(origin=f"https://{HOST}:65536"),
+        _studio_issuance(origin=f"https://{HOST}:0"),
+    ],
 )
-async def test_studio_maps_ticket_issuance_errors_to_502(failed_issuance, body):
+async def test_studio_maps_ticket_issuance_errors_to_502(failed_issuance, monkeypatch, body):
+    async def unexpected_request(*args, **kwargs):
+        pytest.fail("Invalid connection details must not reach the Gateway")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", unexpected_request)
     failed_issuance(body)
     studio = DirectAgentEngineCloudDeploymentGateway(region="example")
     with pytest.raises(StudioError) as error:

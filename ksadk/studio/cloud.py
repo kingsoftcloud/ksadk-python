@@ -1331,8 +1331,10 @@ class DirectAgentEngineCloudDeploymentGateway:
             ticket = issued.get("ticket")
             if (
                 issued.get("agent_id") != agent_id
+                or not isinstance(ticket, str)
                 or not ticket
                 or not parsed.hostname
+                or parsed.port == 0  # .port raises ValueError for malformed or out-of-range ports.
                 or parsed.username is not None
                 or origin != f"https://{parsed.netloc}"
             ):
@@ -1350,7 +1352,9 @@ class DirectAgentEngineCloudDeploymentGateway:
                     reason = result.get("ReasonCode") or "CLOUD_ACTION_FAILED"
                     raise StudioError(reason, reason, status_code=response.status_code if not response.is_success else 502)
                 return result["Data"]
-        except (httpx.HTTPError, requests.RequestException, ValueError, KeyError, AgentEngineAPIError):
+        except (
+            httpx.HTTPError, requests.RequestException, ValueError, KeyError, AgentEngineAPIError
+        ):
             raise StudioError("CLOUD_GATEWAY_UNAVAILABLE", "无法访问云端 Gateway", status_code=502) from None
 
     async def shared_web_action(

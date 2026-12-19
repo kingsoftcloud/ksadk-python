@@ -1809,7 +1809,8 @@ class AgentEngineClient(MCPActions):
     ) -> Dict[str, Any]:
         """创建网页短链，或为指定 Agent 签发一次性程序票据。
 
-        openclaw-wss 返回 Ticket 和 WsUrl，studio-mcp 返回 Ticket 和 Origin。
+        两种程序票据的响应都必须包含与请求一致的 AgentId。Python 返回的字典中，
+        openclaw-wss 包含 agent_id、ticket 和 ws_url，studio-mcp 包含 agent_id、ticket 和 origin。
         客户端通过 X-AgentEngine-Connection-Ticket 传递票据，每次连接或操作重新签发。
         """
         params: Dict[str, Any] = {

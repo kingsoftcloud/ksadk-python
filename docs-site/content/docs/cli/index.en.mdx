@@ -211,7 +211,7 @@ agentengine openclaw --help
 
 The URL printed by `gateway ws-url` does not grant access on its own. Each time the SDK connects or reconnects, it sends a signed request with your current cloud credentials to obtain a single-use ticket. Scripts that parse JSON output should expect `openclaw-wss` in `auth_mode` instead of `cookie-session`. Both `gateway doctor` and `channel doctor` now report the handshake check as `ticket_ws_handshake` instead of `cookie_ws_handshake`.
 
-For programmatic connections, the SDK signs a `CreateDashboardAccessLink` request with `AgentId` and `LinkType`. The `openclaw-wss` response contains `WsUrl` and `Ticket`. The `studio-mcp` response contains `Origin` and `Ticket`. The SDK sends each single-use ticket in the `X-AgentEngine-Connection-Ticket` header. Studio requests a fresh ticket for each MCP authorization operation. It returns 502 if issuance fails and preserves Gateway action statuses such as 404 and 409.
+For programmatic connections, the SDK signs a `CreateDashboardAccessLink` request with `AgentId` and `LinkType`. Both responses must include an `AgentId` matching the request and a single-use `Ticket`. The `openclaw-wss` response also includes `WsUrl`, and the `studio-mcp` response includes `Origin`. The Python SDK returns these fields as `agent_id`, `ticket`, and either `ws_url` or `origin`. The SDK sends each single-use ticket in the `X-AgentEngine-Connection-Ticket` header. Studio requests a fresh ticket for each MCP authorization operation. It returns 502 if issuance fails and preserves Gateway action statuses such as 404 and 409.
 
 <Callout type="info">
   Use `--dry-run` where supported when documenting or reviewing deployment-shaped commands.
