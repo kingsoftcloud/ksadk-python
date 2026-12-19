@@ -10,8 +10,9 @@ import requests
 import websockets
 from click.testing import CliRunner
 
+from ksadk.cli import ui
 from ksadk.cli.cmd_dashboard import dashboard_open
-from ksadk.cli.cmd_openclaw import gateway_open, gateway_ws_url
+from ksadk.cli.cmd_openclaw import channel_doctor, gateway_doctor, gateway_open, gateway_ws_url
 from ksadk.openclaw_gateway import OpenClawGatewayClient
 from ksadk.studio.cloud import AccountCloudAgentReference, DirectAgentEngineCloudDeploymentGateway
 from ksadk.studio.errors import StudioError
@@ -23,7 +24,8 @@ WS_URL = f"wss://{HOST}/s/program/openclaw"
 
 
 @pytest.fixture
-def control(monkeypatch, tmp_path):
+def control(monkeypatch, tmp_path, request):
+    status = getattr(request, "param", "RUNNING")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("AGENTENGINE_SERVER_URL", "https://aicp.example.test")
     monkeypatch.setenv("KSYUN_ACCESS_KEY", "example-access")
@@ -42,7 +44,7 @@ def control(monkeypatch, tmp_path):
             data = {
                 "AgentId": AGENT,
                 "Name": "example",
-                "Status": "RUNNING",
+                "Status": status,
                 "Framework": "openclaw",
                 "Endpoint": f"http://{HOST}",
             }
@@ -52,6 +54,8 @@ def control(monkeypatch, tmp_path):
             assert action == "CreateDashboardAccessLink"
             requests_seen.append(body)
             if body["LinkType"] == "openclaw-wss":
+                if status == "UPDATING":
+                    pytest.fail("Browser commands must not request a WSS ticket during updates")
                 data = {
                     "AgentId": AGENT,
                     "Ticket": f"fixture-{len(requests_seen)}",
@@ -77,14 +81,23 @@ def control(monkeypatch, tmp_path):
     return requests_seen
 
 
+def _invoke_json(command, *args):
+    mode = ui.current_output_mode()
+    no_color = ui.is_color_disabled()
+    tty = ui.is_stdout_tty()
+    try:
+        return CliRunner().invoke(command, [AGENT, "--output", "json", *args])
+    finally:
+        ui.configure_ui_runtime(output_mode=mode, no_color=no_color, stdout_is_tty=tty)
+
+
+@pytest.mark.parametrize("control", ["RUNNING", "UPDATING"], indirect=True)
 @pytest.mark.parametrize("command", [dashboard_open, gateway_open, gateway_ws_url])
 def test_web_commands_only_issue_links_for_the_browser(control, command):
-    args = [AGENT, "--output", "json"]
-    if command is not gateway_ws_url:
-        args.append("--no-open")
+    args = [] if command is gateway_ws_url else ["--no-open"]
     if command is dashboard_open:
         args.extend(["--path", "/workspace", "--expires-seconds", "900", "--force-new"])
-    result = CliRunner().invoke(command, args)
+    result = _invoke_json(command, *args)
     assert result.exit_code == 0, (result.exception, result.output)
     assert len(control) == 1
     assert control[0]["LinkType"] == "private"
@@ -99,9 +112,17 @@ def test_web_commands_only_issue_links_for_the_browser(control, command):
         assert payload["auth_mode"] == "openclaw-wss"
 
 
-async def test_reconnect_uses_fresh_handshake_credentials_and_preserves_gateway_rpc(
-    control, monkeypatch
-):
+@pytest.mark.parametrize("control", ["STOPPED", "DELETING"], indirect=True)
+@pytest.mark.parametrize("command", [gateway_open, gateway_ws_url])
+def test_gateway_urls_reject_blocked_instances_before_issuing_links(control, command):
+    result = _invoke_json(command)
+    assert result.exit_code != 0
+    assert not control
+    assert json.loads(result.stdout)["error"]["details"]["status"] in {"STOPPED", "DELETING"}
+
+
+@pytest.fixture
+def gateway_socket(monkeypatch):
     handshakes = []
     frames = []
 
@@ -114,11 +135,16 @@ async def test_reconnect_uses_fresh_handshake_credentials_and_preserves_gateway_
         async def send(self, data):
             frame = json.loads(data)
             frames.append(frame)
+            payload = {"method": frame["method"]}
+            if frame["method"] == "connect":
+                payload = {"features": {"methods": ["web.login.start", "web.login.wait"]}}
+            elif frame["method"] == "channels.status":
+                payload = {"weixin": {"configured": True}}
             self.reply = {
                 "type": "res",
                 "id": frame["id"],
                 "ok": True,
-                "payload": {"method": frame["method"]},
+                "payload": payload,
             }
 
         async def close(self):
@@ -136,9 +162,29 @@ async def test_reconnect_uses_fresh_handshake_credentials_and_preserves_gateway_
         return Socket()
 
     monkeypatch.setattr(websockets, "connect", connect)
+    return handshakes, frames
+
+
+@pytest.mark.parametrize("command", [gateway_doctor, channel_doctor])
+def test_doctors_report_ticket_handshake_in_json(control, gateway_socket, command):
+    args = ["--channel", "weixin"] if command is channel_doctor else []
+    result = _invoke_json(command, *args)
+    assert result.exit_code == 0, (result.exception, result.output)
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert [item["LinkType"] for item in control] == ["private", "openclaw-wss"]
+    assert [check for check in payload["checks"] if check["name"].endswith("_ws_handshake")] == [
+        {"name": "ticket_ws_handshake", "ok": True, "methods": 2}
+    ]
+
+
+async def test_reconnect_uses_fresh_handshake_credentials_and_preserves_gateway_rpc(
+    control, gateway_socket
+):
+    handshakes, frames = gateway_socket
     async with OpenClawGatewayClient(region="example", agent_id=AGENT) as gateway:
         await gateway.connect()
-        assert await gateway.channels_status() == {"method": "channels.status"}
+        assert await gateway.channels_status() == {"weixin": {"configured": True}}
         assert await gateway.config_get() == {"method": "config.get"}
         assert await gateway.config_apply(config={}, base_hash="example") == {
             "method": "config.apply"
