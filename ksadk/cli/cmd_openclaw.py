@@ -2012,7 +2012,7 @@ def gateway_open(
             "status": detail.get("status"),
             "dashboard_url": info.access_url,
             "ws_url": info.ws_url,
-            "auth_mode": "cookie-session",
+            "auth_mode": "openclaw-wss",
             "link_id": info.link_id,
             "expires_at": info.expires_at,
         }
@@ -2024,7 +2024,7 @@ def gateway_open(
         print_kv("OpenClaw", str(detail.get("name") or detail.get("agent_id") or "-"))
         print_kv("Dashboard", info.access_url, value_style="#58a6ff")
         print_kv("WebSocket", info.ws_url, value_style="#58a6ff")
-        print_kv("认证方式", "cookie-session")
+        print_kv("认证方式", "openclaw-wss")
         if not no_open:
             webbrowser.open(info.access_url)
 
@@ -2058,8 +2058,8 @@ def gateway_ws_url(agent_ref: Optional[str], region: Optional[str], output_mode:
             "region": resolved_region,
             "dashboard_url": info.access_url,
             "ws_url": info.ws_url,
-            "auth_mode": "cookie-session",
-            "note": "该 ws-url 依赖短链 cookie session，不承诺长期复用。",
+            "auth_mode": "openclaw-wss",
+            "note": "连接时由 SDK 使用签名请求获取一次性票据。",
         }
         _emit_data_payload(
             "OpenClaw Gateway 连接信息", payload, subtitle=str(detail.get("name") or "-")
@@ -2165,7 +2165,7 @@ def gateway_doctor(
     do_fix: bool,
     output_mode: str | None,
 ):
-    """检查 gateway 短链、cookie 与 websocket 链路。"""
+    """检查 gateway 短链与一次性票据 WebSocket 连接。"""
     _ = output_mode
 
     async def _run() -> dict[str, Any]:
@@ -2194,7 +2194,7 @@ def gateway_doctor(
                 await gateway.connect()
                 checks.append(
                     {
-                        "name": "cookie_ws_handshake",
+                        "name": "ticket_ws_handshake",
                         "ok": True,
                         "methods": len(gateway.methods),
                     }
@@ -2787,7 +2787,7 @@ def channel_doctor(
                 )
                 await gateway.connect()
                 methods = gateway.methods
-                checks.append({"name": "cookie_ws_handshake", "ok": True, "methods": len(methods)})
+                checks.append({"name": "ticket_ws_handshake", "ok": True, "methods": len(methods)})
                 snapshot = await gateway.channels_status(probe=False)
                 config_snapshot = await gateway.config_get()
                 config = (

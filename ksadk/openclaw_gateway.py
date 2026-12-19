@@ -1,16 +1,15 @@
-"""Thin OpenClaw gateway client for Dashboard short-link sessions."""
+"""OpenClaw browser links and signed WebSocket connections."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import platform
 import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
-
-import requests
 
 from ksadk.api import AgentEngineClient
 from ksadk.version import VERSION as KSADK_VERSION
@@ -19,6 +18,8 @@ DEFAULT_CLIENT_NAME = "openclaw-control-ui"
 DEFAULT_CLIENT_MODE = "webchat"
 DEFAULT_SCOPES = ("operator.admin",)
 GATEWAY_PROTOCOL_VERSION = 4
+# websockets logs every handshake header at DEBUG, including the one-use ticket.
+_WS_LOGGER = logging.Logger(__name__, level=logging.WARNING)
 
 
 class OpenClawGatewayError(RuntimeError):
@@ -52,21 +53,11 @@ def derive_gateway_ws_url(access_url: str) -> str:
     if not parsed.scheme or not parsed.netloc:
         raise OpenClawGatewayError("Dashboard access URL is invalid")
 
-    marker = "/s/"
-    path = parsed.path or "/"
-    marker_idx = path.find(marker)
-    base_path = path[:marker_idx] if marker_idx >= 0 else path
-    if not base_path:
-        base_path = "/"
-    if not base_path.endswith("/"):
-        base_path = f"{base_path}/"
-
-    ws_scheme = "wss" if parsed.scheme == "https" else "ws"
-    return urlunsplit((ws_scheme, parsed.netloc, base_path, "", ""))
+    return urlunsplit(("wss", parsed.netloc, "/s/program/openclaw", "", ""))
 
 
 class OpenClawGatewayClient:
-    """Minimal cookie-session websocket client for a managed OpenClaw gateway."""
+    """Minimal websocket client for a managed OpenClaw gateway."""
 
     def __init__(
         self,
@@ -83,7 +74,6 @@ class OpenClawGatewayClient:
         self.client_name = client_name
         self.client_mode = client_mode
         self.instance_id = str(uuid.uuid4())
-        self.session = requests.Session()
         self._ws: Any = None
         self.connection_info: Optional[DashboardAccessInfo] = None
         self.hello: Optional[dict[str, Any]] = None
@@ -103,7 +93,6 @@ class OpenClawGatewayClient:
             except Exception:
                 pass
             self._ws = None
-        self.session.close()
 
     @property
     def methods(self) -> list[str]:
@@ -138,31 +127,14 @@ class OpenClawGatewayClient:
         if not access_url:
             raise OpenClawGatewayError("CreateDashboardAccessLink returned an empty access URL")
 
-        response = await asyncio.to_thread(
-            self.session.get,
-            access_url,
-            allow_redirects=False,
-            timeout=30,
-        )
-        if response.status_code >= 400 or response.status_code < 300:
-            raise OpenClawGatewayError(
-                f"Dashboard short-link bootstrap failed: HTTP {response.status_code}"
-            )
-
-        cookie_header = self._build_cookie_header()
-        if not cookie_header:
-            raise OpenClawGatewayError(
-                "Dashboard short-link bootstrap did not produce a session cookie"
-            )
-
         parsed = urlsplit(access_url)
         self.connection_info = DashboardAccessInfo(
             agent_id=self.agent_id,
             agent_name=self.agent_name,
             access_url=access_url,
             ws_url=derive_gateway_ws_url(access_url),
-            cookie_header=cookie_header,
-            origin=f"{parsed.scheme}://{parsed.netloc}",
+            cookie_header="",
+            origin=f"https://{parsed.netloc}",
             link_id=str(link.get("link_id") or "").strip() or None,
             expires_at=str(link.get("expires_at") or "").strip() or None,
         )
@@ -175,18 +147,30 @@ class OpenClawGatewayClient:
         expires_seconds: Optional[int] = None,
         link_type: str = "private",
     ) -> dict[str, Any]:
-        info = self.connection_info or await self.build_access_info(
-            path=path,
-            expires_seconds=expires_seconds,
-            link_type=link_type,
-        )
-
+        """Connect as the signed caller. Browser paths and expiry never scope a socket."""
+        if link_type != "private":
+            raise OpenClawGatewayError("Program connections require a signed private caller")
+        async with AgentEngineClient(region=self.region) as client:
+            issued = await client.create_dashboard_access_link(
+                agent_id=self.agent_id, link_type="openclaw-wss"
+            )
+        ws_url = str(issued.get("ws_url") or "")
+        parsed = urlsplit(ws_url)
+        ticket = issued.get("ticket")
+        if (
+            issued.get("agent_id") != self.agent_id
+            or not ticket
+            or not parsed.hostname
+            or parsed.username is not None
+            or ws_url != f"wss://{parsed.netloc}/s/program/openclaw"
+        ):
+            raise OpenClawGatewayError("Invalid OpenClaw connection ticket response")
         headers = {
-            "Cookie": info.cookie_header,
+            "X-AgentEngine-Connection-Ticket": ticket,
             "User-Agent": f"ksadk/{KSADK_VERSION}",
-            "Origin": info.origin,
+            "Origin": f"https://{parsed.netloc}",
         }
-        self._ws = await self._connect_ws(info.ws_url, headers)
+        self._ws = await self._connect_ws(ws_url, headers)
         self.challenge_nonce = await self._wait_for_connect_challenge()
         self.hello = await self.request(
             "connect",
@@ -306,10 +290,6 @@ class OpenClawGatewayClient:
             except OpenClawGatewayError as exc:
                 return "timed out" not in str(exc).lower()
 
-    def _build_cookie_header(self) -> str:
-        cookies = self.session.cookies.get_dict()
-        return "; ".join(f"{name}={value}" for name, value in cookies.items())
-
     async def _connect_ws(self, ws_url: str, headers: dict[str, str]):
         try:
             import websockets
@@ -318,10 +298,14 @@ class OpenClawGatewayClient:
                 "Missing dependency `websockets`; reinstall ksadk with channel support enabled"
             ) from exc
 
+        # websockets reuses the supplied headers after a redirect. Only the
+        # original handshake may carry this ticket.
+        handshake_headers = iter(headers.items())
         try:
             return await websockets.connect(
                 ws_url,
-                additional_headers=headers,
+                additional_headers=handshake_headers,
+                logger=_WS_LOGGER,
                 open_timeout=10,
                 ping_interval=20,
                 ping_timeout=20,
@@ -330,7 +314,8 @@ class OpenClawGatewayClient:
         except TypeError:
             return await websockets.connect(
                 ws_url,
-                extra_headers=headers,
+                extra_headers=handshake_headers,
+                logger=_WS_LOGGER,
                 open_timeout=10,
                 ping_interval=20,
                 ping_timeout=20,
