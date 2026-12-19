@@ -772,6 +772,9 @@ class AgentEngineClient(MCPActions):
     ) -> Dict[str, Any]:
         """同步 HTTP 请求"""
         action = path.rstrip("/").split("/")[-1] if path else ""
+        ticket_request = action == "CreateDashboardAccessLink" and (body or {}).get(
+            "LinkType"
+        ) in ("openclaw-wss", "studio-mcp")
         _kop_mode, headers, full_url = self._build_action_request_target(path, action)
         body_str = json.dumps(body, ensure_ascii=False) if body else ""
 
@@ -846,6 +849,8 @@ class AgentEngineClient(MCPActions):
                 _kop_mode, headers, full_url = self._build_action_request_target(path, action)
                 continue
 
+            if ticket_request:
+                raise AgentEngineAPIError(response.status_code, "Connection ticket request failed")
             self._log_http_error(
                 method=method,
                 full_url=full_url,
@@ -864,7 +869,12 @@ class AgentEngineClient(MCPActions):
             try:
                 payload = response.json()
             except Exception as e:
+                if ticket_request:
+                    # A truncated response may already contain the bearer credential.
+                    raise AgentEngineAPIError(502, "Invalid connection ticket response") from None
                 raise Exception(f"Invalid JSON response from {full_url}: {response.text}") from e
+            if ticket_request and (not isinstance(payload, dict) or payload.get("Error")):
+                raise AgentEngineAPIError(502, "Invalid connection ticket response")
             if not isinstance(payload, dict):
                 raise Exception(f"Invalid JSON response from {full_url}: expected an object")
             return payload
@@ -1797,7 +1807,11 @@ class AgentEngineClient(MCPActions):
         expires_seconds: Optional[int] = None,
         force_new: bool = False,
     ) -> Dict[str, Any]:
-        """创建 Dashboard 短链接。"""
+        """创建网页短链，或为指定 Agent 签发一次性程序票据。
+
+        openclaw-wss 返回 Ticket 和 WsUrl，studio-mcp 返回 Ticket 和 Origin。
+        客户端通过 X-AgentEngine-Connection-Ticket 传递票据，每次连接或操作重新签发。
+        """
         params: Dict[str, Any] = {
             "LinkType": link_type,
             "ForceNew": bool(force_new),

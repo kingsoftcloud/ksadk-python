@@ -205,6 +205,8 @@ agentengine openclaw --help
 
 `gateway ws-url` 输出的地址本身不能用于登录。SDK 每次连接或重连时都会用当前云账号的签名请求获取一次性票据。解析 JSON 输出的脚本请将 `auth_mode` 的预期值从 `cookie-session` 更新为 `openclaw-wss`。`gateway doctor` 和 `channel doctor` 的握手检查项均从 `cookie_ws_handshake` 更名为 `ticket_ws_handshake`。
 
+程序连接通过签名接口 `CreateDashboardAccessLink` 传入 `AgentId` 和 `LinkType`。选择 `openclaw-wss` 时返回 `WsUrl` 和 `Ticket`，选择 `studio-mcp` 时返回 `Origin` 和 `Ticket`。SDK 用 `X-AgentEngine-Connection-Ticket` 请求头提交一次性票据。Studio 每次操作都重新取票，取票失败时返回 502，网关返回的 404、409 等业务状态码保持不变。
+
 <Callout type="info">
   解释或审核部署形态命令时，在支持的地方使用 `--dry-run`。
 </Callout>

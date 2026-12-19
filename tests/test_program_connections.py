@@ -278,3 +278,48 @@ async def test_studio_retries_with_a_fresh_ticket_after_timeout(control, monkeyp
 
     assert await studio.shared_web_action(*args) == {"Revision": 2}
     assert tickets == ["fixture-1", "fixture-2"]
+
+
+@pytest.fixture
+def failed_issuance(control, monkeypatch):
+    send = requests.Session.send
+
+    def fail_with(content, status=200):
+        def respond(session, request, **kwargs):
+            response = send(session, request, **kwargs)
+            if json.loads(request.body).get("LinkType") in ("openclaw-wss", "studio-mcp"):
+                response.status_code = status
+                response._content = content
+            return response
+
+        monkeypatch.setattr(requests.Session, "send", respond)
+
+    return fail_with
+
+
+@pytest.mark.parametrize("command", [gateway_doctor, channel_doctor])
+@pytest.mark.parametrize("status", [200, 502])
+def test_doctor_does_not_print_a_truncated_ticket(failed_issuance, command, status):
+    failed_issuance(b'{"Data":{"Ticket":"partial-ticket"', status)
+    args = ["--channel", "weixin"] if command is channel_doctor else []
+    result = _invoke_json(command, *args)
+    assert "partial-ticket" not in result.output
+    checks = json.loads(result.stdout)["checks"]
+    assert any(check["name"] == "gateway_connectivity" and not check["ok"] for check in checks)
+
+
+@pytest.mark.parametrize(
+    "body", [b'{"Data":{"Ticket":"partial-ticket"', b'{"Error":{"Message":"denied"}}', b"[]"]
+)
+async def test_studio_maps_ticket_issuance_errors_to_502(failed_issuance, body):
+    failed_issuance(body)
+    studio = DirectAgentEngineCloudDeploymentGateway(region="example")
+    with pytest.raises(StudioError) as error:
+        await studio.shared_web_action(
+            AccountCloudAgentReference(agent_id=AGENT),
+            "GetMcpAuthorizationWait",
+            {"WaitId": "wait"},
+        )
+    assert error.value.status_code == 502
+    assert error.value.code == "CLOUD_GATEWAY_UNAVAILABLE"
+    assert "partial-ticket" not in str(error.value)
