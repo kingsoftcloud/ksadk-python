@@ -166,9 +166,19 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
             waiter = execution.managed_interaction_waiters.get(record.interaction_id)
             if waiter is None or not waiter.accepts(persisted):
                 raise InvalidCommandError("managed interaction recovery has no matching waiter")
-            if persisted.status != "resolved":
-                raise InvalidCommandError("managed interaction was cancelled or expired")
-            await self._deliver_committed_managed_interaction(persisted, waiter)
+            if persisted.status == "cancelled":
+                # A crash after cancel committed must not reopen the prompt or
+                # send a reply. The waiter already checked the scoped target.
+                from ksadk.interaction.contracts import InteractionReceipt
+
+                waiter.deliver(InteractionReceipt(
+                    interaction_id=persisted.interaction_id, revision=persisted.revision,
+                    status="cancelled", outcome="cancelled",
+                ))
+            elif persisted.status == "resolved":
+                await self._deliver_committed_managed_interaction(persisted, waiter)
+            else:
+                raise InvalidCommandError("managed interaction has expired")
             execution.managed_interaction_waiters.pop(record.interaction_id, None)
             delivered = True
         # A preceding reply can have resumed the durable run while this

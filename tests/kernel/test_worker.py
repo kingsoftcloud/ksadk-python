@@ -727,7 +727,9 @@ async def test_managed_approval_records_private_binding_in_kernel_ledger():
     assert "invocation_sha256" not in str(approvals[0].payload)
 
 
-@pytest.mark.parametrize("action,outcome", [("approve", "approved"), ("reject", "rejected")])
+@pytest.mark.parametrize("action,outcome", [
+    ("approve", "approved"), ("reject", "rejected"), ("cancel", "cancelled"),
+])
 @pytest.mark.parametrize("recovered", [False, True, "committed", "immediate", "immediate_cancel"])
 @pytest.mark.parametrize("kind", ["approval", "structured_input"])
 async def test_managed_approval_wakes_original_call_after_commit(action, outcome, recovered, kind):
@@ -790,8 +792,10 @@ async def test_managed_approval_wakes_original_call_after_commit(action, outcome
             yield event
             waiting.set()
             result = await waiter.wait()
-            assert result == ((outcome, response) if kind == "structured_input" else outcome)
-            assert (await stack.store.get(approval_id(req))).status == "resolved"
+            answer = None if action == "cancel" else response
+            assert result == ((outcome, answer) if kind == "structured_input" else outcome)
+            status = "cancelled" if action == "cancel" else "resolved"
+            assert (await stack.store.get(approval_id(req))).status == status
             finished.set()
 
     from types import SimpleNamespace
@@ -815,7 +819,14 @@ async def test_managed_approval_wakes_original_call_after_commit(action, outcome
     if recovered:
         from ksadk.kernel.contracts import ActivationWriteGuard
 
-        if recovered == "committed":
+        if recovered == "committed" and action == "cancel":
+            await stack.store.cancel(
+                approval_id(seen[0]), 1,
+                guard=ActivationWriteGuard(
+                    activation_id=lease.activation_id, fencing_token=lease.fencing_token
+                ),
+            )
+        elif recovered == "committed":
             from ksadk.interaction.contracts import InteractionSubmission
 
             await stack.store.resolve(
@@ -894,7 +905,13 @@ async def test_managed_approval_wakes_original_call_after_commit(action, outcome
     assert len(seen) == (2 if recovered else 1)
     events = await stack.events.read("s1", 0, 100)
     assert sum(event.event_type == "interaction.requested" for event in events) == 1
-    terminal = [event for event in events if event.event_type == "interaction.resolved"]
+    terminal = [event for event in events if event.event_type in {
+        "interaction.resolved", "interaction.cancelled"
+    }]
+    if action == "cancel":
+        assert len(terminal) == 1 and terminal[0].event_type == "interaction.cancelled"
+        assert "response" not in terminal[0].payload
+        return
     assert len(terminal) == 1 and terminal[0].payload["outcome"] == outcome
     if kind == "structured_input":
         assert terminal[0].payload["response"] == {"answer": "durable input", "secret": None}
