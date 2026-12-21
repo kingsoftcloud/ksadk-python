@@ -87,6 +87,7 @@ _LAZY_SYMBOLS: dict[str, str] = {
     "McpTool": "google.adk.tools.mcp_tool.mcp_tool",
     "McpToolset": "google.adk.tools.mcp_tool.mcp_toolset",
     "CheckableMcpHttpClientFactory": "google.adk.tools.mcp_tool.mcp_session_manager",
+    "SseConnectionParams": "google.adk.tools.mcp_tool.mcp_session_manager",
     "StreamableHTTPConnectionParams": "google.adk.tools.mcp_tool.mcp_session_manager",
 }
 

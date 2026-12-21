@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
+import logging
 import re
 from dataclasses import dataclass, field, replace
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class OAuthError(Exception):
@@ -41,8 +45,90 @@ def metadata_url(authority):
     )
 
 
+# Ksyun IAM (https://iam.api.ksyun.com) implicitly appends these Ksyun-scoped
+# grants on /oauth/token responses for hosted aipro.ksyun.com MCP clients even
+# when only `ksc/mcpserver` is requested (verified against preprod IAM tokens:
+# e.g. `scope="ksc/openid ksc/openapi ksc/mcpserver"` and `ksc/uid ksc/profile`).
+# Must stay aligned with agentengine-server's app/services/mcp_oauth/protocol.py.
+_KSYUN_PROVIDER_ADDED_SCOPES = frozenset(
+    {"ksc/openid", "ksc/uid", "ksc/profile", "ksc/openapi"}
+)
+
+
+_SENSITIVE_KEY_NAMES = frozenset(
+    {
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "client_secret",
+        "code_verifier",
+        "code",
+        "token",
+        "secret",
+        "password",
+        "api_key",
+    }
+)
+
+_SENSITIVE_ERROR_PATTERNS = (
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(
+        r"""(?i)(["']?)\b(access_token|refresh_token|id_token|client_secret|code_verifier|code|token|secret|password|api_key)\b\1\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,;\"'&}\]]+)"""
+    ),
+)
+
+
+def _redact_json_value(obj):
+    if isinstance(obj, dict):
+        redacted = {}
+        for k, v in obj.items():
+            if str(k).strip().lower() in _SENSITIVE_KEY_NAMES:
+                redacted[k] = "[REDACTED]"
+            else:
+                redacted[k] = _redact_json_value(v)
+        return redacted
+    if isinstance(obj, list):
+        return [_redact_json_value(item) for item in obj]
+    if isinstance(obj, str):
+        return _redact_error_text(obj)
+    return obj
+
+
+def _redact_error_text(text: str) -> str:
+    text = _SENSITIVE_ERROR_PATTERNS[0].sub("Bearer [REDACTED]", text)
+    text = _SENSITIVE_ERROR_PATTERNS[1].sub(r"\1\2\1\3[REDACTED]", text)
+    return text
+
+
+def _redact_error_description(raw_desc) -> str | None:
+    if raw_desc is None:
+        return None
+    text = str(raw_desc)
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            return json.dumps(_redact_json_value(parsed), ensure_ascii=False)[:200]
+    return _redact_error_text(text)[:200]
+
+
+def is_ksyun_hosted_catalog_client_id(client_id: str | None, resource: str | None) -> bool:
+    """Return True for Ksyun aipro.ksyun.com catalog/app client IDs (ksc_official_mcp_server
+    or ksc_app_*). Those IDs share the stable platform IAM callback URI."""
+    cid = str(client_id or "").strip()
+    if not cid or (cid != "ksc_official_mcp_server" and not cid.startswith("ksc_app_")):
+        return False
+    parsed = urlsplit(str(resource or ""))
+    return parsed.scheme == "https" and (parsed.hostname or "").endswith(".aipro.ksyun.com")
+
+
 def is_ksyun_authority(authority):
-    return bool(re.fullmatch(r"https://iam\.api\.ksyun\.com/id/[A-Za-z0-9_-]+", authority))
+    return bool(
+        re.fullmatch(r"https://iam\.api\.ksyun\.com(?:/id/[A-Za-z0-9_-]+)?", authority)
+    )
 
 
 @dataclass(frozen=True)
@@ -75,8 +161,16 @@ class MCPConnection:
             self.validate_url(value)
 
     def registration_redirect_uri(self) -> str:
-        """The hosted Ksyun registrar returns one official client for multiple Agents."""
-        if self.client_id or not is_ksyun_authority(self.authorization_server):
+        """The hosted Ksyun registrar returns a shared or per-MCP IAM client for multiple Agents."""
+        hosted_ksyun_client = (
+            self.client_id == "ksc_official_mcp_server"
+            or is_ksyun_hosted_catalog_client_id(self.client_id, self.resource)
+        )
+        if self.client_id and not hosted_ksyun_client:
+            return self.redirect_uri
+        if not hosted_ksyun_client and not is_ksyun_authority(
+            self.authorization_server
+        ):
             return self.redirect_uri
         url = urlsplit(self.redirect_uri)
         prefix = "/agentengine/oauth/mcp/callback/"
@@ -324,20 +418,62 @@ class OAuthProtocol:
             kwargs["auth"] = httpx.BasicAuth(client["client_id"], client["client_secret"])
         elif config.token_endpoint_auth_method == "client_secret_post":
             data["client_secret"] = client["client_secret"]
+        logger.debug(
+            "ksadk token request endpoint=%s client=%s resource=%s redirect=%s grant=%s code_len=%s verifier_len=%s",
+            metadata.get("token_endpoint"),
+            client.get("client_id"),
+            config.resource,
+            data.get("redirect_uri"),
+            data.get("grant_type"),
+            len(str(data.get("code") or "")),
+            len(str(data.get("code_verifier") or "")),
+        )
         try:
             response = await self.http.post(metadata["token_endpoint"], data=data, **kwargs)
         except httpx.TransportError:
             raise OAuthError("TOKEN_EXCHANGE_OUTCOME_UNKNOWN") from None
         if response.status_code != 200:
+            error = {}
+            try:
+                body = response.json()
+                if isinstance(body, dict):
+                    error = {
+                        "error": body.get("error"),
+                        "description": _redact_error_description(body.get("error_description")),
+                    }
+            except ValueError:
+                error = {}
+            logger.warning(
+                "ksadk token response status=%s error=%s description=%s",
+                response.status_code,
+                _redact_error_description(error.get("error")),
+                error.get("description"),
+            )
             raise OAuthError("TOKEN_EXCHANGE_FAILED")
         try:
             token = response.json()
         except ValueError:
             raise OAuthError("TOKEN_EXCHANGE_FAILED") from None
+        if not isinstance(token, dict):
+            logger.warning(
+                "ksadk token response status=%s non_object_body=%s",
+                response.status_code,
+                type(token).__name__,
+            )
+            raise OAuthError("TOKEN_EXCHANGE_FAILED")
+        logger.debug(
+            "ksadk token response status=%s token_type=%s scope=%s expires_in=%s",
+            response.status_code,
+            token.get("token_type"),
+            token.get("scope"),
+            token.get("expires_in"),
+        )
         return self.validate_token(config, token)
 
     @staticmethod
     def validate_token(config, token):
+        if not isinstance(token, dict):
+            raise OAuthError("TOKEN_EXCHANGE_FAILED")
         try:
             expires = float(token.get("expires_in", 300))
             if not 0 < expires <= 365 * 86400:
@@ -352,7 +488,8 @@ class OAuthProtocol:
             raise OAuthError("INSUFFICIENT_SCOPE")
         if is_ksyun_authority(config.authorization_server):
             granted = set(token.get("scope", " ".join(config.scopes)).split())
-            if not granted <= set(config.scopes) | {"ksc/openid"}:
+            allowed = set(config.scopes) | _KSYUN_PROVIDER_ADDED_SCOPES
+            if not granted <= allowed:
                 raise OAuthError("OAUTH_UNEXPECTED_SCOPE")
         return token
 

@@ -150,25 +150,27 @@ def test_dynamic_authorize_url_cannot_override_oauth_parameters():
         OAuthProtocol(None).authorization_url(connection(), data, {"client_id": "fixture"}, "state", "verifier")
 
 
-# SDK local policy is independent of the platform broker's hosted policy.
-# Assert externally visible behavior, rather than requiring identical source.
+# Hosted platform callback policy for Ksyun IAM (DCR / official / aipro catalog clients)
+# preserves custom customer clients and local loopback callbacks.
 @pytest.mark.parametrize(
-    "authority,client_id,redirect_uri,shared_callback",
+    "authority,client_id,resource,redirect_uri,shared_callback",
     [
-        (AUTHORITY, "", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", True),
-        (AUTHORITY, "ksc_official_mcp_server", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", False),
-        (AUTHORITY, "customer-client", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", False),
-        (IAM, "", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", False),
-        ("https://iam.example.test", "", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", False),
-        (AUTHORITY, "", "http://127.0.0.1:19992/callback", False),
+        (AUTHORITY, "", "https://mcp.example.test/mcp", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", True),
+        (AUTHORITY, "ksc_official_mcp_server", "https://mcp.example.test/mcp", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", True),
+        (AUTHORITY, "ksc_app_demo", "https://api-1.aipro.ksyun.com/mcp", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", True),
+        (AUTHORITY, "ksc_app_demo", "https://mcp.example.test/mcp", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", False),
+        (AUTHORITY, "customer-client", "https://mcp.example.test/mcp", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", False),
+        (IAM, "", "https://mcp.example.test/mcp", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", True),
+        ("https://iam.example.test", "", "https://mcp.example.test/mcp", "https://gateway.example.test/agentengine/oauth/mcp/callback/cloud", False),
+        (AUTHORITY, "", "https://mcp.example.test/mcp", "http://127.0.0.1:19992/callback", False),
     ],
 )
 def test_sdk_callback_preserves_explicit_client_and_local_redirect(
-    authority, client_id, redirect_uri, shared_callback,
+    authority, client_id, resource, redirect_uri, shared_callback,
 ):
     config = replace(
         connection(), authorization_server=authority, client_id=client_id,
-        redirect_uri=redirect_uri, allow_loopback=True,
+        resource=resource, redirect_uri=redirect_uri, allow_loopback=True,
     )
     expected = (
         "https://gateway.example.test/agentengine/oauth/mcp/callback/"
@@ -178,13 +180,20 @@ def test_sdk_callback_preserves_explicit_client_and_local_redirect(
     assert config.registration_redirect_uri() == expected
 
 
-@pytest.mark.parametrize("scope", ["ksc/mcpserver", "ksc/mcpserver ksc/openid"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "ksc/mcpserver",
+        "ksc/mcpserver ksc/openid",
+        "ksc/mcpserver ksc/openid ksc/uid ksc/profile ksc/openapi",
+    ],
+)
 def test_sdk_accepts_requested_scope_and_identity_scope(scope):
     token = {"access_token": "fixture-token", "token_type": "Bearer", "scope": scope}
     assert OAuthProtocol.validate_token(connection(), token) == token
 
 
-@pytest.mark.parametrize("extra_scope", ["ksc/openapi", "ksc/other", "other:read"])
+@pytest.mark.parametrize("extra_scope", ["ksc/other", "ksc/admin", "other:read"])
 def test_sdk_rejects_unrequested_privileged_scope(extra_scope):
     token = {
         "access_token": "fixture-token", "token_type": "Bearer",

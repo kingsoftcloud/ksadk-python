@@ -27,10 +27,34 @@ class _State(McpOAuthState):
 
 
 class _Agent:
-    def __init__(self, model, servers, prompt, read_only, tools, limit, execution_policies):
-        self.oauth = McpOAuthTools(
-            servers, read_only_tools=read_only, execution_policies=execution_policies
-        )
+    def __init__(
+        self,
+        model,
+        servers,
+        prompt,
+        read_only,
+        tools,
+        limit,
+        execution_policies,
+        *,
+        include_env_mcp=False,
+    ):
+        self.platform_mcp = None
+        if include_env_mcp:
+            from ksadk.mcp_runtime.langgraph_mcp import PlatformMcpTools
+
+            self.platform_mcp = PlatformMcpTools.from_env(
+                extra_oauth_servers=servers,
+                read_only_tools=read_only,
+                execution_policies=execution_policies,
+            )
+            self.oauth = self.platform_mcp.oauth or McpOAuthTools(
+                {}, read_only_tools=None, execution_policies=None
+            )
+        else:
+            self.oauth = McpOAuthTools(
+                servers, read_only_tools=read_only, execution_policies=execution_policies
+            )
         if type(limit) is not int or not 1 <= limit <= 128:
             raise ValueError("max_tool_calls must be between 1 and 128")
         if not isinstance(prompt, str):
@@ -38,6 +62,7 @@ class _Agent:
         self.model, self.prompt, self.limit = model, prompt, limit
         self.tunnel_tools = None
         self.tools = {}
+        self._env_api_tools: dict[str, BaseTool] = {}
         for tool in tools:
             if not isinstance(tool, BaseTool) or tool.name in self.tools:
                 raise ValueError("tools must contain uniquely named LangChain tools")
@@ -53,17 +78,28 @@ class _Agent:
 
     async def chat(self, state, config: RunnableConfig):
         oauth_tools = self.oauth.model_tools(state)
+        env_api_tools: list[BaseTool] = []
+        if self.platform_mcp is not None:
+            reserved = {*self.tools, *(t["function"]["name"] for t in oauth_tools)}
+            env_api_tools = await self.platform_mcp.discover_api_key_tools(reserved_names=reserved)
+            self._env_api_tools = {t.name: t for t in env_api_tools}
         tunnel_catalog = await self.tunnel_tools.discover() if self.tunnel_tools is not None else []
         tunnel_tools = (
             self.tunnel_tools.model_tools(tunnel_catalog) if self.tunnel_tools is not None else []
         )
-        names = [*self.tools, *(t["function"]["name"] for t in [*oauth_tools, *tunnel_tools])]
+        names = [
+            *self.tools,
+            *(t.name for t in env_api_tools),
+            *(t["function"]["name"] for t in [*oauth_tools, *tunnel_tools]),
+        ]
         if len(names) != len(set(names)):
             raise BrokerError("MCP_TOOL_NAME_COLLISION")
-        definitions: list[Any] = [*self.tools.values(), *oauth_tools, *tunnel_tools]
+        definitions: list[Any] = [*self.tools.values(), *env_api_tools, *oauth_tools, *tunnel_tools]
         runnable = self.model.bind_tools(definitions) if definitions else self.model
+        inventory = self.platform_mcp.inventory_prompt() if self.platform_mcp is not None else ""
+        system_content = "\n\n".join(part for part in (self.prompt, _GUIDANCE, inventory) if part)
         response = await runnable.ainvoke(
-            [SystemMessage(content=self.prompt + "\n\n" + _GUIDANCE), *state["messages"]],
+            [SystemMessage(content=system_content), *state["messages"]],
             config=config,
         )
         if not isinstance(response, AIMessage):
@@ -94,6 +130,27 @@ class _Agent:
         if call["name"] in self.tools:
             # Preserve the caller's existing LangChain tool implementation.
             update["messages"] = [await self.tools[call["name"]].ainvoke(call, config=config)]
+            return update
+        if (
+            self.platform_mcp is not None
+            and call["name"] not in self._env_api_tools
+            and not self.oauth.owns(call, state)
+        ):
+            # Rebuild API Key MCP tool mapping lazily so durable checkpointer resumes
+            # across process/pod restarts do not depend on in-memory chat() side effects.
+            oauth_tools = self.oauth.model_tools(state)
+            reserved = {*self.tools, *(t["function"]["name"] for t in oauth_tools)}
+            env_api_tools = await self.platform_mcp.discover_api_key_tools(reserved_names=reserved)
+            self._env_api_tools = {t.name: t for t in env_api_tools}
+        if call["name"] in self._env_api_tools:
+            try:
+                update["messages"] = [
+                    await self._env_api_tools[call["name"]].ainvoke(call, config=config)
+                ]
+            except Exception as exc:
+                update["messages"] = [
+                    _reply(call, {"error": "MCP_TOOL_FAILED", "message": str(exc)[:400]}, error=True)
+                ]
             return update
         selected = next(
             (
@@ -164,6 +221,7 @@ def build_agent(
     max_tool_calls,
     checkpointer,
     execution_policies=None,
+    include_env_mcp=False,
 ):
     agent = _Agent(
         model,
@@ -173,6 +231,7 @@ def build_agent(
         tools,
         max_tool_calls,
         execution_policies,
+        include_env_mcp=include_env_mcp,
     )
     return _compile_agent(agent, checkpointer=checkpointer)
 

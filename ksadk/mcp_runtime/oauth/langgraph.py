@@ -17,19 +17,21 @@ _extension = ContextVar("mcp_oauth_extension", default=None)
 def create_mcp_agent(
     model,
     *,
-    mcp_servers,
+    mcp_servers=None,
     system_prompt="",
     read_only_tools=None,
     execution_policies=None,
     tools=(),
     max_tool_calls=12,
     checkpointer=None,
+    include_env_mcp=None,
 ):
-    """Build an opt-in LangGraph agent using named MCP connections.
+    """Build an opt-in LangGraph agent using named or platform-injected MCP connections.
 
-    mcp_servers is a list of connection names, or a name/description mapping.
-    This helper manages OAuth connections only; pass existing ordinary tools
-    through tools without changing their clients or authentication.
+    mcp_servers is a list of connection names, a name/description/options mapping,
+    or None to automatically load platform-injected ``KSADK_MCP_SERVERS`` (both
+    API Key HTTP/SSE and OAuth servers). Set ``include_env_mcp=True`` to merge
+    platform-injected servers with explicit ``mcp_servers``.
     Tools are discovered only when the model needs a connection. No execution
     approval is added by default. execution_policies optionally maps connection
     and tool names to developer-supplied ToolPolicy values. YAML tool_policies
@@ -51,6 +53,7 @@ def create_mcp_agent(
         tools=tools,
         max_tool_calls=max_tool_calls,
         checkpointer=checkpointer,
+        include_env_mcp=(mcp_servers is None) if include_env_mcp is None else bool(include_env_mcp),
     )
 
 
