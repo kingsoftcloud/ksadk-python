@@ -506,12 +506,15 @@ def merge_hook_current(
                     if isinstance(replacement.content, list)
                     else [{"type": "text", "text": replacement.content}]
                 )
+                # Each block supplied by the hook accounts for one occurrence.
+                # Two different uploads can produce identical image data URLs.
+                unmatched = list(blocks)
                 for block in original.content:
-                    if (
-                        isinstance(block, dict)
-                        and block.get("type") not in {"text", "input_text"}
-                        and block not in blocks
-                    ):
+                    if not isinstance(block, dict) or block.get("type") in {"text", "input_text"}:
+                        continue
+                    if block in unmatched:
+                        unmatched.remove(block)
+                    else:
                         blocks.append(deepcopy(block))
                 replacement = replacement.model_copy(update={"content": blocks})
             current[-1] = replacement

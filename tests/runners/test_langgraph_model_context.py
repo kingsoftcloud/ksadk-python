@@ -1254,3 +1254,19 @@ async def test_late_tool_marker_does_not_steal_next_turn_receipts(
         m for m in original.values["messages"] if m.type == "tool" or getattr(m, "tool_calls", None)
     ]
     assert (await graph.aget_state(original.config)).values == original.values
+
+
+@pytest.mark.parametrize("provided", [0, 1, 2, 3])
+def test_hook_preserves_repeated_images_without_readding_supplied_copies(provided):
+    from copy import deepcopy
+
+    from ksadk.runners._langgraph_context import merge_hook_current
+
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}
+    text = {"type": "text", "text": "compare"}
+    source = HumanMessage(content=[text, image, image])
+    hook = HumanMessage(content=[text, *[deepcopy(image) for _ in range(provided)]])
+    before = deepcopy(hook.content)
+    merged = merge_hook_current([source], [hook], "compare", [])
+    assert merged[-1].content == [text, *([image] * max(2, provided))]
+    assert hook.content == before
