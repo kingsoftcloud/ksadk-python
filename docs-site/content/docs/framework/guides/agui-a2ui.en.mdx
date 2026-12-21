@@ -152,6 +152,14 @@ retrying a decision. A rejection may result in a final answer. Confirm cancellat
 from the run's cancellation event. This demo covers browser reconnects. Recovery
 across process restarts requires separate session and checkpoint verification.
 
+### Upgrading with a pending LangGraph approval
+
+Keep the session store, checkpoints and application graph when upgrading from 0.8.10.
+Submit the original card. The SDK verifies its ID against the run, task and interrupt
+position, so an earlier card cannot answer a later question in the same node.
+If verification fails, check the tool receipts and the current wait before taking further action.
+Finish outstanding approvals before downgrading. Older runtimes may fail to resume a newer wait.
+
 ### Restarting a local service after form submission
 
 Check the tool receipt and session progress before submitting again. A tool may have already written data.

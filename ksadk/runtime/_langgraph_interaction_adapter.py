@@ -250,6 +250,25 @@ class NativeLangGraphInteractionMixin:
             target.id != value["checkpoint_id"] for value in submitted.values()
         ):
             raise ValueError("Native wait does not belong to the requested checkpoint")
+        # Kernel supplies the stored target directly, bypassing AG-UI's
+        # restoration. Bind a 0.8.10 ID only on the submission copy. The
+        # runner still checks this occurrence against live checkpoint writes.
+        from ksadk.events.identity import stable_item_id
+
+        submitted = copy.deepcopy(submitted)
+        for key, wait in submitted.items():
+            generation = wait.get("generation")
+            if (
+                type(generation) is int
+                and generation >= 0
+                and wait.get("task_id")
+                and wait.get("call_id")
+                and key == stable_item_id(
+                    "langgraph", handle.run_id, "wait", wait["call_id"],
+                    wait["task_id"], str(generation),
+                )
+            ):
+                wait["legacy_wait_position"] = generation
         attempt = str(handle.native_ref.pop("native_submission_key", None) or uuid.uuid4())
         return {
             **(
@@ -281,7 +300,7 @@ class NativeLangGraphInteractionMixin:
             ),
             "_ksadk_native_resume": {
                 "attempt_key": attempt,
-                "submitted": copy.deepcopy(submitted),
+                "submitted": submitted,
                 "pending": copy.deepcopy(pending),
             },
         }
