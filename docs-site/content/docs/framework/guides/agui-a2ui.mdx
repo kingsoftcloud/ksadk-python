@@ -146,6 +146,18 @@ uv run --extra langgraph --extra agui python -m scripts.demo_session_recovery \
 保持原请求身份和幂等键。审批拒绝后可继续生成回复，取消则以运行的取消事件为准。
 此示例只验证浏览器重连。跨进程恢复仍需单独验证会话存储和框架 checkpoint。
 
+### 本地表单已提交后服务重启
+
+如果工具可能已经执行，请先核对工具回执和会话进度。重复提交可能造成重复写入。
+本地 LangGraph 在保留会话和检查点的情况下，可通过启动信息里的
+`Capabilities.CancelSubmittedInteraction` 单独声明已受理交互的停止能力。
+页面仅对当前会话中唯一的已受理交互使用原运行 ID 调用 `CancelRun`，沿用当前会话鉴权。
+
+明确停止后，SDK 仅在能够核对原任务、提交记录和同一次恢复的检查点时清理中断的后续步骤。
+已经完成的操作不会回滚。出现新的等待或无法确认归属时，SDK 会保留检查点。
+收到取消请求的回执后，还需核对最终运行状态再发起新的操作。
+旧版没有声明该能力时继续使用原有停止流程。
+
 ### KsADK 事件与兼容字段
 
 本地 `SubmitInteraction` 通过 `SessionId`、`RunId`、`InteractionId` 和

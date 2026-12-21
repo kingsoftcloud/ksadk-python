@@ -146,3 +146,94 @@ async def test_cancel_after_resume_only_accepts_the_finished_direct_successor(
         assert effects == ([0, 1] if case == "later_turn" else [0])
     finally:
         await runner.close()
+
+
+@pytest.mark.parametrize("case", ["interrupted", "later_turn", "failed", "another_wait", "wrong_task", "no_receipt", "live"])
+async def test_explicit_cancel_after_tool_effect_before_next_wait(tmp_path, case):
+    """Only the cancelled continuation of this precise answer can be retired."""
+    from types import SimpleNamespace
+
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command, interrupt
+
+    from ksadk.runners._langgraph_wait_cancellation import retire_cancelled_wait
+    from ksadk.runners.langgraph_runner import LangGraphRunner
+
+    effects = []
+    reached = asyncio.Event()
+
+    def collect(_):
+        return {"answer": interrupt("Amount")}
+
+    def write(state):
+        effects.append(state["answer"])
+        return {}
+
+    async def prepare(_):
+        if case == "failed":
+            raise RuntimeError("external result unknown")
+        if case == "another_wait":
+            return {"answer": interrupt("Confirm")}
+        reached.set()
+        await asyncio.Event().wait()
+
+    builder = StateGraph(State)
+    builder.add_sequence([collect, write, prepare])
+    builder.add_edge(START, "collect")
+    builder.add_edge("prepare", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+    runner = LangGraphRunner(SimpleNamespace(), str(tmp_path))
+    runner._agent = graph
+    config = {"configurable": {"thread_id": "test-interrupted-continuation"}}
+
+    async def stop_mid_step():
+        reached.clear()
+        task = asyncio.create_task(graph.ainvoke(Command(resume="yes"), config))
+        async with asyncio.timeout(5):
+            await reached.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # SQLite persists the worker shutdown as an error write. Directly
+        # cancelling ainvoke on InMemorySaver can leave no such receipt.
+        interrupted = await graph.aget_state(config)
+        if case != "no_receipt" and not interrupted.tasks[0].error:
+            await graph.checkpointer.aput_writes(
+                interrupted.config, [("__error__", "CancelledError()")], interrupted.tasks[0].id
+            )
+
+    try:
+        await graph.ainvoke({"messages": []}, config)
+        wait = await graph.aget_state(config)
+        task = wait.tasks[0]
+        handle = SimpleNamespace(native_ref={
+            **wait.config["configurable"],
+            "native_waits": {"form": {
+                "task_id": "wrong" if case == "wrong_task" else task.id,
+                "call_id": task.interrupts[0].id,
+            }},
+        })
+        if case == "failed":
+            with pytest.raises(RuntimeError, match="external result"):
+                await graph.ainvoke(Command(resume="yes"), config)
+        elif case == "another_wait":
+            await graph.ainvoke(Command(resume="yes"), config)
+        else:
+            await stop_mid_step()
+            if case == "later_turn":
+                await graph.ainvoke({"messages": []}, config)
+                await stop_mid_step()
+        before = await graph.aget_state(config)
+        if case in ("interrupted", "no_receipt"):
+            await retire_cancelled_wait(runner, handle, recovery_hold=True)
+            await retire_cancelled_wait(runner, handle, recovery_hold=True)
+            assert not (await graph.aget_state(config)).next
+            await graph.ainvoke({"messages": []}, config)
+            assert (await graph.aget_state(config)).interrupts
+        else:
+            with pytest.raises(ValueError, match="checkpoint changed"):
+                await retire_cancelled_wait(runner, handle, recovery_hold=case != "live")
+            assert (await graph.aget_state(config)).config == before.config
+        assert effects == ["yes"] * (2 if case == "later_turn" else 1)
+    finally:
+        await runner.close()

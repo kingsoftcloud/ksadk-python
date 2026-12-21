@@ -152,6 +152,19 @@ retrying a decision. A rejection may result in a final answer. Confirm cancellat
 from the run's cancellation event. This demo covers browser reconnects. Recovery
 across process restarts requires separate session and checkpoint verification.
 
+### Restarting a local service after form submission
+
+Check the tool receipt and session progress before submitting again. A tool may have already written data.
+With the session and checkpoints intact, local LangGraph can advertise
+`Capabilities.CancelSubmittedInteraction` in the UI bootstrap response.
+The UI uses the original run ID and the existing session authorization to call `CancelRun`
+for a single admitted interaction in the current session.
+
+An explicit stop retires interrupted work only when the original task, submission and checkpoint
+lineage can be verified. Completed effects remain. The SDK preserves a newer wait or a checkpoint
+whose ownership is uncertain. Check the terminal state after cancellation is acknowledged.
+Older runtimes retain their existing stop behavior.
+
 ### KsADK events and compatibility fields
 
 Local `SubmitInteraction` identifies a pending request by `SessionId`, `RunId`,

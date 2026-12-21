@@ -13,6 +13,7 @@ class NativeLangGraphInteractionMixin:
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._native_started_facts = {}
+        self._held_native_runs = set()
         self._native_start_requests = {}
 
     async def start(self, request):
@@ -29,7 +30,9 @@ class NativeLangGraphInteractionMixin:
             raise ValueError("Native cancellation requires an attached handle")
         from ksadk.runners._langgraph_wait_cancellation import retire_cancelled_wait
 
-        await retire_cancelled_wait(self._runner, handle)
+        await retire_cancelled_wait(
+            self._runner, handle, recovery_hold=handle.run_id in self._held_native_runs
+        )
 
     @catalog_bound
     async def restore_interaction_context(self, handle, requests, events):
@@ -182,6 +185,7 @@ class NativeLangGraphInteractionMixin:
         ):
             # A crash can fall after a tool effect and before its consumption
             # fact. Never turn this opaque attachment into stream(input="").
+            self._held_native_runs.add(handle.run_id)
             return "native_submission_requires_reconciliation"
         return None
 
@@ -207,6 +211,7 @@ class NativeLangGraphInteractionMixin:
         try:
             await super().close(handle)
         finally:
+            self._held_native_runs.discard(handle.run_id)
             self._native_start_requests.pop(handle.run_id, None)
             self._native_started_facts.pop(handle.run_id, None)
             root = handle.native_ref.get("_ksadk_public_root", {})

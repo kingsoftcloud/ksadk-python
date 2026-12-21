@@ -194,6 +194,9 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
         ).model_dump(mode="json", by_alias=True)
     from ksadk.mcp_runtime.oauth.contract import CAPABILITY as MCP_AUTH_CAPABILITY
     oauth_ready = bool(kernel_runtime and kernel_runtime.worker._mcp_authorization)
+    interaction_v1 = _kernel_ingress.interaction_route_active(
+        launch_context=launch_context,
+    ) and _submit_interaction_route_available(state.app)
     return _action_response(
         "GetAgentUiBootstrap",
         {
@@ -218,10 +221,14 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
                 "Attachments": True,
                 "WorkspaceFiles": workspace_enabled,
                 "Approval": True,
-                "InteractionV1": _kernel_ingress.interaction_route_active(
-                    launch_context=launch_context,
-                )
-                and _submit_interaction_route_available(state.app),
+                "InteractionV1": interaction_v1,
+                # Local Kernel owns admitted form runs even without cooperative
+                # runner cancellation. Do not advertise general StopRun support.
+                **({"CancelSubmittedInteraction": True} if (
+                    interaction_v1 and framework == "langgraph"
+                    and state.local_interactions is not None
+                    and state.local_interactions.prepared
+                ) else {}),
                 "ApprovalPolicy": tool_approval_capability(),
                 "Thinking": True,
                 "StopRun": cancel_run_supported,
