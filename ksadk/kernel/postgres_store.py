@@ -26,9 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ksadk.kernel._postgres_event_log import (
-    PostgresKernelEventLog,
-)
+from ksadk.kernel._postgres_event_log import PostgresEventLogMixin
 from ksadk.kernel.contracts import (
     ActivationLease,
     ActivationWriteGuard,
@@ -87,6 +85,77 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+
+
+class PostgresKernelEventLog(PostgresEventLogMixin):
+    """把 ``SessionEventEnvelope`` 写进共享 session log（ksadk_events）。
+
+    ``append_on(connection, ...)`` 允许调用方把 event insert 并入一个已经
+    打开的 kernel writer 事务；``append`` 则自开事务。
+    """
+
+    def __init__(
+        self,
+        pool: Any,
+        *,
+        namespace: str = "default",
+        tenant_id: str = "default",
+        workspace_id: str = "default",
+    ) -> None:
+        self._pool = pool
+        self._history_insert_fields = None
+        self._namespace = namespace.strip() or "default"
+        self._tenant_id = tenant_id.strip() or "default"
+        self._workspace_id = workspace_id.strip() or "default"
+
+    @asynccontextmanager
+    async def _connection(self, *, write: bool = False):
+        async with budgeted_pool_connection(
+            self._pool, session_db_budget(), write=write,
+        ) as connection:
+            yield connection
+
+    async def read_runtime(
+        self, session_id: str, *, after_seq: int = 0, before_seq: int | None = None,
+        run_id: str | None = None, event_types: list[str] | None = None,
+        item_kinds: list[str] | None = None, scope_id: str | None = None,
+        limit: int = 256, newest_first: bool = False,
+    ) -> list[SessionEventEnvelope]:
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        args: list[Any] = [self._namespace, session_id, after_seq]
+        where = ["namespace=$1", "session_id=$2", "seq_id > $3",
+                 "metadata_json->>'family' = 'runtime'"]
+        for clause, value in (("seq_id <", before_seq), ("invocation_id =", run_id),
+                              ("event_type = ANY", event_types),
+                              ("content_json->'runtime_event'->>'item_kind' = ANY", item_kinds),
+                              ("content_json->'runtime_event'->>'scope_id' =", scope_id)):
+            if value is not None:
+                args.append(value)
+                placeholder = f"${len(args)}"
+                where.append(f"{clause}({placeholder}::text[])" if clause.endswith("ANY")
+                             else f"{clause} {placeholder}")
+        args.append(limit)
+        order = "DESC" if newest_first else "ASC"
+        async with self._connection() as connection:
+            query = (f"SELECT id, content_json, metadata_json, seq_id, timestamp, author,"
+                f" event_type, invocation_id FROM {KSADK_PG_EVENTS_TABLE} WHERE "
+                + " AND ".join(where) + f" ORDER BY seq_id {order} LIMIT ${len(args)}")
+            if limit > 32 and event_types is None:
+                # Restoring a run still needs every fact. Stream its opaque
+                # state through the existing replay budget instead of one
+                # potentially multi-MiB ordinary read command.
+                from ksadk.sessions.postgres_service import _TimedConnection
+
+                budget = session_db_budget()
+                replay = _TimedConnection(
+                    connection, budget.read_sql_seconds, budget.cleanup_seconds,
+                    budget.replay_operation_seconds, budget.replay_sql_seconds,
+                )
+                rows = await replay.fetch_replay(query, *args, batch_size=1)
+            else:
+                rows = await connection.fetch(query, *args)
+        return self._decode_rows(session_id, rows)
 
 
 class PostgresNonceStore:
