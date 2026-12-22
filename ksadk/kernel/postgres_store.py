@@ -1545,10 +1545,12 @@ class PostgresFencedSessionEventStore:
             async with asyncio.timeout(session_db_budget().write_operation_seconds):
                 async with self._connection() as connection:
                     async with connection.transaction():
-                        await self._assert_activation_fence(
-                            connection, guard, envelope.session_id
+                        return await self._log.append_on(
+                            connection, envelope, guard,
+                            check_fence=lambda: self._assert_activation_fence(
+                                connection, guard, envelope.session_id
+                            ),
                         )
-                        return await self._log.append_on(connection, envelope, guard)
         return await self._log.append(envelope, guard=guard)
 
     async def _assert_activation_fence(

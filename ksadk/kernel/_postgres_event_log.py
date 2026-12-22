@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from ksadk.events.session_event import (
@@ -18,6 +19,11 @@ from ksadk.sessions._postgres_tables import KSADK_PG_EVENTS_TABLE, KSADK_PG_SESS
 from ksadk.sessions.history_state import postgres_snapshot_content
 
 
+# Upload large internal snapshots before acquiring either row lock. A backend
+# waiting for the rest of a Bind message may outlive the disconnected client.
+_STAGE_SNAPSHOT_BYTES = 256 * 1024
+
+
 class PostgresEventLogMixin:
     """Queries and writes using the owning store's budgeted connection."""
 
@@ -26,6 +32,8 @@ class PostgresEventLogMixin:
         connection: Any,
         envelope: SessionEventEnvelope,
         guard: Any | None = None,
+        *,
+        check_fence: Callable[[], Awaitable[None]] | None = None,
     ) -> SessionEventEnvelope:
         if guard is not None:
             validate_write_guard(envelope, guard)
@@ -33,6 +41,24 @@ class PostgresEventLogMixin:
             raise ValueError("session_id must be nonempty")
         packed = envelope_to_session_event(envelope)
         storage_id = session_event_storage_id(envelope.session_id, str(envelope.event_id))
+        shared = postgres_snapshot_content(packed)
+        staged = False
+        if shared is not None:
+            snapshot = json.dumps(
+                shared["runtime_event"]["snapshot"], ensure_ascii=False, separators=(",", ":")
+            )
+            if len(snapshot.encode()) >= _STAGE_SNAPSHOT_BYTES:
+                # Transaction-local, parameterized and never returned over the wire.
+                # A rollback or a pooled connection reuse cannot leak the snapshot.
+                await connection.fetchval(
+                    "SELECT set_config('ksadk.pending_snapshot', $1, true) IS NOT NULL",
+                    snapshot,
+                )
+                staged = True
+        # Recheck ownership *after* transfer. Retain the original lock order
+        # and check the latest committed seq under the session row lock.
+        if check_fence is not None:
+            await check_fence()
         # 锁 session 行串行化 seq 分配，与 PostgresSessionService.append_event 相同。
         session_row = await connection.fetchrow(
             f"SELECT id FROM {KSADK_PG_SESSIONS_TABLE} WHERE namespace=$1 AND id=$2 FOR UPDATE",
@@ -58,8 +84,16 @@ class PostgresEventLogMixin:
 
             self._history_insert_fields = await history_item_insert_fields(connection)
         history_column, history_value = self._history_insert_fields
-        shared = postgres_snapshot_content(packed)
+        content_sql = "$8::jsonb"
         if shared is not None:
+            # bind_seq_id replaced both carriers. Keep the producer payload seq.
+            shared = postgres_snapshot_content(packed)
+            if staged:
+                shared["runtime_event"] = {**shared["runtime_event"], "snapshot": None}
+                content_sql = (
+                    "jsonb_set($8::jsonb, '{runtime_event,snapshot}', "
+                    "current_setting('ksadk.pending_snapshot')::jsonb)"
+                )
             # The manifest synthesizes the header for hidden state. Omit the
             # opt-in display-chunk trigger, just as for pre-manifest writers.
             # Keep the full runtime fact for replay, recovery and older readers.
@@ -71,7 +105,7 @@ class PostgresEventLogMixin:
                 event_type, content_json, timestamp, state_delta_json,
                 seq_id, invocation_id, metadata_json{history_column}
             ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
+                $1, $2, $3, $4, $5, $6, $7, {content_sql}, $9,
                 '{{}}'::jsonb, $10, $11, $12::jsonb{history_value}
             )
             ON CONFLICT (namespace, id) DO NOTHING

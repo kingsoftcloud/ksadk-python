@@ -260,8 +260,25 @@ class TimedDatabaseConnection:
                                   self._budget.cleanup_seconds)
         try:
             milliseconds = max(1, int(self._budget.lock_seconds * 1000))
-            await self.fetchval("SELECT set_config('lock_timeout', $1, true)",
-                                f"{milliseconds}ms")
+            if self._write:
+                # Client-side cancellation alone cannot free a disconnected
+                # backend. Bound active SQL and idle transactions server-side,
+                # leaving shorter database limits intact (settings are in ms).
+                await self.fetchval(
+                    """SELECT set_config(name, LEAST(NULLIF(setting::bigint, 0),
+                           CASE name WHEN 'lock_timeout' THEN $1::bigint
+                                     WHEN 'statement_timeout' THEN $2::bigint
+                                     ELSE $3::bigint END)::text, true)
+                       FROM pg_settings WHERE name IN (
+                           'lock_timeout', 'statement_timeout', 'idle_in_transaction_session_timeout'
+                       )""",
+                    milliseconds,
+                    max(1, int(seconds * 1000)),
+                    max(1, int(self._budget.write_operation_seconds * 1000)),
+                )
+            else:
+                await self.fetchval("SELECT set_config('lock_timeout', $1, true)",
+                                    f"{milliseconds}ms")
             yield transaction
         except BaseException as exc:
             try:
