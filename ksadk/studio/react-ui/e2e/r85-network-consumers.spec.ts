@@ -1,12 +1,15 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { sessionEvents, sseFrame } from './r85-network-events.mjs';
 
 // Input is emitted by test_local_managed_network.py, never hand-authored child facts.
 const input = process.env.R85_CONVERSATION_ITEMS;
 test.skip(!input, 'Run the real local managed network gate and supply its conversation-items.json');
-const frames = input ? JSON.parse(readFileSync(input, 'utf8')) : [];
-const canonical = input ? JSON.parse(readFileSync(join(dirname(input), 'full-canonical.json'), 'utf8')) : [];
+const surface = {
+  apiVersion:'conversation.ksadk.io/v1', kind:'ConversationSurface',surfaceId:'r85',sessionId:'s',providerRef:'agent.provider/v1:r85',
+  inputs:[{name:'text',mode:'native'},{name:'ksadk.presentation',mode:'native'}],
+  outputs:[{name:'text',mode:'native'},{name:'tool.inspect',mode:'native'},{name:'agent.block',mode:'native'}],
+};
+const canonical = input ? sessionEvents(input) : [];
 for (const [consumer, url] of Object.entries({
   embedded: process.env.R85_EMBEDDED_URL,
   hosted: process.env.R85_HOSTED_URL,
@@ -18,28 +21,33 @@ for (const [consumer, url] of Object.entries({
     let sent = false;
     page.on('pageerror', e => errors.push(e.message));
     await page.route('**/*', async route => {
-      const path = new URL(route.request().url()).pathname;
+      const { pathname: path, searchParams } = new URL(route.request().url());
       const json = (data: unknown) => route.fulfill({json: data});
-      if (path.includes('/conversation-surface')) return json({buildId:'r85-build', surface:{
-        apiVersion:'conversation.ksadk.io/v1', kind:'ConversationSurface',surfaceId:'r85',sessionId:'s',providerRef:'agent.provider/v1:r85',
-        inputs:[{name:'text',mode:'native'},{name:'ksadk.presentation',mode:'native'}],
-        outputs:[{name:'text',mode:'native'},{name:'tool.inspect',mode:'native'},{name:'agent.block',mode:'native'}],
-      }});
-      if (path.endsWith('/conversation:stream') || path.endsWith('/events')) {
+      if (path.endsWith('/RunAgent')) {
+        const body = route.request().postDataJSON();
+        expect(body.Background).toBe(true);
+        expect(body.Extensions['ksadk.presentation'].profile).toBe('agent-block-v1');
         sent = true;
-        if (process.env.R85_STAGED_STREAM_URL && path.endsWith('/conversation:stream')) return route.continue({url:process.env.R85_STAGED_STREAM_URL + '/stream'});
-        return route.fulfill({contentType:'text/event-stream',body: frames.map((f: any) => `id: ${f.seq}\ndata: ${JSON.stringify({conversationItem:f.conversationItem})}\n\n`).join('')});
+        return json({ Code: 0, Message: 'Success', Data: {
+          ReceiptStatus: 'accepted', CommandId: 'r85-command',
+          RunId: canonical[0].run_id, PresentationProfile: 'agent-block-v1',
+        }});
+      }
+      if (path.endsWith('/SubscribeSessionEvents')) {
+        expect(searchParams.get('CommandId')).toBe('r85-command');
+        if (process.env.R85_STAGED_STREAM_URL) return route.continue({url:process.env.R85_STAGED_STREAM_URL + '/stream'});
+        return route.fulfill({ contentType: 'text/event-stream', body: canonical.map(sseFrame).join('') });
       }
       if (path.includes('/agentengine/api/v1/')) {
         const action = path.split('/').pop()!;
         const payloads: Record<string, unknown> = {
-          GetAgentUiBootstrap:{Agent:{AgentId:'r85-agent',Name:'R85 Network',Framework:'adk'},ApiFormats:['responses'],Capabilities:{StopRun:true,WorkspaceFiles:false,RunLifecycle:{Enabled:false}},HostedChat:{PreferredTransport:'responses',Transports:[{Protocol:'responses',Runtime:'adk',Endpoint:'/v1/responses',Version:'v1'}]}},
+          GetAgentUiBootstrap:{Agent:{AgentId:'r85-agent',Name:'R85 Network',Framework:'adk'},ApiFormats:['responses'],Capabilities:{KernelSessionEvents:true,KernelSessionEventsByCommand:true,ConversationSurface:surface,StopRun:true,WorkspaceFiles:false,RunLifecycle:{Enabled:false}},HostedChat:{PreferredTransport:'responses',Transports:[{Protocol:'responses',Runtime:'adk',Endpoint:'/v1/responses',Version:'v1'}]}},
           ListSessions:{Sessions:[{SessionId:'s',AgentId:'r85-agent',Title:'R85 network',UpdatedAt:'2026-09-14T00:00:00Z'}],Total:1},
           GetSession:{Session:{SessionId:'s',AgentId:'r85-agent',ActiveRunStatus:''}},
           CreateSession:{SessionId:'s',Session:{SessionId:'s',AgentId:'r85-agent'}},
           ListAgentModels:{Models:[],Current:'',Source:'fixture'},
           ListSessionMessages:{Messages:[],LatestSeqId:0,HasMore:false,NextCursor:null},
-          ListSessionEvents:{Events:sent ? canonical.map((event:any, i:number) => ({SeqId:i+1,Timestamp:event.timestamp,Content:{runtime_event:event}})) : [],Total:sent ? canonical.length : 0},ListSessionCheckpoints:{Checkpoints:[]},ListToolReceipts:{ToolReceipts:[]},GetResponseFeedback:null,
+          ListSessionEvents:{Events:sent ? canonical.map((event:any) => ({SeqId:event.seq,Timestamp:event.timestamp,Content:{runtime_event:event}})) : [],Total:sent ? canonical.length : 0},ListSessionCheckpoints:{Checkpoints:[]},ListToolReceipts:{ToolReceipts:[]},GetResponseFeedback:null,
         };
         return json({Code:0,Message:'Success',Data:payloads[action] ?? {}});
       }
