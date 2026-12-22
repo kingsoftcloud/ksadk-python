@@ -455,7 +455,7 @@
 @media (max-width: 760px) { .studio-team-directory { width: 100%; } }
 
 /* Portals carry the same raised surface and scrim as Studio dialogs. */
-.ksadk-teams.team-create-dialog { background: var(--surface-raised); }
+dialog.ksadk-teams.team-create-dialog { background: var(--surface-raised); }
 .ksadk-teams.team-create-dialog::backdrop { background: var(--overlay-backdrop); }
 .ksadk-teams .team-composer {
   border-radius: var(--chat-composer-radius);
