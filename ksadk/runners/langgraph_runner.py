@@ -766,9 +766,11 @@ class LangGraphRunner(
         return {
             "langgraph": {
                 "thread_id": thread_id,
+                # LangGraph indexes the root namespace when reconstructing the
+                # checkpoint map after a child interrupt. Preserve its empty string.
                 **(
-                    {"checkpoint_ns": str(configurable.get("checkpoint_ns")).strip()}
-                    if str(configurable.get("checkpoint_ns") or "").strip()
+                    {"checkpoint_ns": str(configurable["checkpoint_ns"]).strip()}
+                    if configurable.get("checkpoint_ns") is not None
                     else {}
                 ),
                 "checkpoint_id": checkpoint_id,

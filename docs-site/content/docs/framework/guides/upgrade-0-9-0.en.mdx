@@ -1,0 +1,21 @@
+---
+title: "Upgrade and roll back the 0.9.0 candidate"
+---
+
+Identify development builds by commit and artifact digest. Package metadata may still refer to the previous release. Test your framework, dependency lock and image in an isolated Python 3.12+ environment. Retain working wheels, Web assets, configuration and a database backup. Consult the release records for published versions.
+
+## Check application dependencies
+
+- Custom Agent build, deployment, runtime and debugging remain available, including build and deployment compatibility for Hermes and OpenClaw. Check scripts for imports and commands tied to the removed Studio desktop, DSH, Codex, plugin management and Harness/Teams product entry points. Both CLI aliases print the official download address for `studio`. Keep existing workspaces. The command neither migrates nor deletes data.
+- For local ACP, install the `acp` extra and run `python -m ksadk.acp ./my_agent` for a trusted LangGraph project on POSIX. State is temporary by default. Use an absolute private `--state-dir` to resume settled sessions across processes. Check retention requirements before enabling plaintext `--save-history`.
+- For new LangGraph messages over RunAgent, AG-UI or Kernel, `payload["input"]` is a string and may include extracted document text. For user text alone, read `input_text.text` in `input_content`. Use `input_parts` for ordered parts and `current_attachments` and `current_attachment_results` for this turn. Accept attachment-only turns. Approvals and forms keep their resume protocol. Do not create a new user message for a resume. [Attachment contract](/en/docs/framework/guides/attachments-multimodal/)
+- Check upload and native attachment capabilities. Older endpoints can use the visible RunAgent compatibility path. Do not resend over another transport after an upload error, authorization denial or admission. Verify reply order, session switching, reload, A2UI submission and tool results. Reconcile unknown tool outcomes before retrying.
+
+## Safe cutover and downgrade
+
+**Do not let 0.8.10 take over active candidate runs.** Opening a session at its second pending approval with the older version can interrupt it. Switching back may not recover the run. Keep older readers away from the live database. Never patch checkpoints or resubmit decisions to force recovery.
+
+1. Pause new sessions and runs. Keep streaming, tools, OAuth callbacks, approvals and forms on their original version until completion or confirmed cancellation. Defer cutover if you cannot isolate pending work.
+2. Reconcile pending commands, runs, interactions and external effects. Stop all writers. Take a consistent backup of sessions, events, checkpoints and file references. Check permissions and recoverability.
+3. Restore a target-compatible backup in isolation. Prevent side effects while checking history order, attachment access, settled cards and new chats. For a downgrade use an older readable backup and account for all subsequent changes. Stop if data could be lost.
+4. Switch the matching SDK, configuration and Web assets together. Resume gradually. If duplicate actions, gaps or state errors appear, stop writes again, isolate affected sessions and preserve evidence. Resume traffic after verifying consistency.
