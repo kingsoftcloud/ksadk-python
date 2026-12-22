@@ -1463,12 +1463,9 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 self.namespace, session_id,
             ) or 0)
 
-    async def has_events(
-        self, session_id: str, *, after_seq_id: int | None = None,
-        before_seq_id: int | None = None,
-    ) -> bool:
-        """Probe a page boundary without transferring a potentially huge body."""
-        await self._ensure_schema()
+    def _event_range(
+        self, session_id: str, after_seq_id: int | None, before_seq_id: int | None,
+    ) -> tuple[str, list[Any]]:
         clauses = ["namespace=$1", "session_id=$2"]
         _message_projection_filter(clauses)
         params: list[Any] = [self.namespace, session_id]
@@ -1478,13 +1475,22 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         if before_seq_id is not None:
             params.append(before_seq_id)
             clauses.append(f"seq_id<${len(params)}")
+        return " AND ".join(clauses), params
+
+    async def has_events(
+        self, session_id: str, *, after_seq_id: int | None = None,
+        before_seq_id: int | None = None,
+    ) -> bool:
+        """Probe a page boundary without transferring a potentially huge body."""
+        await self._ensure_schema()
+        where, params = self._event_range(session_id, after_seq_id, before_seq_id)
         # Seek from the page edge on the session sequence index. EXISTS can
         # otherwise choose a sequential scan for a deep, wide range.
         direction = "ASC" if after_seq_id is not None else "DESC"
         async with self._connection() as connection:
             return bool(await connection.fetchval(
                 f"SELECT 1 FROM {KSADK_PG_EVENTS_TABLE} "
-                f"WHERE {' AND '.join(clauses)} ORDER BY seq_id {direction} LIMIT 1", *params,
+                f"WHERE {where} ORDER BY seq_id {direction} LIMIT 1", *params,
             ))
 
     async def count_events(
@@ -1494,22 +1500,9 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         before_seq_id: Optional[int] = None,
     ) -> int:
         await self._ensure_schema()
-        conditions = ["namespace = $1", "session_id = $2"]
-        _message_projection_filter(conditions)
-        params: list[Any] = [self.namespace, session_id]
-        if after_seq_id is not None:
-            params.append(after_seq_id)
-            conditions.append(f"seq_id > ${len(params)}")
-        if before_seq_id is not None:
-            params.append(before_seq_id)
-            conditions.append(f"seq_id < ${len(params)}")
-        where_clause = " AND ".join(conditions)
+        where, params = self._event_range(session_id, after_seq_id, before_seq_id)
         async with self._connection() as connection:
-            query = f"""
-                SELECT COUNT(*) AS total
-                FROM {KSADK_PG_EVENTS_TABLE}
-                WHERE {where_clause}
-            """
+            query = f"SELECT COUNT(*) FROM {KSADK_PG_EVENTS_TABLE} WHERE {where}"
             return int(await connection.fetchval(query, *params) or 0)
 
     async def get_sessions_by_ids(self, session_ids: list[str]) -> list[Session]:
