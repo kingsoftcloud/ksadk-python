@@ -402,6 +402,7 @@ PUBLIC_TEST_TARGETS += tests/conversations/test_plan_projection.py tests/convers
 PUBLIC_TEST_TARGETS += tests/interaction/test_provider_dispatch.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_approval_continuation.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_contracts.py
+PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_child_checkpoint_resume.py
 PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_explicit_answer_contract.py
 PUBLIC_TEST_TARGETS += tests/server/test_approval_terminal_resume.py tests/test_runtime_resume_receipt_idempotency.py
 PUBLIC_TEST_TARGETS += tests/test_runtime_resume_side_effect_ledger.py tests/test_runtime_persistence_resume_idempotency.py
