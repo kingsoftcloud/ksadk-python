@@ -2,19 +2,20 @@ import { expect, test } from "@playwright/test";
 
 test("execution cards, thinking disclosure and virtual history keep reading stable", async ({ page }, info) => {
   await page.goto("/e2e/execution-presentation.html");
-  await expect(page.getByText("任务计划", { exact: true })).toBeVisible();
-  await expect(page.getByText("1/2", { exact: true })).toBeVisible();
+  const plan = page.getByRole("region", { name: "执行过程" });
+  await expect(plan.getByText("进程", { exact: true })).toBeVisible();
+  await expect(plan.getByText("1/2", { exact: true })).toBeVisible();
   await page.locator(".harness-live-thinking-head").click();
   await page.getByRole("button", { name: "结束流式" }).click();
   await expect(page.locator(".harness-live-thinking-details")).toHaveAttribute("open", "");
   await page.getByText("执行记录", { exact: true }).click();
   await page.getByText("运行检查", { exact: true }).click();
-  await page.getByText("运行命令：pytest", { exact: true }).click();
+  await page.getByLabel("运行命令：pytest · 失败", { exact: true }).click();
   const output = page.getByLabel("工具输出");
   await expect(output).toBeVisible();
   await expect(page.getByText("退出码 1", { exact: true })).toBeVisible();
   await expect(page.getByText(/输出已截断/)).toBeVisible();
-  await page.getByText("编辑文件：app.py", { exact: true }).click();
+  await page.getByLabel("编辑文件：app.py · 已完成", { exact: true }).click();
   await expect(page.locator('[data-change="add"]')).toContainText("+decision = observed_decision");
   await page.screenshot({ path: info.outputPath("execution-cards.png") });
   await info.attach("execution-cards", { path: info.outputPath("execution-cards.png"), contentType: "image/png" });
