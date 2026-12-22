@@ -570,3 +570,44 @@ async def test_model_history_scales_compact_cursor_without_losing_events(monkeyp
     finally:
         await service.delete_session(session)
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_only_empty_kernel_delta_markers_can_leave_model_input():
+    from ksadk.sessions.base import SessionEvent
+    from ksadk.sessions.model_history import read_model_history
+
+    service = PostgresSessionService(
+        dsn=os.environ["KSADK_TEST_POSTGRES_DSN"], namespace=f"model_{uuid.uuid4().hex}",
+    )
+    session = "model-markers"
+    envelope = {"ksadk_session_event_envelope": True, "family": "runtime", "schema_version": 1}
+    try:
+        await service.create_session("agent", "user", session)
+        cases = [
+            ("user_message", {"text": "start"}, {}, {}),
+            ("item.updated", {}, envelope, {}),
+            ("item.updated", {}, {**envelope, "audit": "keep"}, {}),
+            ("item.updated", {}, envelope, {"counter": 1}),
+            ("item.updated", {"text": "keep"}, envelope, {}),
+            ("item.updated", {}, {}, {}),
+            ("item.completed", {}, envelope, {}),
+            ("item.updated", {}, envelope, {}),
+            ("assistant_message", {"text": "end"}, {}, {}),
+        ]
+        for kind, extra, meta, delta in cases:
+            frame = {"schema_version": 2, "event_type": kind, "item_kind": "message"}
+            body = {"runtime_event": frame, **extra} if kind.startswith("item.") else extra
+            await service.append_event(session, SessionEvent(
+                id=uuid.uuid4().hex, event_type=kind, content=body, invocation_id="turn",
+                metadata=meta, state_delta=delta,
+            ))
+        original = await service.get_events(session)
+        sparse = await read_model_history(service, session)
+        assert [r.seq_id for r in sparse] == [1, 3, 4, 5, 6, 7, 9]
+        assert sparse[1].metadata["audit"] == "keep" and sparse[2].state_delta == {"counter": 1}
+        assert [r.seq_id for r in await read_model_history(service, session, after_seq_id=6)] == [7, 9]
+        assert len(original) == 9 and await service.get_events(session) == original
+    finally:
+        await service.delete_session(session)
+        await service.aclose()

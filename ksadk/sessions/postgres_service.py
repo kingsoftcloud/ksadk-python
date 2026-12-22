@@ -1029,6 +1029,26 @@ class PostgresSessionService(
                     WHERE {where_clause}
                     ORDER BY seq_id ASC
                 """
+                if model_history:
+                    # Filter *after* the model projection. Empty streaming deltas
+                    # carry no prompt or compaction data. Keep every other fact,
+                    # including any extra metadata, state change or legacy row.
+                    # OFFSET 0 prevents evaluating the JSON projection twice.
+                    query = f"""
+                        SELECT * FROM ({query} OFFSET 0) AS projected
+                        WHERE (
+                            event_type = 'item.updated'
+                            AND content_json = '{{}}'::jsonb
+                            AND state_delta_json = '{{}}'::jsonb
+                            AND metadata_json @> '{{"ksadk_session_event_envelope":true,"family":"runtime"}}'::jsonb
+                            AND NOT EXISTS (
+                                SELECT 1 FROM jsonb_object_keys(metadata_json) AS key
+                                WHERE key NOT IN ('canonical_event_id', 'family', 'family_version',
+                                    'ksadk_session_event_envelope', 'run_id', 'schema_version')
+                            )
+                        ) IS NOT TRUE
+                        ORDER BY seq_id ASC
+                    """
             bounded = CURRENT_HISTORY_READ_BUDGET.get() is not None
             async with (connection.transaction(isolation="repeatable_read", readonly=True)
                         if bounded else nullcontext()):
