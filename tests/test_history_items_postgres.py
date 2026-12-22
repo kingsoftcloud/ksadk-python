@@ -525,3 +525,48 @@ async def test_model_replay_keeps_positions_without_loading_stream_deltas_or_int
     finally:
         await service.delete_session(session)
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_history_scales_compact_cursor_without_losing_events(monkeypatch):
+    from asyncpg.cursor import Cursor
+    from ksadk.sessions.model_history import read_model_history
+
+    service = PostgresSessionService(
+        dsn=os.environ["KSADK_TEST_POSTGRES_DSN"], namespace=f"replay_{uuid.uuid4().hex}",
+    )
+    session = "compact-history"
+    sizes = []
+    fetch = Cursor.fetch
+
+    async def observed(cursor, n, **kwargs):
+        sizes.append(n)
+        return await fetch(cursor, n, **kwargs)
+
+    try:
+        await service.create_session("agent", "user", session)
+        async with service._connection(write=True) as connection:
+            await connection.execute(f"""
+                INSERT INTO {KSADK_PG_EVENTS_TABLE}
+                    (namespace, session_id, id, author, event_type, content_json,
+                     timestamp, seq_id, invocation_id)
+                SELECT $1, $2, 'e-' || n, 'assistant', 'item.updated',
+                       jsonb_build_object('runtime_event', jsonb_build_object(
+                           'schema_version', 2, 'event_type', 'item.updated',
+                           'item_kind', 'message', 'update', 'delta')),
+                       n, n, 'long-run'
+                FROM generate_series(1, 8192) AS n
+            """, service.namespace, session)
+        monkeypatch.setattr(Cursor, "fetch", observed)
+        rows = await read_model_history(service, session)
+        assert [row.seq_id for row in rows] == list(range(1, 8193))
+        assert all(row.content == {} for row in rows)
+        assert 0 < len(sizes) < 40, len(sizes)
+        assert max(sizes) <= 512
+        sizes.clear()
+        original = await service.get_events(session, after_seq_id=7999)
+        assert original[-1].content["runtime_event"]["update"] == "delta"
+        assert max(sizes) <= 64
+    finally:
+        await service.delete_session(session)
+        await service.aclose()

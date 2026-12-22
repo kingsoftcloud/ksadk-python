@@ -108,7 +108,9 @@ class _TimedConnection:
             self._connection, seconds, self._cleanup_seconds,
         )
 
-    async def fetch_replay(self, query: str, *args: Any, batch_size: int = 32) -> Any:
+    async def fetch_replay(
+        self, query: str, *args: Any, batch_size: int = 32, max_batch_size: int = 64,
+    ) -> Any:
         """Fetch complete replay through a fixed cursor with bounded commands.
 
         Full context can exceed a history page's per-command SQL budget in
@@ -148,7 +150,7 @@ class _TimedConnection:
                     time_rows = max(1, int(
                         batch_size * (self._replay_sql_seconds * 0.5) / max(0.001, elapsed)
                     ))
-                    batch_size = min(64, batch_size * 2, byte_rows, time_rows)
+                    batch_size = min(max_batch_size, batch_size * 2, byte_rows, time_rows)
 
     async def fetch_history_page(
         self, query: str, *args: Any, batch_size: int = 8,
@@ -1050,7 +1052,12 @@ class PostgresSessionService(
                 if bounded:
                     rows = await connection.fetch_history_page(query, *params, estimated_bytes=body_bytes)
                 elif model_history and limit is None:
-                    rows = await connection.fetch_replay(query, *params, batch_size=128)
+                    # Projected deltas are small. A 64-row ceiling makes large
+                    # sessions spend their replay deadline on cursor round trips.
+                    # Retain byte/time backoff and the same snapshot and deadline.
+                    rows = await connection.fetch_replay(
+                        query, *params, batch_size=128, max_batch_size=512,
+                    )
                 else:
                     fetch = connection.fetch_replay if limit is None else connection.fetch
                     rows = await fetch(query, *params)
