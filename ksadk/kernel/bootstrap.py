@@ -41,10 +41,9 @@ from ksadk.kernel.contract_fingerprints import (
 from ksadk.kernel.contracts import RuntimeCapabilityMatrix
 from ksadk.kernel.control import AgentKernel, default_capability_matrix
 from ksadk.kernel.errors import InvalidCommandError, StaleFenceError
-from ksadk.kernel.recovery import RecoveryCoordinator
+from ksadk.kernel.recovery import RecoveryCoordinator, is_checkpointed_native_wait
 from ksadk.kernel.runtime_config import AgentKernelRuntimeConfig
 from ksadk.kernel.runtime_identity import runtime_identity
-from ksadk.kernel.state import RunState
 from ksadk.kernel.store import AgentKernelStore
 from ksadk.kernel.worker import AgentKernelWorker
 from ksadk.runtime.adapter import RuntimeAdapter
@@ -523,15 +522,7 @@ class AgentKernelRuntime:
                     and execution.stream_guard.activation_id == lease.activation_id
                     and execution.stream_guard.fencing_token == lease.fencing_token
                 )
-                # A native prompt drains its stream while the checkpoint still
-                # owns the wait. A poll timeout is not evidence of a lost run.
-                # Reattach on takeover, never resubmit an unconfirmed answer.
-                handle = (
-                    active.metadata.get("handle")
-                    if active is not None and active.state is RunState.WAITING else None
-                )
-                native = handle.get("native_ref") if isinstance(handle, dict) else None
-                native_wait = isinstance(native, dict) and bool(native.get("native_waits"))
+                native_wait = is_checkpointed_native_wait(active)
                 took_over = native_wait and (took_over or execution is None)
                 if not native_wait and not live_owner:
                     await self.recovery.settle_interrupted(

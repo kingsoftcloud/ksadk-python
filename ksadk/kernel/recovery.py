@@ -58,6 +58,15 @@ class RecoveryReport:
     written_events: list[RuntimeEvent] = field(default_factory=list)
 
 
+def is_checkpointed_native_wait(run: RunRecord | None) -> bool:
+    """A native wait outlives its stream. A poll timeout does not cancel it."""
+    if run is None or run.state is not RunState.WAITING:
+        return False
+    handle = run.metadata.get("handle")
+    native = handle.get("native_ref") if isinstance(handle, dict) else None
+    return isinstance(native, dict) and bool(native.get("native_waits"))
+
+
 def _durable_handle_digest(handle_dump: dict) -> str | None:
     """durable handle 行携带的 digest；缺失/形状不符返回 None。"""
 
