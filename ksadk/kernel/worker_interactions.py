@@ -267,7 +267,11 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
 
         from ksadk.kernel.feedback import FeedbackTarget
 
-        feedback = FeedbackTarget(run.run_id, run.metadata.get("hosted_agui_feedback") is True)
+        feedback = FeedbackTarget(
+            run.run_id,
+            run.metadata.get("hosted_agui_feedback") is True
+            or run.metadata.get("hosted_responses_feedback") is True,
+        )
         runtime_store = None
         recovery_reconciler = None
         if self._session_events is not None:

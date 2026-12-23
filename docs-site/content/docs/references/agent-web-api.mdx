@@ -689,6 +689,8 @@ Authorization: Bearer <API_KEY>
 
 ## 消息反馈
 
+托管 LangGraph 的 RunAgent 文字及附件请求，以成功后最终助手消息的 `ResponseId` 或对应事件的 `Metadata.response_id` 为准。AG-UI 可从成功终帧读取 `metadata.response_id`。恢复、刷新或翻页后仍按原回复关联，已有 ID 保持有效。没有明确的反馈 ID 时隐藏按钮，不用请求 ID、会话 ID 或相邻消息推断。
+
 ### 读取消息反馈
 
 `POST /agentengine/api/v1/GetResponseFeedback`

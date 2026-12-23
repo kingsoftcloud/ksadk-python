@@ -71,3 +71,45 @@ async def test_real_worker_uses_persisted_seq_and_history_recovers_across_pages(
     await annotate_feedback([row], service, "s1", last.seq)
     assert row["Metadata"]["response_id"] == last.run_id
     assert project_session_messages([row], session_id="s1")[0]["ResponseId"] == last.run_id
+
+
+@pytest.mark.parametrize(
+    ("source", "owner", "attachment", "expected"),
+    [
+        ("responses", True, False, True),
+        ("responses", False, False, False),
+        ("agui", True, True, True),  # RunAgent attachment preparation uses this internal source.
+        ("agui", True, False, False),  # Native AG-UI must still carry its admission digest.
+        ("agui", False, True, False),
+        ("system", True, True, False),
+    ],
+)
+async def test_runagent_feedback_requires_hosted_chat(source, owner, attachment, expected):
+    from ksadk.kernel.worker import AgentKernelWorker
+
+    class Adapter(FakeAdapter):
+        async def stream(self, handle):
+            yield answer(0)
+            yield done(seq=0)
+
+    adapter = Adapter()
+    adapter.runtime.runtime_type = "langgraph"
+    stack = await kernel_stack(adapter=adapter)
+    lease = await stack.lease()
+    payload = {"content": "hello"}
+    if owner:
+        payload["invocation_identity"] = {
+            "identity_namespace": "kscloud-iam", "tenant_id": "test-tenant",
+            "subject_type": "user", "subject_id": "test-user",
+        }
+    if attachment:
+        payload.update(content=[{"type": "input_file", "file_id": "example"}],
+                       runtime_options={"conversation": {}})
+    cmd = command(payload=payload).model_copy(update={"source": ControlSource(kind=source, ref="test")})
+    await stack.kernel.submit(cmd, permit=stack.permit("enqueue"))
+    worker = AgentKernelWorker(stack.store, adapter_factory=lambda: adapter, session_events=stack.events)
+    result = await worker.run_once(AGENT, lease)
+    assert result.outcome == "completed"
+    rows = await RuntimeEventStore(stack.events, session_id="s1").list("s1", run_id=result.run_id)
+    item, last = rows[-2:]
+    assert feedback_target(last.model_dump(), last.seq) == (item.seq if expected else None)

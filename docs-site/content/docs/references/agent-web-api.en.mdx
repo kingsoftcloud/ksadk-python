@@ -689,6 +689,8 @@ Authorization: Bearer <API_KEY>
 
 ## Feedback
 
+For hosted LangGraph RunAgent requests with text or attachments, use the final successful assistant message's `ResponseId` or the corresponding event's `Metadata.response_id`. For AG-UI, read `metadata.response_id` from the successful terminal frame. Preserve this association across resume, refresh and pagination. Existing IDs remain valid. Hide rating controls when the ID is absent. Never infer it from request IDs, session IDs or adjacent messages.
+
 ### Get response feedback
 
 `POST /agentengine/api/v1/GetResponseFeedback`

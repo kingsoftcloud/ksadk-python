@@ -1,4 +1,4 @@
-"""Bind hosted AG-UI feedback to one durable, public assistant snapshot."""
+"""Bind hosted chat feedback to one durable, public assistant snapshot."""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ class FeedbackTarget:
         else:
             seq = max((n for n, _, root in self._answers.values() if root), default=None)
         if seq is None:
-            logger.debug("No public completed assistant text for AG-UI feedback")
+            logger.debug("No public completed assistant text for hosted feedback")
             return event
         metadata = {**event.source.metadata, _KEY: {"version": 1, "assistant_seq": seq}}
         return event.model_copy(update={"source": event.source.model_copy(update={"metadata": metadata})})

@@ -27,9 +27,27 @@ def is_langgraph_chat(command, runtime_type):
     return kind == "studio" and isinstance(payload.get("invocation_identity"), Mapping)
 
 
+def is_hosted_responses_chat(command, runtime_type, options):
+    """Recognize the Server's signed chat envelope, never user-supplied metadata."""
+    if not is_langgraph_chat(command, runtime_type) or "ag-ui" in options:
+        return False
+    identity = command.payload.get("invocation_identity")
+    if not isinstance(identity, Mapping) or not identity:
+        return False
+    # The Server also uses the agui source for RunAgent attachment preparation.
+    return command.source.kind == "responses" or (
+        command.source.kind == "agui" and isinstance(options.get("conversation"), Mapping)
+        and _has_attachment(command)
+    )
+
+
 def is_responses_attachment_turn(command):
+    return command.source.kind == "responses" and _has_attachment(command)
+
+
+def _has_attachment(command):
     content = command.payload.get("content")
-    return command.source.kind == "responses" and is_user_content_blocks(content) and any(
+    return is_user_content_blocks(content) and any(
         row.get("type") in ("input_image", "image_url", "input_file") for row in content
     )
 

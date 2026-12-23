@@ -533,7 +533,9 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                 )
             return previous.run_id
         adapter = self._adapter_factory()
-        from ksadk.kernel.conversation_input import conversation_input, validate_chat_enqueue
+        from ksadk.kernel.conversation_input import (
+            conversation_input, is_hosted_responses_chat, validate_chat_enqueue,
+        )
 
         validate_chat_enqueue(command, adapter.runtime.runtime_type)
         runtime_options = command.payload.get("runtime_options")
@@ -560,6 +562,9 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                     else "flat-v1"
                 ),
                 **({"execution_grant_id": grant_id} if grant_id else {}),
+                **({"hosted_responses_feedback": True} if is_hosted_responses_chat(
+                    command, adapter.runtime.runtime_type, runtime_options,
+                ) else {}),
                 **({"hosted_agui_feedback": True} if (
                     command.source.kind == "agui" and isinstance(agui, Mapping)
                     and isinstance(agui.get("request_digest"), str) and agui["request_digest"]
