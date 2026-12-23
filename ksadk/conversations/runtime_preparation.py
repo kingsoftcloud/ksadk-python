@@ -97,7 +97,7 @@ def _langgraph_model_context(
         if event.invocation_id != invocation_id
         or canonical_event_type(event.event_type) == "context_checkpoint"
     ]
-    history = build_history_from_events(previous)
+    history = build_history_from_events(previous, preserve_user_turns=True)
     checkpoints = [
         event
         for event in previous

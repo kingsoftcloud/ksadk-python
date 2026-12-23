@@ -114,6 +114,40 @@ def _receipt_count(rows: list) -> int:
     return sum(str(row.get("content", "")).startswith("[tool_result]") for row in rows)
 
 
+def _without_joined_projection(native: list, missing: list[tuple[list, list]]) -> list:
+    """Drop only exact legacy text replays of two missing, distinct inputs.
+
+    Old projections joined a stranded question to its successor and appended
+    this unmarked block to the preceding native turn on every new request.
+    Never discard native tool calls, rich content or application metadata.
+    """
+    if len(missing) < 2:
+        return native
+    stranded, following = missing[-1][1], missing[-2][1]
+    if [m.type for m in stranded] != ["human"] or len(following) < 2:
+        return native
+    if following[0].type != "human" or any(m.type != "ai" for m in following[1:]):
+        return native
+    expected = [("human", stranded[0].text + "\n" + following[0].text)]
+    expected.extend(("ai", m.content) for m in following[1:])
+    end = len(native)
+    while end >= len(expected):
+        block = native[end - len(expected) : end]
+        if any(
+            m.response_metadata
+            or m.additional_kwargs
+            or m.name
+            or getattr(m, "tool_calls", None)
+            or getattr(m, "invalid_tool_calls", None)
+            or getattr(m, "usage_metadata", None)
+            or (m.type, m.content) != signature
+            for m, signature in zip(block, expected)
+        ):
+            break
+        end -= len(expected)
+    return native[:end]
+
+
 def _split_unmarked_replies(native: list, rows: list, missing: list[tuple[list, list]]) -> list:
     """Recover native replies that lost their input marker, newest first.
 
@@ -125,6 +159,7 @@ def _split_unmarked_replies(native: list, rows: list, missing: list[tuple[list, 
     def reply_texts(messages):
         return [m.text.strip() for m in messages if m.type == "ai"]
 
+    native = _without_joined_projection(native, missing)
     answers = [i for i, m in enumerate(native) if m.type == "ai" and not m.tool_calls]
     own = reply_texts(text_history(rows))
     pending = [reply_texts(messages) for _, messages in missing]
