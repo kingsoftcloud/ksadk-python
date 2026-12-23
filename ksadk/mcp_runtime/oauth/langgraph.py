@@ -278,6 +278,13 @@ async def _tool_session(config_id, request_key, credential):
             if isinstance(exc, BaseExceptionGroup) and exc.subgroup(
                 (GraphInterrupt, MCPToolOutcomeUnknown)
             ):
+                # MCP task groups can wrap a replayed dispatch claim on exit.
+                # Keep its typed outcome without dropping concurrent failures.
+                cause = exc
+                while isinstance(cause, BaseExceptionGroup) and len(cause.exceptions) == 1:
+                    cause = cause.exceptions[0]
+                if isinstance(cause, MCPToolOutcomeUnknown):
+                    raise cause from None
                 raise
             if completed:
                 # Session teardown cannot invalidate an already recorded reply.

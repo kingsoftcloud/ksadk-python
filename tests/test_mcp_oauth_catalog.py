@@ -114,6 +114,22 @@ async def test_restored_tool_returns_durable_result_without_dispatch(authorized)
     authorized.extension.finish_dispatch.assert_not_awaited()
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_replayed_unknown_claim_survives_transport_task_groups(authorized, mixed):
+    from ksadk.mcp_runtime.oauth.client import MCPToolOutcomeUnknown
+
+    unknown = MCPToolOutcomeUnknown("MCP_TOOL_OUTCOME_UNKNOWN")
+    nested = ExceptionGroup("session", [unknown])
+    errors = [nested, OSError("other failure")] if mixed else [nested]
+    group = ExceptionGroup("transport", errors)
+    authorized.extension.claim_dispatch.side_effect = group
+    with pytest.raises(ExceptionGroup if mixed else MCPToolOutcomeUnknown) as caught:
+        await call_mcp_tool("cloud", "CallApi", {"query": "q"}, request_key="call")
+    assert caught.value is (group if mixed else unknown)
+    authorized.session.call_tool.assert_not_awaited()
+    authorized.extension.release_declined_dispatch.assert_not_awaited()
+
+
 async def test_lost_dispatch_receipt_is_not_returned_as_a_retryable_error(authorized):
     from ksadk.mcp_runtime.oauth.client import MCPToolOutcomeUnknown
 
