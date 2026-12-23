@@ -11,6 +11,82 @@ from tests.agui.test_kernel_native_input import body, first_wait, stack, until
 from tests.interaction.test_native_confirmation_pipeline import State
 
 
+async def _timeout_one_waiting_poll(runtime, record, monkeypatch):
+    """Fail a scheduler read after the native stream has drained."""
+    lookup = runtime.kernel_store.find_active_run
+    failed = asyncio.Event()
+
+    async def timeout_once(*args, **kwargs):
+        if not failed.is_set() and (
+            asyncio.current_task() is runtime._session_tasks.get(record.session_id)
+        ):
+            failed.set()
+            raise TimeoutError("session poll")
+        return await lookup(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.kernel_store, "find_active_run", timeout_once)
+        async with asyncio.timeout(8):
+            await failed.wait()
+            while record.session_id not in runtime._session_retry_after:
+                await asyncio.sleep(0.01)
+            while record.session_id in runtime._session_retry_after:
+                await asyncio.sleep(0.01)
+    run = await runtime.kernel_store.load_run(record.run_id)
+    assert run.state is RunState.WAITING
+
+
+async def test_poll_timeout_preserves_wait_and_allows_exactly_one_answer(tmp_path, monkeypatch):
+    before, tools = [], []
+    async with stack(tmp_path, monkeypatch, before, tools) as s:
+        record = await first_wait(s)
+        await _timeout_one_waiting_poll(s.runtime, record, monkeypatch)
+        assert (await s.runtime.kernel_store.get(record.interaction_id)).status == "pending"
+        path = "/agentengine/api/v1/SubmitInteraction"
+        assert (await s.client.post(path, json=body(record, 0))).status_code == 202
+
+        async def completed():
+            return (await s.runtime.kernel_store.load_run(record.run_id)).state is RunState.COMPLETED
+
+        await until(completed)
+        assert (await s.client.post(path, json=body(record, 0))).status_code == 200
+        assert (await s.runtime.kernel_store.get(record.interaction_id)).status == "resolved"
+        assert before == [1] and tools == [0]
+
+
+async def test_poll_timeout_after_restart_keeps_second_wait_distinct(tmp_path, monkeypatch):
+    before, tools = [], []
+    path = "/agentengine/api/v1/SubmitInteraction"
+    async with stack(tmp_path, monkeypatch, before, tools, sequential=True) as s:
+        first = await first_wait(s)
+        assert (await s.client.post(path, json=body(first, 7))).status_code == 202
+
+        async def next_wait():
+            pending = await s.runtime.kernel_store.list_pending_interactions("local", "thread-1")
+            return (
+                len(pending) == 1 and pending[0].interaction_id != first.interaction_id
+                and s.runtime.worker.execution_for(first.run_id).stream_task.done()
+            )
+
+        await until(next_wait)
+        second, = await s.runtime.kernel_store.list_pending_interactions("local", "thread-1")
+
+    async with stack(tmp_path, monkeypatch, before, tools, sequential=True) as s:
+        async def attached():
+            return s.runtime.worker.execution_for(second.run_id) is not None
+
+        await until(attached)
+        await _timeout_one_waiting_poll(s.runtime, second, monkeypatch)
+        assert before == [1] and not tools
+        assert (await s.client.post(path, json=body(second, 9, "second"))).status_code == 202
+
+        async def completed():
+            return (await s.runtime.kernel_store.load_run(first.run_id)).state is RunState.COMPLETED
+
+        await until(completed)
+        assert tools == [9] and before == [1]
+
+
 @pytest.mark.parametrize("after_resolution", [False, True])
 async def test_shutdown_and_restore_preserve_unknown_consumption_without_start_replay(
     tmp_path,
@@ -70,6 +146,7 @@ async def test_shutdown_and_restore_preserve_unknown_consumption_without_start_r
             )
 
         await until(recovered)
+        await _timeout_one_waiting_poll(s.runtime, record, monkeypatch)
         assert before == [1] and tools == [0]
         current = await s.runtime.kernel_store.get(record.interaction_id)
         assert current.status == ("resolved" if after_resolution else "resolving")
