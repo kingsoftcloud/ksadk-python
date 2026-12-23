@@ -55,9 +55,9 @@ class CheckpointCommitUnknown(RuntimeError):
         self.thread_id = thread_id
         self.checkpoint_id = checkpoint_id
         self.operation = operation
-        super().__init__(
-            f"{operation} commit outcome unknown for thread={thread_id} checkpoint={checkpoint_id}"
-        )
+        # The adapters serialize str(exc) into durable, user-visible run errors.
+        # Keep identifiers on the exception for reconciliation, never in its text.
+        super().__init__("无法确认会话状态是否已保存，请先核对执行结果，避免重复操作。")
 
 
 def _read_statement_timeout(exc: BaseException | None) -> bool:

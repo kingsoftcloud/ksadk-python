@@ -819,3 +819,14 @@ async def test_checkpoint_timeout_retry_limits_and_cancellation(postgres_dsn: st
         assert calls == 1
     finally:
         await pool.close()
+
+
+@pytest.mark.parametrize("operation", ["aput", "aput_writes", "adelete_thread"])
+def test_checkpoint_unknown_keeps_ids_out_of_public_failure(operation: str) -> None:
+    error = CheckpointCommitUnknown("private-thread", "private-checkpoint", operation)
+    assert error.thread_id == "private-thread"
+    assert error.checkpoint_id == "private-checkpoint"
+    assert error.operation == operation
+    assert "无法确认" in str(error)
+    assert "private-" not in str(error)
+    assert "private-" not in repr(error)
