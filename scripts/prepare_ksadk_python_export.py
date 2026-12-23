@@ -218,6 +218,7 @@ PUBLIC_TEST_FILES = {
     "tests/kernel/test_scheduler_metadata_postgres.py",
     "tests/kernel/test_session_quarantine.py",
     "tests/kernel/test_worker.py",
+    "tests/kernel/test_agui_feedback.py",
     "tests/kernel/test_public_run_cancellation.py",
     "tests/kernel/test_sqlite_store.py",
     "tests/packaging/test_alias_distribution.py",

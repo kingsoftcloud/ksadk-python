@@ -397,6 +397,7 @@ PUBLIC_TEST_TARGETS += tests/agui/test_interaction_rejection_subscription.py
 PUBLIC_TEST_TARGETS += tests/agui/test_local_approval_recovery.py
 PUBLIC_TEST_TARGETS += tests/cli/test_cmd_studio.py tests/acp tests/agui/test_attachment_input.py tests/agui/test_langgraph_chat_input.py
 PUBLIC_TEST_TARGETS += tests/agui/test_terminal_outcomes.py
+PUBLIC_TEST_TARGETS += tests/agui/test_hosted_admission.py tests/kernel/test_agui_feedback.py
 PUBLIC_TEST_TARGETS += tests/agui/test_text_snapshot_projection.py
 PUBLIC_TEST_TARGETS += tests/conversations/test_plan_projection.py tests/conversations/test_attachment_ownership.py
 PUBLIC_TEST_TARGETS += tests/interaction/test_provider_dispatch.py
