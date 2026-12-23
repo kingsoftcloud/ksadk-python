@@ -81,6 +81,10 @@ async def test_real_worker_uses_persisted_seq_and_history_recovers_across_pages(
         ("agui", True, True, True),  # RunAgent attachment preparation uses this internal source.
         ("agui", True, False, False),  # Native AG-UI must still carry its admission digest.
         ("agui", False, True, False),
+        ("agui", True, "user", True),
+        ("agui", False, "user", False),
+        ("agui", True, "assistant", False),
+        ("agui", True, "history", False),
         ("system", True, True, False),
     ],
 )
@@ -105,7 +109,18 @@ async def test_runagent_feedback_requires_hosted_chat(source, owner, attachment,
     if attachment:
         payload.update(content=[{"type": "input_file", "file_id": "example"}],
                        runtime_options={"conversation": {}})
+    if isinstance(attachment, str):
+        blocks = [{"type": "input_text", "text": "review"}, *payload["content"]]
+        if attachment == "history":
+            payload["content"] = [{"role": "user", "content": blocks}, {"role": "user", "content": "next"}]
+        else:
+            payload["content"] = [{"role": attachment, "content": blocks}]
     cmd = command(payload=payload).model_copy(update={"source": ControlSource(kind=source, ref="test")})
+    from ksadk.kernel.conversation_input import is_hosted_responses_chat
+
+    assert is_hosted_responses_chat(cmd, "langgraph", payload.get("runtime_options", {})) is expected
+    if attachment == "assistant":  # Invalid chat input must not start a worker.
+        return
     await stack.kernel.submit(cmd, permit=stack.permit("enqueue"))
     worker = AgentKernelWorker(stack.store, adapter_factory=lambda: adapter, session_events=stack.events)
     result = await worker.run_once(AGENT, lease)

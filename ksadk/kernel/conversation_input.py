@@ -35,18 +35,24 @@ def is_hosted_responses_chat(command, runtime_type, options):
     if not isinstance(identity, Mapping) or not identity:
         return False
     # The Server also uses the agui source for RunAgent attachment preparation.
-    return command.source.kind == "responses" or (
-        command.source.kind == "agui" and isinstance(options.get("conversation"), Mapping)
-        and _has_attachment(command)
-    )
+    if command.source.kind == "responses":
+        return True
+    if command.source.kind != "agui" or not isinstance(options.get("conversation"), Mapping):
+        return False
+    content = command.payload.get("content")
+    # Hosted RunAgent wraps the prepared blocks in a single user message.
+    # Never search older turns or infer a target from a non-user message.
+    if (isinstance(content, list) and len(content) == 1
+            and isinstance(content[0], Mapping) and content[0].get("role") == "user"):
+        content = content[0].get("content")
+    return _has_attachment(content)
 
 
 def is_responses_attachment_turn(command):
-    return command.source.kind == "responses" and _has_attachment(command)
+    return command.source.kind == "responses" and _has_attachment(command.payload.get("content"))
 
 
-def _has_attachment(command):
-    content = command.payload.get("content")
+def _has_attachment(content):
     return is_user_content_blocks(content) and any(
         row.get("type") in ("input_image", "image_url", "input_file") for row in content
     )
