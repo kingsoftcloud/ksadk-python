@@ -227,6 +227,23 @@ curl -sS -X POST https://<public-endpoint>/agentengine/api/v1/ListSessionEvents 
 Public API clients should still prefer the OpenAI-compatible `/v1/*` routes unless
 they integrate the hosted UI list surface directly.
 
+### Read the trace reference for one turn
+
+A session can contain several runs. Use the Kernel's persisted `run_id` to find the root
+`run.completed` event for the turn. With `RunnerRuntimeAdapter`, the reference comes from
+the turn's OpenTelemetry conversation span. Its `trace_id` and `root_span_id` are nonzero
+hexadecimal strings of 32 and 16 characters respectively.
+
+| Read path | How to select the turn | Reference |
+| --- | --- | --- |
+| Live `SubscribeSessionEvents` stream | Match the `run_id` and root `run.completed` event in the target session. | `source.metadata.trace_ref` |
+| `ListSessionEvents` after a disconnect | Pass the original `AgentId`, `SessionId` and `EventTypes=["run.completed"]`. Direct SDK callers can filter by `InvocationId=run_id`. When querying through AgentEngine, check both `InvocationId` and `Content.runtime_event.run_id`. | `Content.runtime_event.source.metadata.trace_ref` |
+
+Both paths use the existing session permissions and tracing configuration. Older events,
+unrecorded spans and invalid IDs can leave a successful run without a `trace_ref`. Do not
+substitute a reference from another turn or child task. A reference does not guarantee
+that the observability backend received all spans.
+
 ## Event Projection
 
 The runtime does not send every stored event back to the model verbatim. It uses
