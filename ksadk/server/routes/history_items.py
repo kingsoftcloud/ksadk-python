@@ -11,6 +11,7 @@ from ksadk.sessions.base import SessionEventQuery
 from ksadk.sessions.errors import HistoryReloadRequired
 from ksadk.sessions.history_tool_refs import DeferredToolEvent, tool_facts, tool_ref
 
+from .history_feedback import annotate_feedback
 from .projection import _event_to_action_payload
 
 
@@ -191,6 +192,7 @@ async def read_item_page(request, service, epoch, newest_seq, tenant_id):
             if ref:
                 item["ToolRef"] = ref
         candidates.append(item)
+    await annotate_feedback([item["Event"] for item in candidates], service, request.SessionId, snapshot)
     annotations = await item_input_annotations(
         [item["Event"] for item in candidates], runtime=get_agent_kernel_runtime(),
         session_id=request.SessionId, tenant_id=tenant_id,

@@ -536,6 +536,10 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
         from ksadk.kernel.conversation_input import conversation_input, validate_chat_enqueue
 
         validate_chat_enqueue(command, adapter.runtime.runtime_type)
+        runtime_options = command.payload.get("runtime_options")
+        if not isinstance(runtime_options, Mapping):
+            runtime_options = {}
+        agui = runtime_options.get("ag-ui")
         pending = RunRecord(
             run_id=run_id,
             agent_instance_id=command.agent_instance_id,
@@ -556,6 +560,10 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                     else "flat-v1"
                 ),
                 **({"execution_grant_id": grant_id} if grant_id else {}),
+                **({"hosted_agui_feedback": True} if (
+                    command.source.kind == "agui" and isinstance(agui, Mapping)
+                    and isinstance(agui.get("request_digest"), str) and agui["request_digest"]
+                ) else {}),
                 "source_kind": command.source.kind,
                 "source_ref": command.source.ref,
                 "correlation_id": command.correlation_id,
@@ -569,9 +577,6 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
         # leave a PENDING run that makes the next attempt look uncertain.
         created = await self._store.save_run_transition(pending, expected_fence=fence)
         defaults = self._start_request_defaults
-        runtime_options = command.payload.get("runtime_options")
-        if not isinstance(runtime_options, Mapping):
-            runtime_options = {}
         default_model = str(defaults["model"]) if defaults.get("model") is not None else None
         requested_model = str(runtime_options.get("model") or "").strip()
         allowed_models = {

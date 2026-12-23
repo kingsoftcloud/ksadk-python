@@ -61,6 +61,7 @@ class _WireState:
     text_started: bool = False
     reasoning_open: bool = False
     terminal: bool = False
+    feedback_response_id: str | None = None
     text_content: str = ""
     text_items: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     reasoning_content: str = ""

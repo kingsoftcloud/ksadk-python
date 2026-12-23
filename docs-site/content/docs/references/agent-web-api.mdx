@@ -893,6 +893,18 @@ AG-UI 不可用时，应按初始化声明选择允许的聊天传输；不能�
 | EventId / TraceId / RootSpanId | 关联事件和调用链 |
 | CreatedAt / UpdatedAt | 创建和更新时间 |
 
+#### 托管 AG-UI 文本回复
+
+使用支持反馈关联的托管服务和 SDK 时，只在当前会话、本次请求的成功终帧读取反馈 ID。以下为精简示例。
+
+```json
+{"type":"RUN_FINISHED","threadId":"session-example","runId":"wire-example","outcome":{"type":"success"},"metadata":{"response_id":"response-example"},"Metadata":{"response_id":"response-example"}}
+```
+
+请将标准字段 `metadata.response_id` 原样保存到对应的最终助手消息，作为增改、查询和删除反馈时的 `ResponseId`。兼容字段 `Metadata.response_id` 供直接读 SSE 的现有客户端使用。刷新后用历史消息上的 `ResponseId`。不要用请求的 `runId`、用户消息 ID 或时间戳代替。
+
+旧版、独立本地服务、等待审批、失败、取消或没有可评分文本时，ID 可能缺失。此时隐藏按钮。恢复成功后只关联最终答复。仅收到业务码 `409` 且 `ReasonCode` 为 `FEEDBACK_TARGET_PENDING` 时，提示用户稍后在原消息上重试同一笔反馈。不要重发聊天请求。
+
 ## SSE 使用约定
 
 使用支持增量读取的 HTTP 客户端，按空行拆分 SSE 帧，不按一次网络读取对应一个 JSON 对象。冒号开头的帧为心跳注释。SubscribeRunEvents 的 data 为事件对象，接收到 `[DONE]` 后本轮订阅结束。RunAgent 的非 Kernel 分支按 ApiFormat 返回兼容事件；Kernel 分支使用具名 Responses 事件，例如 response.completed、response.failed、response.canceled。交互等待也可能返回 response.incomplete 并关闭前台流，不能把连接关闭一律视为成功。AG-UI 按 AG-UI 协议解析。

@@ -123,6 +123,7 @@ class AGUIKernelMixin:
         )
         try:
             from ksadk.agui.hosted import observe
+            from ksadk.kernel.feedback import feedback_target, without_feedback
 
             stream = (await observe(self, input, admission) if admission is not None
                       else await self._local_kernel_stream(input))
@@ -225,6 +226,11 @@ class AGUIKernelMixin:
                 if envelope.family != "runtime" or envelope.family_version != 2:
                     continue
                 event = parse_runtime_event(envelope.payload)
+                target_seq = None
+                if (admission is not None and event.run_id == target_run == run.handle.run_id
+                        and envelope.run_id == target_run):
+                    target_seq = feedback_target(envelope.payload, envelope.seq)
+                wire.feedback_response_id = target_run if target_seq else None
                 # A trusted AgentBlock renderer requests the durable item lane
                 # on this same response. Ordinary AG-UI clients keep the flat
                 # projection. Never export private items or continuation state.
@@ -236,9 +242,14 @@ class AGUIKernelMixin:
                         and event.source.metadata.get("conversation_visibility",
                             event.source.metadata.get("visibility")) not in {"internal", "hidden"}
                         and not event.source.metadata.get("native_reconciliation_required")):
-                    yield CustomEvent(
-                        name=SESSION_EVENT_NAME, value=envelope.model_dump(mode="json")
-                    )
+                    public = envelope.model_dump(mode="json")
+                    if "ksadk_feedback" in event.source.metadata:
+                        public["payload"] = without_feedback(event).model_dump(mode="json")
+                    if target_seq:
+                        # The item renderer can show several answers for one run.
+                        # Correlate the terminal without exposing private metadata.
+                        public["response_item_seq"] = target_seq
+                    yield CustomEvent(name=SESSION_EVENT_NAME, value=public)
                 if event.source.metadata.get("native_reconciliation_required"):
                     yield RunErrorEvent(
                         message="Submission outcome requires reconciliation before retry",

@@ -532,7 +532,10 @@ async def _project_readable_session_message_page(request, service, invocation_id
     async def project(
         events_to_project: list[SessionEvent],
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        from .history_feedback import annotate_feedback
+
         serialized = [_event_to_action_payload(event) for event in events_to_project]
+        await annotate_feedback(serialized, service, request.SessionId, snapshot_seq)
         from ksadk.kernel.bootstrap import get_agent_kernel_runtime
         from ksadk.kernel.history_projection import project_inbox_inputs
 

@@ -265,6 +265,9 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
             SourceRef,
         )
 
+        from ksadk.kernel.feedback import FeedbackTarget
+
+        feedback = FeedbackTarget(run.run_id, run.metadata.get("hosted_agui_feedback") is True)
         runtime_store = None
         recovery_reconciler = None
         if self._session_events is not None:
@@ -275,9 +278,10 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
             if execution.recovering:
                 from ksadk.kernel.recovery_projection import RecoveryEventReconciler
 
-                recovery_reconciler = RecoveryEventReconciler(
-                    await runtime_store.list(run.session_id, run_id=run.run_id)
-                )
+                history = await runtime_store.list(run.session_id, run_id=run.run_id)
+                for persisted in history:
+                    feedback.observe(persisted)
+                recovery_reconciler = RecoveryEventReconciler(history)
         current_run = run
         terminal_state: RunState | None = None
         last_source: SourceRef | None = None
@@ -372,7 +376,8 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                 recovery_reconciler.accept(event) if recovery_reconciler is not None else (event,)
             )
             for candidate in events_to_append:
-                await runtime_store.append(candidate, guard=guard)
+                persisted = await runtime_store.append(feedback.prepare(candidate), guard=guard)
+                feedback.observe(persisted)
             remember = getattr(execution.adapter, "remember_managed_checkpoint", None)
             if callable(remember):
                 remember(execution.handle, event)
@@ -392,7 +397,8 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
 
         if recovery_reconciler is not None and runtime_store is not None:
             for candidate in recovery_reconciler.flush():
-                await runtime_store.append(candidate, guard=guard)
+                persisted = await runtime_store.append(feedback.prepare(candidate), guard=guard)
+                feedback.observe(persisted)
 
         # ``submit_interaction`` may resolve a live provider while this task is
         # blocked in the framework stream.  It transitions the durable run
@@ -430,7 +436,7 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                     native_run_id=execution.runtime_run_id,
                 )
                 await runtime_store.append(
-                    RunCompleted(
+                    feedback.prepare(RunCompleted(
                         schema_version=2,
                         event_id=f"{current_run.run_id}:kernel-completed",
                         seq=0,
@@ -440,7 +446,7 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                         source=source,
                         status="completed",
                         output_refs=(),
-                    ),
+                    )),
                     guard=guard,
                 )
         if terminal_state is not None:

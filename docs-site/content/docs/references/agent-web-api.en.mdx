@@ -889,6 +889,18 @@ An unknown or unowned snapshot must not replace other messages, tools, or user i
 | EventId / TraceId / RootSpanId | Related event and trace |
 | CreatedAt / UpdatedAt | Creation and update timestamps |
 
+#### Hosted AG-UI text replies
+
+With a compatible hosted service and SDK, read the ID only from the successful terminal event for the active thread and request.
+
+```json
+{"type":"RUN_FINISHED","threadId":"session-example","runId":"wire-example","outcome":{"type":"success"},"metadata":{"response_id":"response-example"},"Metadata":{"response_id":"response-example"}}
+```
+
+Store `metadata.response_id` on the final assistant reply. Pass it unchanged as `ResponseId` when saving, retrieving or deleting feedback. Raw SSE consumers can also use `Metadata.response_id`. After a refresh use the history message's `ResponseId`. Never substitute a wire `runId`, user message ID or timestamp.
+
+Hide rating controls when no ID is present. This includes older versions, local standalone services, pending approvals, errors, cancellations and turns without eligible text. On resume, rate only the successful final reply. If and only if the business code is `409` and `ReasonCode` is `FEEDBACK_TARGET_PENDING`, offer to retry the same feedback on that message later. Do not send the chat request again.
+
 ## SSE conventions
 
 Use an incremental HTTP reader and split frames on blank lines. One network chunk is not one JSON object. Lines beginning with a colon are comments/heartbeats. SubscribeRunEvents data frames contain events and [DONE] ends that subscription. Non-Kernel RunAgent streams follow ApiFormat; Kernel streams use named Responses events such as response.completed, response.failed, and response.canceled. An interaction can produce response.incomplete and close the foreground stream; connection closure is not necessarily success. Parse AG-UI streams according to AG-UI.
