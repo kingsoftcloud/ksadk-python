@@ -189,3 +189,29 @@ def test_postgres_kernel_does_not_hide_explicit_local_conflict(tmp_path, monkeyp
     assert os.environ["KSADK_SESSION_BACKEND"] == backend
     with pytest.raises(RuntimeError, match="KERNEL_SESSION_REQUIRES_POSTGRES"):
         select_kernel_session_storage("postgresql://fixture@platform.example/kernel")
+
+
+def test_adk_default_stm_directory_is_independent_of_session_db(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.delenv("KSADK_ADK_SESSION_PATH", raising=False)
+    session = tmp_path / "custom.sqlite"
+    monkeypatch.setenv("KSADK_SESSION_PATH", str(session))
+    cmd_web.configure_local_runtime_persistence(tmp_path, "adk")
+
+    assert os.environ["KSADK_SESSION_PATH"] == str(session)
+    assert not session.exists()
+    assert os.environ["KSADK_STM_PATH"] == str(tmp_path / ".agentengine/ui/sessions.sqlite")
+    connection = sqlite3.connect(os.environ["KSADK_STM_PATH"])
+    connection.close()
+
+
+def test_adk_does_not_create_explicit_storage_paths(tmp_path, monkeypatch):
+    explicit = tmp_path / "external" / "stm.db"
+    monkeypatch.setenv("KSADK_STM_PATH", str(explicit))
+    monkeypatch.setenv("KSADK_SESSION_PATH", str(tmp_path / "custom.sqlite"))
+    cmd_web.configure_local_runtime_persistence(tmp_path, "adk")
+
+    assert os.environ["KSADK_STM_PATH"] == str(explicit)
+    assert not explicit.parent.exists()
+    assert not (tmp_path / ".agentengine").exists()

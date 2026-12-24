@@ -140,6 +140,13 @@ def _default_project_stm_if_unset(
     if not preserve_session_pg and not any(name in os.environ for name in _STM_ENV_NAMES):
         os.environ["KSADK_STM_BACKEND"] = "sqlite"
         os.environ["KSADK_STM_PATH"] = session_db_path
+        if framework == "adk" and os.getenv("KSADK_SESSION_PATH") and not os.getenv("KSADK_ADK_SESSION_PATH"):
+            # A separate transcript database no longer creates the default ADK directory.
+            try:
+                Path(session_db_path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError:
+                # Keep ADK's existing persistence fallback on read-only projects.
+                print_warn("无法创建默认 ADK 短期记忆目录，当前会话可能无法持久化。")
     if not preserve_session_pg and not explicit_session_env_names.intersection(_SESSION_ENV_NAMES):
         os.environ["KSADK_SESSION_BACKEND"] = "local"
         os.environ["KSADK_SESSION_PATH"] = session_db_path
