@@ -13,7 +13,6 @@ from ksadk.conversations.context import (
     canonical_event_type,
 )
 from ksadk.conversations.model_context import (
-    native_file_input_support,
     normalize_model_metadata,
 )
 from ksadk.conversations.normalize import (
@@ -178,10 +177,7 @@ def _resolve_model_metadata(
     raw = dict(model_metadata) if isinstance(model_metadata, Mapping) else {"id": model or "agent"}
     if model and not str(raw.get("id") or "").strip():
         raw["id"] = model
-    resolved = normalize_model_metadata(raw)
-    if preserve_unknown_file_input and native_file_input_support(raw) is None:
-        resolved["capabilities"].pop("multimodal_input_file", None)
-    return resolved
+    return normalize_model_metadata(raw, preserve_unknown_file_input=preserve_unknown_file_input)
 
 
 def _model_catalog_endpoint(api_base: str) -> str:

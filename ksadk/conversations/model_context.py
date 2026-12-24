@@ -291,7 +291,9 @@ def get_auto_compact_hard_limit_tokens(model_metadata: Mapping[str, Any] | None 
     return get_auto_compact_threshold_tokens(model_metadata)
 
 
-def normalize_model_metadata(raw_model: Mapping[str, Any] | str | None) -> dict[str, Any]:
+def normalize_model_metadata(
+    raw_model: Mapping[str, Any] | str | None, *, preserve_unknown_file_input: bool = False,
+) -> dict[str, Any]:
     """把模型目录统一规范成稳定 shape。
 
     设计目标：
@@ -407,7 +409,12 @@ def normalize_model_metadata(raw_model: Mapping[str, Any] | str | None) -> dict[
     }
     if input_modalities:
         capabilities["multimodal_input_video"] = "video" in input_modalities
-    capabilities["multimodal_input_file"] = native_file_input_support(base) is True
+    file_support = native_file_input_support(base)
+    if preserve_unknown_file_input and file_support is None:
+        # The client may echo this catalog entry back to a self-managed ADK model.
+        capabilities.pop("multimodal_input_file", None)
+    else:
+        capabilities["multimodal_input_file"] = file_support is True
     capabilities["multimodal_input_image"] = supports_native_image_input(base)
     limits = {
         **DEFAULT_MODEL_LIMITS,

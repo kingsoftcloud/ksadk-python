@@ -442,3 +442,28 @@ def test_adk_file_policy_does_not_change_media_handling(tmp_path, mime):
     )
     [part] = message.parts
     assert part.inline_data.mime_type == mime
+
+
+@pytest.mark.asyncio
+async def test_adk_model_catalog_roundtrip_preserves_unspecified_files(monkeypatch):
+    from ksadk.conversations.runtime_metadata import _resolve_runtime_model_metadata
+    from ksadk.server.routes import common, workspace
+
+    monkeypatch.setattr(common, "get_state", lambda: SimpleNamespace(
+        launch_context=SimpleNamespace(runtime_type="adk"),
+    ))
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "legacy")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    bootstrap = common._build_bootstrap_model_payload()
+    [fallback] = (await workspace._build_models_payload())["data"]
+    [catalog, limited] = workspace._normalize_model_catalog_items([
+        "legacy", {"id": "limited", "capabilities": {"multimodal_input_file": False}},
+    ])
+    for source in (bootstrap, fallback, catalog, limited):
+        resolved = await _resolve_runtime_model_metadata(
+            source["id"], model_metadata=source, preserve_unknown_file_input=True,
+        )
+        assert resolved["capabilities"].get("multimodal_input_file") is (
+            False if source is limited else None
+        )

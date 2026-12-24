@@ -185,7 +185,9 @@ def _build_bootstrap_model_payload() -> Optional[dict[str, Any]]:
     if not current_model:
         return None
 
-    payload = dict(normalize_model_metadata({"id": current_model}))
+    payload = normalize_model_metadata(
+        {"id": current_model}, preserve_unknown_file_input=_current_framework() == "adk",
+    )
     payload["source"] = source
     return payload
 
