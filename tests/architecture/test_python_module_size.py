@@ -149,6 +149,27 @@ _LEGACY_OVERSIZED_MAX.update({
 })
 
 
+# Freeze existing violations at their upstream main sizes (acf89f8a).
+_LEGACY_OVERSIZED_MAX.update({
+    "ksadk/builders/code_builder.py": 2538,
+    "ksadk/codex/runtime.py": 1098,
+    "ksadk/harness/service_runtime.py": 1038,
+    "ksadk/kernel/postgres_store.py": 1905,
+    "ksadk/plugins/providers/harness.py": 1030,
+    "ksadk/runners/langgraph_runner.py": 1639,
+    "ksadk/server/factory.py": 1022,
+    "ksadk/server/routes/projection.py": 1207,
+    "ksadk/sessions/in_memory.py": 1073,
+    "ksadk/sessions/postgres_service.py": 2476,
+    "ksadk/sessions/resilient.py": 1528,
+    "ksadk/studio/api.py": 2992,
+    "ksadk/studio/contracts.py": 1425,
+    "ksadk/studio/service.py": 3753,
+    "ksadk/studio/shared_web.py": 2000,
+    "ksadk/tui/loop.py": 1941,
+})
+
+
 def test_production_python_modules_remain_reviewable() -> None:
     root = Path(__file__).parents[2] / "ksadk"
     oversized: list[str] = []

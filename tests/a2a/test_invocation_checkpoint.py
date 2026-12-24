@@ -115,7 +115,8 @@ async def test_process_kill_releases_lease_without_rolling_back_send_receipt():
                 pytest.fail("live worker lost its lease")
         worker.kill()
         await asyncio.wait_for(worker.wait(), 10)
-        async with store.lease(state.handle.scope_id) as lease:
+        # PostgreSQL may still be releasing the dead worker's session lock.
+        async with store.lease(state.handle.scope_id, wait_for_recovery=True) as lease:
             recovered = await lease.load()
             assert recovered.send_entered
             assert recovered.state == {"marker": "committed"}

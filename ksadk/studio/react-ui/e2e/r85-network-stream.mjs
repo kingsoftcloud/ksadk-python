@@ -1,10 +1,16 @@
 // Replay actual network-produced presentation frames with observable pause points.
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
-const frames = JSON.parse(readFileSync(process.env.R85_CONVERSATION_ITEMS, 'utf8'));
+import { sessionEvents, sseFrame } from './r85-network-events.mjs';
+const input = process.env.R85_CONVERSATION_ITEMS;
+const events = sessionEvents(input);
+const frames = JSON.parse(readFileSync(input, 'utf8'));
 const tool = frames.findIndex(f => f.conversationItem.kind === 'tool_call' && f.conversationItem.nativeRef.parentScopeId && f.conversationItem.payload.executionStatus === 'running' && f.conversationItem.payload.tool);
 const child = frames.findIndex(f => f.conversationItem.kind === 'agent' && f.conversationItem.payload.status === 'completed');
 if (tool < 0 || child <= tool) throw Error('Real network frames lack required tool/child pause points');
+const stops = [tool, child].map(index => events.findIndex(event => event.seq === frames[index].seq) + 1);
+if (!stops[0] || stops[1] <= stops[0]) throw Error('Pause points missing from canonical event sequence');
+stops.push(events.length);
 let active;
 createServer((req,res) => {
   res.setHeader('Access-Control-Allow-Origin','*');
@@ -22,10 +28,9 @@ createServer((req,res) => {
 }).listen(Number(process.env.R85_STREAM_PORT || 4196),'127.0.0.1');
 function advance() {
   if (!active) return;
-  const end = [tool+1,child+1,frames.length][active.stage++];
+  const end = stops[active.stage++];
   for (;active.index<end;active.index++) {
-    const frame=frames[active.index];
-    active.res.write(`id: ${frame.seq}\ndata: ${JSON.stringify({conversationItem:frame.conversationItem})}\n\n`);
+    active.res.write(sseFrame(events[active.index]));
   }
-  if (end === frames.length) {active.res.end();active=null;}
+  if (end === events.length) {active.res.end();active=null;}
 }

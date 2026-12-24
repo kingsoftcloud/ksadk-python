@@ -163,7 +163,7 @@ test("actual Studio shell mounts a contributed chat-first workspace; draft and f
     .fill("草稿保留到返回群聊");
   const progress = page.getByRole("button", { name: /查看协作：/ });
   await progress.click();
-  await page.getByRole("button", { name: /展开执行视图/ }).click();
+  await page.getByRole("button", { name: "查看执行详情" }).click();
   await expect(page.locator(".team-graph-node")).toHaveCount(3);
   await page.getByRole("button", { name: "返回聊天", exact: true }).click();
   await page.getByRole("button", { name: "关闭详情" }).click();
@@ -194,10 +194,10 @@ test("creation uses server binding catalog, then directed message preserves CSRF
     .getByRole("complementary", { name: "团队列表" })
     .getByRole("button", { name: "创建团队", exact: true })
     .click();
-  const dialog = page.getByRole("dialog", { name: "创建团队" });
+  const dialog = page.getByRole("dialog", { name: "组建团队" });
   await dialog.getByRole("checkbox", { name: /协调助手/ }).check();
   await dialog.getByRole("checkbox", { name: /工程师/ }).check();
-  await dialog.getByLabel("群组名称").fill("兼容性评审团队");
+  await dialog.getByRole("textbox", { name: "团队名称" }).fill("兼容性评审团队");
   await dialog.getByRole("button", { name: "创建团队", exact: true }).click();
   await expect(dialog).not.toBeVisible();
   const create = writes.find((write) => write.path === "/api/v1/groups")!;
@@ -286,7 +286,7 @@ for (const width of [1024, 768, 390])
     await page.goto("/#/workspace/teams?groupId=fixture-group");
     await page.getByRole("button", { name: /查看协作：/ }).click();
     await expect(
-      page.getByRole("complementary", { name: "本轮协作" }),
+      page.getByRole("complementary", { name: "任务详情" }),
     ).toBeVisible();
     await expect(
       page.getByRole("textbox", { name: "给团队的消息" }),
@@ -320,7 +320,7 @@ test("execution API is requested only on expansion and real child invocation ope
   ).toBeVisible();
   expect(reads.some((url) => url.includes("/execution?"))).toBe(false);
   await page.getByRole("button", { name: /查看协作：/ }).click();
-  await page.getByRole("button", { name: /展开执行视图/ }).click();
+  await page.getByRole("button", { name: "查看执行详情" }).click();
   await page.getByRole("button", { name: "执行调用", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "真实执行调用链" }),
@@ -391,7 +391,7 @@ test("performance reference: 8 members, 200 nodes, send feedback and accepted ev
   await expect.poll(() => page.evaluate(() => (window as any).teamsPerformance.eventDom.length), { timeout: 30000 }).toBe(20);
   await page.getByRole('button', { name: /查看协作：/ }).click();
   const graphStart = await page.evaluate(() => performance.now());
-  await page.getByRole('button', { name: /展开执行视图/ }).click();
+  await page.getByRole('button', { name: '查看执行详情' }).click();
   await expect(page.locator('.team-graph-node')).toHaveCount(200);
   const graphMs = await page.evaluate(start => performance.now() - start, graphStart);
   const measured = await page.evaluate(() => (window as any).teamsPerformance);
@@ -487,17 +487,23 @@ for (const width of [1440, 390]) {
       expect((await tab.boundingBox())!.height).toBeLessThan(55);
     }
     await page.getByRole('button', { name: '配置模型', exact: true }).click();
-    const probe = page.getByRole('button', { name: '智能探测', exact: true });
+    const probe = page.getByRole('button', { name: '重新探测', exact: true });
     const probeRect = await probe.boundingBox();
     expect(probeRect!.x + probeRect!.width).toBeLessThan(width - 16);
-    await expect(page.getByRole('button', { name: '完整 endpointUrl', exact: true })).toHaveCSS('white-space', 'nowrap');
-    const modes = await page.locator('.model-endpoint-actions .segmented-control').evaluate(e => ({ columns: getComputedStyle(e).gridTemplateColumns.split(' ').length, count: e.children.length, clipped: [...e.children].some(c => c.scrollWidth > c.clientWidth + 1) }));
-    expect(modes.columns).toBe(modes.count);
-    expect(modes.clipped).toBe(false);
+    await expect(page.getByRole('textbox', { name: '接口地址', exact: true })).toBeVisible();
+    const actions = page.locator('.model-setup-actions');
+    await expect(actions.getByRole('button', { name: '创建模型' })).toBeVisible();
+    const fitsWidth = (e: Element) => e.scrollWidth <= e.clientWidth + 1;
+    expect(await actions.evaluate(fitsWidth)).toBe(true);
+    for (const button of await actions.getByRole('button').all()) {
+      expect(await button.evaluate(fitsWidth)).toBe(true);
+      expect(await button.locator('span').evaluate(label => {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        return range.getClientRects().length;
+      })).toBe(1);
+    }
     await page.screenshot({ animations: "disabled", path: `output/chatgpt-style/teams/model-form-regression-${width}.png` });
-    await page.getByRole('button', { name: '取消', exact: true }).click();
-    if (width === 390) await page.getByRole('button', { name: '展开导航', exact: true }).click();
-    await page.getByRole('button', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: '云端连接', exact: true }).click();
     const firstRow = page.locator('#settings-cloud .form-grid').first();
     const nextRow = page.locator('#settings-cloud .form-grid').nth(1);

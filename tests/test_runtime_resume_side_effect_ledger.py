@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -99,40 +100,49 @@ async def test_concurrent_builtin_resumes_claim_once(monkeypatch) -> None:
     service = InMemorySessionService()
     await service.create_session("agent-1", "user-1", session_id="session-1")
     calls: list[dict[str, object]] = []
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
     def run_command(**kwargs):
         calls.append(kwargs)
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(timeout=10)
         return {"ok": True}
 
     monkeypatch.setattr(runtime_resume, "_builtin_tool_callable", lambda _: run_command)
     resume_input = {**_resume_input("checkpoint-concurrent"), "tool_name": "run_command"}
-    results = await asyncio.gather(
-        runtime_resume._execute_approved_builtin_tool_resume(
-            session_id="session-1",
-            invocation_id="invocation-1",
-            resume_input=resume_input,
-            session_service_provider=lambda: service,
-        ),
-        runtime_resume._execute_approved_builtin_tool_resume(
-            session_id="session-1",
-            invocation_id="invocation-2",
-            resume_input=resume_input,
-            session_service_provider=lambda: service,
-        ),
-        return_exceptions=True,
-    )
 
+    async def resume(invocation_id: str):
+        return await runtime_resume._execute_approved_builtin_tool_resume(
+            session_id="session-1",
+            invocation_id=invocation_id,
+            resume_input=resume_input,
+            session_service_provider=lambda: service,
+        )
+
+    first = asyncio.create_task(resume("invocation-1"))
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+            with pytest.raises(runtime_resume.ToolReceiptUncertainError):
+                await resume("invocation-2")
+    finally:
+        release.set()
+        result = await first
+
+    assert result["output"] == {"ok": True}
     assert len(calls) == 1
-    assert (
-        sum(isinstance(result, runtime_resume.ToolReceiptUncertainError) for result in results)
-        == 1
-    )
-    assert sum(isinstance(result, dict) for result in results) == 1
     receipts = [
         event
         for event in await service.get_events("session-1")
         if event.event_type == "tool_result"
     ]
     assert len(receipts) == 1
+
+    retry = await resume("invocation-3")
+    assert retry["output"] == {"ok": True, "replayed": True}
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio

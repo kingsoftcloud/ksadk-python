@@ -4,6 +4,7 @@ import io
 import time
 import zipfile
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import pytest
@@ -717,10 +718,22 @@ def test_root_navigation_establishes_current_browser_session(tmp_path: Path):
         assert str(tmp_path.resolve()) not in str(payload["operationScope"])
 
 
-def test_static_studio_shell_is_served(tmp_path: Path):
-    app = create_studio_app(tmp_path, security_enabled=False)
+@pytest.mark.parametrize("plugins_enabled", [False, True])
+def test_static_studio_shell_is_served(tmp_path: Path, monkeypatch, plugins_enabled: bool):
+    monkeypatch.delenv("KSADK_STUDIO_LAZY_START", raising=False)
+    service = StudioService(tmp_path)
+    monkeypatch.setattr(
+        service.dsh_capabilities,
+        "has_enabled_profile_plugins",
+        AsyncMock(return_value=plugins_enabled),
+    )
+    app = create_studio_app(tmp_path, service=service, security_enabled=False)
     with TestClient(app) as client:
-        response = client.get("/")
+        response = client.get("/", follow_redirects=False)
+        if plugins_enabled:
+            assert response.status_code == 307
+            assert response.headers["location"] == "/studio-core/"
+            response = client.get("/studio-shell/", follow_redirects=False)
         legacy_stylesheet = client.get("/static/app.css")
         legacy_script = client.get("/static/app.js")
 

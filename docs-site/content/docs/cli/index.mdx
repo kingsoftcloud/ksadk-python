@@ -201,6 +201,12 @@ agentengine hermes --help
 agentengine openclaw --help
 ```
 
+`agentengine openclaw gateway open` 在浏览器中打开私有链接。使用 `--no-open` 可以只打印地址。打开时请使用创建链接的控制台账号。
+
+`gateway ws-url` 输出的地址本身不能用于登录。SDK 每次连接或重连时都会用当前云账号的签名请求获取一次性票据。解析 JSON 输出的脚本请将 `auth_mode` 的预期值从 `cookie-session` 更新为 `openclaw-wss`。`gateway doctor` 和 `channel doctor` 的握手检查项均从 `cookie_ws_handshake` 更名为 `ticket_ws_handshake`。
+
+程序连接通过签名接口 `CreateDashboardAccessLink` 传入 `AgentId` 和 `LinkType`。两种响应都必须包含与请求一致的 `AgentId` 和一次性票据 `Ticket`。`openclaw-wss` 还返回 `WsUrl`，`studio-mcp` 还返回 `Origin`。Python SDK 将这些字段转换为 `agent_id`、`ticket` 和对应的 `ws_url` 或 `origin`。SDK 用 `X-AgentEngine-Connection-Ticket` 请求头提交一次性票据。Studio 每次操作都重新取票，取票失败时返回 502，网关返回的 404、409 等业务状态码保持不变。
+
 <Callout type="info">
   解释或审核部署形态命令时，在支持的地方使用 `--dry-run`。
 </Callout>

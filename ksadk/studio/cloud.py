@@ -10,7 +10,6 @@ import logging
 import os
 import ssl
 import tempfile
-import time
 import zipfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -20,6 +19,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
+import requests
 import yaml
 from pydantic import JsonValue, ValidationError
 
@@ -58,12 +58,6 @@ _MCP_WAIT_ACTIONS = frozenset({
 })
 _NATIVE_DASHBOARD_UI_PATH = "/"
 _NATIVE_DASHBOARD_FRAMEWORKS = frozenset({"hermes", "openclaw"})
-
-
-def _hide_private_gateway_link(record: logging.LogRecord) -> bool:
-    # The short-link path is itself a credential. HTTPX's INFO access record
-    # contains the full request URL even if request/response bodies are hidden.
-    return not any(isinstance(arg, httpx.URL) and arg.path.startswith("/s/") for arg in (record.args or ()))
 
 
 @dataclass(frozen=True)
@@ -543,10 +537,6 @@ class DirectAgentEngineCloudDeploymentGateway:
         # this client explicitly from its environment instead of inferring the
         # deployment environment from the physical Region selected in UI.
         self._native_runtime_client = managed_runtime_client
-        # This Studio gateway belongs to a single process credential set. Keep
-        # private Gateway sessions scoped to that identity and deployment.
-        self._oauth_sessions: dict[str, tuple[float, str, httpx.Cookies]] = {}
-        self._oauth_session_lock = asyncio.Lock()
         self._bundles: dict[str, dict[str, str]] = {}
 
     def _managed_runtime_client(self) -> Any:
@@ -1324,35 +1314,6 @@ class DirectAgentEngineCloudDeploymentGateway:
             **kwargs,
         )
 
-    async def _oauth_gateway_session(
-        self, agent_id: str, http: httpx.AsyncClient,
-    ) -> tuple[str, httpx.Cookies]:
-        async with self._oauth_session_lock:
-            now = time.monotonic()
-            self._oauth_sessions = {
-                key: value for key, value in self._oauth_sessions.items() if value[0] > now
-            }
-            if agent_id in self._oauth_sessions:
-                _, origin, cookies = self._oauth_sessions[agent_id]
-                return origin, cookies
-            link = await self.client.create_dashboard_access_link(
-                agent_id=agent_id, link_type="private", path=_HOSTED_AGENT_UI_PATH,
-                expires_seconds=600,
-            )
-            url = urlsplit(str(link.get("access_url") or ""))
-            if (url.scheme not in {"http", "https"} or not url.hostname or url.username
-                    or url.password or not url.path.startswith("/s/") or url.query or url.fragment):
-                raise StudioError("CLOUD_GATEWAY_SESSION_UNAVAILABLE", "云端未返回有效的 Gateway 会话入口", status_code=502)
-            # Some pre-online links advertise HTTP. Always exchange the ticket
-            # and carry the session cookie over verified HTTPS.
-            origin = "https://" + url.netloc
-            logging.getLogger("httpx").addFilter(_hide_private_gateway_link)
-            response = await http.get(origin + url.path)
-            if response.status_code != 302 or not response.cookies:
-                raise StudioError("CLOUD_GATEWAY_SESSION_UNAVAILABLE", "无法建立 Gateway 会话", status_code=502)
-            self._oauth_sessions[agent_id] = (now + 570, origin, response.cookies)
-            return origin, response.cookies
-
     async def _oauth_wait_action(self, agent_id: str, action: str, payload: dict) -> dict:
         # Keep proxy discovery disabled for private Gateway tickets, but honor
         # an explicitly configured CA bundle for enterprise Gateways.
@@ -1362,14 +1323,28 @@ class DirectAgentEngineCloudDeploymentGateway:
         except OSError as exc:
             raise StudioError("CLOUD_GATEWAY_CA_INVALID", "无法加载 SSL_CERT_FILE 指定的 Gateway CA 证书文件", status_code=502) from exc
         try:
+            issued = await self.client.create_dashboard_access_link(
+                agent_id=agent_id, link_type="studio-mcp",
+            )
+            origin = str(issued.get("origin") or "")
+            parsed = urlsplit(origin)
+            ticket = issued.get("ticket")
+            if (
+                issued.get("agent_id") != agent_id
+                or not isinstance(ticket, str)
+                or not ticket
+                or not parsed.hostname
+                or parsed.port == 0  # .port raises ValueError for malformed or out-of-range ports.
+                or parsed.username is not None
+                or origin != f"https://{parsed.netloc}"
+            ):
+                raise ValueError("Invalid Studio connection ticket response")
             async with httpx.AsyncClient(verify=verify, trust_env=False, follow_redirects=False, timeout=30) as http:
-                origin, cookies = await self._oauth_gateway_session(agent_id, http)
-                http.cookies.update(cookies)
                 response = await http.post(
-                    f"{origin}/agentengine/api/v1/{action}", json={**payload, "AgentId": agent_id}
+                    f"{origin}/s/program/mcp/{action}",
+                    headers={"X-AgentEngine-Connection-Ticket": ticket},
+                    json={**payload, "AgentId": agent_id},
                 )
-                if response.status_code == 401:
-                    self._oauth_sessions.pop(agent_id, None)
                 result = response.json()
                 if not isinstance(result, dict):
                     raise ValueError("Invalid Gateway action response")
@@ -1377,7 +1352,9 @@ class DirectAgentEngineCloudDeploymentGateway:
                     reason = result.get("ReasonCode") or "CLOUD_ACTION_FAILED"
                     raise StudioError(reason, reason, status_code=response.status_code if not response.is_success else 502)
                 return result["Data"]
-        except (httpx.HTTPError, ValueError, KeyError, AgentEngineAPIError):
+        except (
+            httpx.HTTPError, requests.RequestException, ValueError, KeyError, AgentEngineAPIError
+        ):
             raise StudioError("CLOUD_GATEWAY_UNAVAILABLE", "无法访问云端 Gateway", status_code=502) from None
 
     async def shared_web_action(
