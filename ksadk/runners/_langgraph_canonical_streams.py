@@ -268,7 +268,7 @@ class _LangGraphCanonicalStreamMixin:
             publication_epoch=publication_epoch,
         )
         adapter = LangGraphEventAdapter()
-        reducer = StreamReducer()
+        reducer = StreamReducer(retain_internal_state=False)
         accumulated_usage: dict[str, Any] = {}
         final_result_fields: dict[str, Any] = {}
 

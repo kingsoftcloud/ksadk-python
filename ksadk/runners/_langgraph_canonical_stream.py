@@ -342,7 +342,7 @@ class _LangGraphCanonicalStreamMixin:
             usage_origin=usage_origin,
             prior_usage_origins=prior_usage_origins,
         )
-        reducer = StreamReducer()
+        reducer = StreamReducer(retain_internal_state=False)
         from ksadk.runners._langgraph_final_answer import AnswerWrites
 
         answer_writes = AnswerWrites()

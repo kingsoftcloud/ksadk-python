@@ -190,7 +190,9 @@ async def iter_runtime_conversation_events(
             }
         )
     store = RuntimeEventStore(provider())
-    pipeline = CanonicalEventPipeline(store, session_id=prepared.session_id)
+    pipeline = CanonicalEventPipeline(
+        store, session_id=prepared.session_id, reducer=StreamReducer(retain_internal_state=False)
+    )
     terminal = False
     interrupted = False
     completed_assistant_text = ""
@@ -562,7 +564,7 @@ async def _project_runtime_conversation_semantic_events(
 ) -> AsyncIterator[dict[str, Any]]:
     """Project canonical RuntimeEvents into the transport-neutral serializer input."""
 
-    reducer = StreamReducer()
+    reducer = StreamReducer(retain_internal_state=False)
     emitted_text = ""
     reasoning_parts: dict[tuple[str, str, str], str] = {}
     approval: dict[str, Any] | None = None

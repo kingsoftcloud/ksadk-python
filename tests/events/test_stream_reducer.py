@@ -630,3 +630,46 @@ def test_preview_and_flat_output_do_not_copy_earlier_tool_payloads(monkeypatch):
     assert reducer.preview(event).applied
     reducer.apply(event)
     assert reducer.flat_output_text() == "next"
+
+
+@pytest.mark.parametrize(
+    ("metadata", "compact"),
+    [
+        ({"channel": "values", "visibility": "internal"}, True),
+        ({"channel": "updates", "conversation_visibility": "hidden"}, True),
+        ({"channel": "values", "visibility": "internal", "protocol": "a2ui"}, False),
+        ({"channel": "values", "visibility": "internal", "conversation_visibility": "public"}, False),
+        ({"channel": "custom", "visibility": "hidden"}, False),
+        ({"channel": "values"}, False),
+    ],
+)
+def test_internal_state_retention_preserves_public_replay_and_duplicate_checks(metadata, compact):
+    from ksadk.events.content import DataContent
+
+    source = SourceRef(framework="langgraph", metadata=metadata)
+    opening = started("state", item_kind="data").model_copy(update={"source": source})
+    data = {"messages": ["图文" * 8000]}
+    part = DataContent(part_id="part", data=data)
+    end = ItemCompleted(
+        **{**_envelope(2), "source": source}, item_id="state", item_kind="data",
+        snapshot=ContentSnapshot(parts=(part,)),
+    )
+    public = StreamReducer()
+    live = StreamReducer(retain_internal_state=False)
+    for reducer in (public, live):
+        reducer.apply(opening)
+        assert reducer.preview(end).mutation == end
+        assert reducer.snapshot().items[0].status == "open"
+        assert reducer.apply(end).mutation == end
+        assert not reducer.apply(end).applied
+        changed = end.model_copy(update={"snapshot": ContentSnapshot(parts=(
+            DataContent(part_id="part", data={"messages": []}),
+        ))})
+        with pytest.raises(StreamConformanceError):
+            reducer.apply(changed)
+        assert len(reducer._recent_events[2].fingerprint) <= 64
+    assert public.snapshot().items[0].parts == (part,)
+    retained = live.snapshot().items[0]
+    assert retained.status == "completed" and retained.parts[0].part_id == "part"
+    assert retained.parts[0].data == (None if compact else data)
+    assert end.snapshot.parts[0].data == data
