@@ -1131,6 +1131,8 @@ async def test_control_uses_durable_run_id_when_adapter_returns_a_different_id()
 async def test_stream_completes_only_after_natural_end():
     stack = await kernel_stack()
     stack.adapter.stream_events = _stream_events("any")
+    progress = stack.adapter.stream_events[-1]
+    progress.source.metadata.update({"keep": 1, "trace_ref": {"trace_id": "f" * 32}})
     lease = await stack.lease()
     await stack.kernel.submit(command(idempotency_key="evt-2"), permit=stack.permit("enqueue"))
     from ksadk.kernel.worker import AgentKernelWorker
@@ -1144,6 +1146,9 @@ async def test_stream_completes_only_after_natural_end():
     assert result.outcome == "completed"
     run = await stack.store.load_run(result.run_id)
     assert run is not None and run.state == RunState.COMPLETED
+    rows = await stack.events.read("s1", 0, 50)
+    (terminal,) = [row for row in rows if row.event_type == "run.completed"]
+    assert terminal.payload["source"]["metadata"] == {"keep": 1}
 
 
 async def test_terminal_event_closes_run_without_waiting_for_provider_eof():

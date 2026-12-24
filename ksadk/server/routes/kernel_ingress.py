@@ -42,6 +42,7 @@ async def _kernel_submit(
     source_kind: str,
     runtime_options: dict[str, Any] | None = None,
     invocation_identity: PlatformIdentityContext | None = None,
+    explicit_user_id: str | None = None,
     launch_context=None,
 ) -> tuple[AgentControlReceipt, ingress.TrustedRuntimeContext]:
     trusted = ingress.trusted_context(
@@ -72,6 +73,14 @@ async def _kernel_submit(
     if owner:
         command = command.model_copy(
             update={"payload": {**dict(command.payload), "invocation_identity": owner}}
+        )
+    elif explicit_user_id:
+        from ksadk.kernel.contracts import TRACE_USER_ID_KEY
+
+        # Only the admitted request field can supply the trace hint. The
+        # worker still resolves the owner independently from the session.
+        command = command.model_copy(
+            update={"payload": {**dict(command.payload), TRACE_USER_ID_KEY: explicit_user_id}}
         )
     receipt = await ingress.submit_command(command, permit=trusted.permit)
     return receipt, trusted

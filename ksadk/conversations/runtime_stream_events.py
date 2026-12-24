@@ -4,7 +4,7 @@ from ksadk.skills.request_connection import transient_skill_connection
 
 import asyncio
 import time
-from typing import Any, AsyncIterator, Callable, Dict, Mapping, Optional, Sequence
+from typing import Any, AsyncGenerator, Callable, Dict, Mapping, Optional, Sequence
 
 from ksadk.conversations.context import budget_tool_result_for_event
 from ksadk.conversations.run_kinds import (
@@ -80,6 +80,7 @@ from ksadk.model_policy import fallback_model_for_exception, model_policy_option
 from ksadk.runtime.skill_eval_result import skill_eval_response_fields
 from ksadk.runtime_context import (
     PlatformInvocationContext,
+    isolate_invocation_stream,
     platform_invocation_scope,
     tool_execution_scope,
 )
@@ -87,9 +88,11 @@ from ksadk.sessions import resolve_session_service
 from ksadk.tools.gateway import (
     approval_interrupt_info_from_result,
 )
+from ksadk.tracing.identity import business_user_id, invocation_user_id
 
 
 @transient_skill_connection
+@isolate_invocation_stream
 async def _iter_conversation_turn_events(
     *,
     runner: Any,
@@ -115,7 +118,7 @@ async def _iter_conversation_turn_events(
     agent_task: str = "",
     prompt_integration_mode: str = "",
     resume_lifecycle_prepared: bool = False,
-) -> AsyncIterator[dict[str, Any]]:
+) -> AsyncGenerator[dict[str, Any], None]:
     """Internal semantic event stream shared by protocol serializers."""
     provider = session_service_provider or resolve_session_service
     prepare_runner(runner, model)
@@ -123,6 +126,7 @@ async def _iter_conversation_turn_events(
     _governance_record_turn_start(governance)
     entry_run_mode = validate_run_mode(run_mode)
     entry_run_trigger = trigger_from_resume_input(resume_input)
+    requested_user_id = user_id
     (
         user_id,
         session_id,
@@ -243,6 +247,7 @@ async def _iter_conversation_turn_events(
         memory_context=ambient_contexts.get("memory_context"),
         tool_approval_mode=str(prepared.request_metadata.get("tool_approval_mode") or ""),
         identity=invocation_identity,
+        trace_user_id=business_user_id(invocation_identity, requested_user_id),
     )
     if prepared.compaction_triggered:
         yield {
@@ -286,7 +291,7 @@ async def _iter_conversation_turn_events(
         _set_conversation_span_attributes(
             span,
             agent_id=agent_id,
-            user_id=effective_user_id,
+            user_id=invocation_user_id(runtime_context),
             session_id=prepared.session_id,
             invocation_id=prepared.invocation_id,
             runner_name=runner_name,

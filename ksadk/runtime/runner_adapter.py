@@ -121,10 +121,27 @@ class _ActiveRun:
     skip_runner: bool = False
     done: bool = False
     completion_metrics: dict[str, Any] = field(default_factory=dict)
+    trace_ref: dict[str, str] = field(default_factory=dict)
     # dict-chunk 退化路径:追踪已 ItemStarted 的 item key,避免重复发 Started。
     started_items: set[tuple[str, str]] = field(default_factory=set)
     # dict-chunk 退化路径:final_answer message 的 item_id,供 RunCompleted.output_refs 引用。
     final_answer_item_id: Optional[str] = None
+
+
+def _terminal_source(
+    source: SourceRef,
+    *,
+    metrics: Mapping[str, Any] | None,
+    trace_ref: dict[str, str] | None,
+) -> SourceRef:
+    metadata = dict(source.metadata)
+    # Reserved for the adapter's own conversation span, never runner input.
+    metadata.pop("trace_ref", None)
+    if trace_ref:
+        metadata["trace_ref"] = dict(trace_ref)
+    if metrics:
+        metadata["metrics"] = dict(metrics)
+    return source.model_copy(update={"metadata": metadata})
 
 
 class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin, RuntimeAdapter):
@@ -742,14 +759,13 @@ class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin,
                     if isinstance(source_metrics, Mapping):
                         run.completion_metrics.update(source_metrics)
                     record_timing()
-                    metrics = dict(run.completion_metrics)
-                    event = event.model_copy(
-                        update={
-                            "source": event.source.model_copy(
-                                update={"metadata": {**event.source.metadata, "metrics": metrics}}
-                            )
-                        }
+                    completed = isinstance(event, RunCompleted) and event.parent_scope_id is None
+                    source = _terminal_source(
+                        event.source,
+                        metrics=run.completion_metrics,
+                        trace_ref=run.trace_ref if completed else None,
                     )
+                    event = event.model_copy(update={"source": source})
                 if event.event_type == "interaction.requested":
                     approval_interrupted = True
                     # Track pending approval for canonical streams that bypass
@@ -998,11 +1014,9 @@ class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin,
                     part_id="text-0",
                 ),
             )
-        source = self._make_source(handle)
-        if metrics:
-            source = source.model_copy(
-                update={"metadata": {**source.metadata, "metrics": dict(metrics)}}
-            )
+        source = _terminal_source(
+            self._make_source(handle), metrics=metrics, trace_ref=run.trace_ref if run else None
+        )
         return RunCompleted(
             schema_version=2,
             event_id=stable_event_id(

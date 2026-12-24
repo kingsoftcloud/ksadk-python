@@ -183,6 +183,7 @@ async def responses(
                 launch_context=launch_context,
                 agent_id=agent_id,
                 user_id=resolved_user_id,
+                _user_id_is_storage_only=request.explicit_user_id is None,
                 messages=messages,
                 session_id=resolved_session_id,
                 model=request.model,
@@ -214,6 +215,7 @@ async def responses(
         launch_context=launch_context,
         agent_id=agent_id,
         user_id=resolved_user_id,
+        _user_id_is_storage_only=request.explicit_user_id is None,
         messages=messages,
         session_id=resolved_session_id,
         model=request.model,
@@ -281,6 +283,7 @@ async def _kernel_responses(
         content=messages,
         correlation_ref=response_id,
         source_kind="responses",
+        explicit_user_id=request.explicit_user_id,
         invocation_identity=invocation_identity,
     )
     if receipt.status not in ("accepted", "duplicate"):
@@ -320,7 +323,8 @@ async def chat_completions(
     invocation_identity = coerce_trusted_invocation_identity(invocation_identity)
     executor, launch_context = get_runtime_execution()
     agent_id = _runtime_agent_id(launch_context)
-    requested_user_id = _clean_optional_string(request.user) or "user"
+    explicit_user_id = _clean_optional_string(request.user)
+    requested_user_id = explicit_user_id or "user"
     authorized_session = await ensure_conversation_session(
         agent_id=agent_id,
         user_id=requested_user_id,
@@ -352,6 +356,7 @@ async def chat_completions(
                 launch_context=launch_context,
                 agent_id=agent_id,
                 user_id=resolved_user_id,
+                _user_id_is_storage_only=explicit_user_id is None,
                 messages=messages,
                 session_id=resolved_session_id,
                 model=request.model,
@@ -373,6 +378,7 @@ async def chat_completions(
         launch_context=launch_context,
         agent_id=agent_id,
         user_id=resolved_user_id,
+        _user_id_is_storage_only=explicit_user_id is None,
         messages=messages,
         session_id=resolved_session_id,
         model=request.model,

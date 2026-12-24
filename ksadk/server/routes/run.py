@@ -49,6 +49,7 @@ from ksadk.runtime_context import PlatformIdentityContext
 from ksadk.server.api_models import AgentRunRequest
 from ksadk.server.factory import get_runtime_execution
 from ksadk.sessions.invocation_identity import identity_scope_ref
+from ksadk.tracing.identity import legacy_session_user_id
 
 from ..invocation_identity import (
     coerce_trusted_invocation_identity,
@@ -102,10 +103,12 @@ async def run_agent_action(
     account_id = _clean_optional_string(request.AccountId)
     service = deps.resolve_session_service()
     user_id_explicit = "UserId" in request.model_fields_set
+    storage_only = request.explicit_user_id is None
     if not user_id_explicit and invocation_identity.is_empty and request.SessionId:
         legacy_session = await service.get_session_metadata(request.SessionId)
         if legacy_session is not None and legacy_session.agent_id == request.AgentId:
             requested_user_id = legacy_session.user_id
+            storage_only = not legacy_session_user_id(requested_user_id, account_id or "")
     requested_user_id = requested_user_id or "user"
     authorized_session = await ensure_conversation_session(
         agent_id=request.AgentId,
@@ -200,6 +203,7 @@ async def run_agent_action(
                 launch_context=launch_context,
                 agent_id=request.AgentId,
                 user_id=run_user_id,
+                _user_id_is_storage_only=storage_only,
                 messages=messages,
                 session_id=resolved_background_session_id,
                 model=request.Model,
@@ -256,6 +260,7 @@ async def run_agent_action(
                     launch_context=launch_context,
                     agent_id=_runtime_agent_id(launch_context),
                     user_id=run_user_id,
+                    _user_id_is_storage_only=storage_only,
                     messages=messages,
                     session_id=run_session_id,
                     model=request.Model,
@@ -280,6 +285,7 @@ async def run_agent_action(
                 launch_context=launch_context,
                 agent_id=request.AgentId,
                 user_id=run_user_id,
+                _user_id_is_storage_only=storage_only,
                 messages=messages,
                 session_id=run_session_id,
                 model=request.Model,
@@ -310,6 +316,7 @@ async def run_agent_action(
         launch_context=launch_context,
         agent_id=request.AgentId,
         user_id=run_user_id,
+        _user_id_is_storage_only=storage_only,
         messages=messages,
         session_id=run_session_id,
         model=request.Model,
@@ -424,6 +431,7 @@ async def _kernel_run_agent_action(
         content=messages,
         correlation_ref=request.InvocationId,
         source_kind="system",
+        explicit_user_id=request.explicit_user_id,
         runtime_options=runtime_options or None,
         invocation_identity=invocation_identity,
         launch_context=launch_context,
@@ -510,6 +518,7 @@ async def _runtime_run_sse(
     )
     execution_session_id = execution_session.id
     execution_user_id = execution_session.user_id
+    storage_only = not request.userId.strip() and not legacy_session_user_id(execution_user_id)
     request_metadata = inject_trusted_invocation_identity({}, invocation_identity)
     normalized = normalize_parts_content(
         request.newMessage.parts,
@@ -538,6 +547,7 @@ async def _runtime_run_sse(
                     launch_context=launch_context,
                     agent_id=request.appName,
                     user_id=execution_user_id,
+                    _user_id_is_storage_only=storage_only,
                     messages=[message],
                     session_id=execution_session_id,
                     model=request.model,
@@ -584,6 +594,7 @@ async def _runtime_run_sse(
                 launch_context=launch_context,
                 agent_id=request.appName,
                 user_id=execution_user_id,
+                _user_id_is_storage_only=storage_only,
                 messages=[message],
                 session_id=execution_session_id,
                 model=request.model,

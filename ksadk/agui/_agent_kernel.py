@@ -26,7 +26,7 @@ from ksadk.events.canonical import parse_runtime_event
 from ksadk.interaction.form_values import normalize_form_answer
 from ksadk.interaction.schema import InputValidationError
 from ksadk.kernel import ingress
-from ksadk.kernel.contracts import AgentStatusQuery
+from ksadk.kernel.contracts import TRACE_USER_ID_KEY, AgentStatusQuery
 from ksadk.kernel.execution_grants import execution_grant_run_id
 from ksadk.runtime.adapter import RunHandle
 
@@ -371,6 +371,10 @@ class AGUIKernelMixin:
             payload = dict(command.payload)
             if not self._identity.is_empty:
                 payload["invocation_identity"] = self._identity.to_payload()
+            elif command.command_type == "enqueue":
+                # Local AG-UI uses a tenant-owned session. This hint is for
+                # spans only and must never change the worker's storage owner.
+                payload[TRACE_USER_ID_KEY] = self._forwarded_user_id(input).strip()
             if command.command_type == "submit_interaction":
                 payload["token_ref"] = admission.permit.permit_id
             command = command.model_copy(
