@@ -125,6 +125,8 @@ Example request:
 
 **Response:** Data.Models is the model array; Current is the current model; Source identifies the catalog origin.
 
+Google ADK checks image and document support separately. A boolean `capabilities.multimodal_input_file` takes precedence over `architecture.input_modalities`. If the model excludes files, ADK keeps the attachment record and sends only the available text, any extracted excerpts and a notice that the original file was withheld. Self-managed models that declare neither field retain their existing file handling. LangGraph continues to receive text in `payload.input` and attachments in separate fields.
+
 ## Sessions and history
 
 ### Create a session

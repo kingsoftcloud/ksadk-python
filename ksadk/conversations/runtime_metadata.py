@@ -13,6 +13,7 @@ from ksadk.conversations.context import (
     canonical_event_type,
 )
 from ksadk.conversations.model_context import (
+    native_file_input_support,
     normalize_model_metadata,
 )
 from ksadk.conversations.normalize import (
@@ -171,20 +172,16 @@ def _resolve_model_metadata(
     model: Optional[str],
     *,
     model_metadata: Mapping[str, Any] | None = None,
+    preserve_unknown_file_input: bool = False,
 ) -> dict[str, Any]:
-    """统一收口模型上下文配置。
-
-    当前阶段还没把远端 /v1/models 的完整 metadata 缓存接进 runtime，
-    所以这里只用默认值 + model id。后续模型目录接口上线 richer metadata
-    后，只需要把这层改成真正的 resolver，compaction 逻辑本身不用再动。
-    """
-
-    if isinstance(model_metadata, Mapping):
-        resolved = dict(model_metadata)
-        if model and not str(resolved.get("id") or "").strip():
-            resolved["id"] = model
-        return dict(normalize_model_metadata(resolved))
-    return dict(normalize_model_metadata({"id": model or "agent"}))
+    """Normalize the selected model without turning UI defaults into ADK policy."""
+    raw = dict(model_metadata) if isinstance(model_metadata, Mapping) else {"id": model or "agent"}
+    if model and not str(raw.get("id") or "").strip():
+        raw["id"] = model
+    resolved = normalize_model_metadata(raw)
+    if preserve_unknown_file_input and native_file_input_support(raw) is None:
+        resolved["capabilities"].pop("multimodal_input_file", None)
+    return resolved
 
 
 def _model_catalog_endpoint(api_base: str) -> str:
@@ -211,19 +208,22 @@ async def _fetch_remote_model_catalog(api_base: str, api_key: str) -> list[dict[
         payload = response.json()
 
     raw_models = payload if isinstance(payload, list) else list(payload.get("data", []))
-    normalized: list[dict[str, Any]] = []
-    for item in raw_models:
-        if isinstance(item, Mapping) or isinstance(item, str):
-            normalized.append(normalize_model_metadata(item))
-    return normalized
+    # Cache declarations before normalization. An omitted flag differs from False.
+    return [
+        dict(item) if isinstance(item, Mapping) else {"id": item}
+        for item in raw_models if isinstance(item, (Mapping, str))
+    ]
 
 
 async def _resolve_runtime_model_metadata(
     model: Optional[str],
     *,
     model_metadata: Mapping[str, Any] | None = None,
+    preserve_unknown_file_input: bool = False,
 ) -> dict[str, Any]:
-    resolved = _resolve_model_metadata(model, model_metadata=model_metadata)
+    resolved = _resolve_model_metadata(
+        model, model_metadata=model_metadata, preserve_unknown_file_input=preserve_unknown_file_input,
+    )
     if isinstance(model_metadata, Mapping) or not model:
         return resolved
 
@@ -248,8 +248,10 @@ async def _resolve_runtime_model_metadata(
 
     target = str(model).strip()
     for item in models:
-        if str(item.get("id") or "").strip() == target:
-            return item
+        if str(item.get("id") or item.get("name") or "").strip() == target:
+            return _resolve_model_metadata(
+                model, model_metadata=item, preserve_unknown_file_input=preserve_unknown_file_input,
+            )
     return resolved
 
 

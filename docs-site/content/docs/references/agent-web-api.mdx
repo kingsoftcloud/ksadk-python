@@ -125,6 +125,8 @@ AgentId、UserId、SessionId 等用于定位资源，不代替身份认证和授
 
 **返回**：Models 为模型数组；Current 为当前模型；Source 为模型目录来源。
 
+Google ADK 分别判断图片与普通文件的输入能力。`capabilities.multimodal_input_file` 的布尔值优先于 `architecture.input_modalities`。模型明确不支持文件时，ADK 仅传递已有文字、可用摘录及缺少原文件的提示，保留附件记录。未声明这两项的自管模型沿用原有文件处理方式。此规则不改变 LangGraph 的 `payload.input` 文本和独立附件字段。
+
 ## 会话与历史
 
 ### 创建会话

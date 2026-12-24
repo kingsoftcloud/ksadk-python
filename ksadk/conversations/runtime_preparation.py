@@ -200,6 +200,7 @@ async def build_run_input(
     resolved_model_metadata = await _resolve_runtime_model_metadata(
         model,
         model_metadata=model_metadata,
+        preserve_unknown_file_input=runtime_type == "adk",
     )
     session_context, normalized_request_metadata = split_session_context(private_request_metadata)
     normalized_custom_metadata = dict(custom_metadata or {})

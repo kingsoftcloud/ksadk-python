@@ -330,3 +330,115 @@ async def test_upload_reference_requires_hosted_scoped_admission(monkeypatch):
     [action] = (await hosted.prepare(agent, wire, tenant_id="account"))["actions"]
     assert action["body"]["Messages"][0]["content"][1] == {"type": "input_file", "file_url": uri}
     assert action["body"]["Extensions"]["ksadk.agui"]["options"]["scoped_uploads"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meta,send_file,send_image",
+    [
+        (None, True, False),  # Self-managed ADK model, legacy file handling.
+        ({"id": "custom"}, True, False),
+        ({"capabilities": {"multimodal_input_file": False}}, False, False),
+        ({"capabilities": {"multimodal_input_file": True}}, True, False),
+        ({"architecture": {"input_modalities": ["text", "image"]}}, False, True),
+        ({"architecture": {"input_modalities": ["text", "file"]}}, True, False),
+        ({"architecture": {"input_modalities": ["image", "file"]},
+          "capabilities": {"multimodal_input_file": False}}, False, True),
+        ({"architecture": {"input_modalities": ["text"]},
+          "capabilities": {"multimodal_input_file": True}}, True, False),
+    ],
+)
+async def test_adk_file_and_image_declarations_are_independent(tmp_path, meta, send_file, send_image):
+    from ksadk.conversations.runtime import build_run_input
+    from ksadk.runners.adk_runner import ADKRunner
+
+    runner = ADKRunner(
+        SimpleNamespace(entry_point="agent.py", agent_variable="root_agent", name="test"),
+        str(tmp_path),
+    )
+    store = InMemorySessionService()
+    turn = await build_run_input(
+        agent_id="test", user_id="user", session_id=None, runtime_type="adk", runner=runner,
+        session_service_provider=lambda: store, model_metadata=meta,
+        messages=[{"role": "user", "content": [
+            {"type": "input_text", "text": "read"},
+            {"type": "input_file", "filename": "notes.txt", "file_data": "c2FtcGxlLXRleHQ="},
+            {"type": "input_image", "image_url": "data:image/png;base64," + PNG},
+        ]}],
+    )
+    message = runner._build_adk_content(turn.user_input, turn.attachments, model_metadata=turn.model_metadata)
+    kinds = [part.inline_data.mime_type for part in message.parts if part.inline_data]
+    assert ("text/plain" in kinds) == send_file
+    assert ("image/png" in kinds) == send_image
+    text = "".join(part.text or "" for part in message.parts)
+    assert text.count("sample-text") == 1
+    assert ("未向模型发送原文件" in text) == (not send_file)
+    assert len(turn.current_attachments) == len(turn.attachments) == 2
+
+
+def test_adk_disabled_file_without_excerpt_does_not_reopen_reference(monkeypatch, tmp_path):
+    from ksadk.runners.adk_runner import ADKRunner
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("ADK must not reopen an unsupported document")
+
+    monkeypatch.setattr("ksadk.runners.adk_runner.read_attachment_uri_bytes", unexpected_read)
+    runner = ADKRunner(
+        SimpleNamespace(entry_point="agent.py", agent_variable="root_agent", name="test"),
+        str(tmp_path),
+    )
+    ref = {"mime_type": "application/octet-stream", "display_name": "opaque.bin",
+           "transport": "reference", "file_uri": "fixture://unread"}
+    attachments = [ref.copy()]
+    message = runner._build_adk_content(
+        "", attachments, model_metadata={"capabilities": {"multimodal_input_file": False}},
+    )
+    [part] = message.parts
+    assert part.inline_data is None and "未向模型发送原文件" in part.text
+    assert "缺少内容" in part.text and ref["file_uri"] not in part.text
+    assert attachments == [ref]
+
+
+@pytest.mark.asyncio
+async def test_adk_cached_catalog_distinguishes_missing_file_policy_from_false(monkeypatch):
+    from ksadk.conversations import runtime_metadata as metadata
+
+    monkeypatch.setattr(metadata, "_MODEL_CATALOG_CACHE", {})
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    calls = []
+
+    async def get(self, url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"data": ["legacy", {"name": "limited", "capabilities": {
+                "multimodal_input_file": False,
+            }}]},
+        )
+
+    monkeypatch.setattr(metadata.httpx.AsyncClient, "get", get)
+    resolve = metadata._resolve_runtime_model_metadata
+    standard = await resolve("legacy")
+    legacy = await resolve("legacy", preserve_unknown_file_input=True)
+    limited = await resolve("limited", preserve_unknown_file_input=True)
+    assert standard["capabilities"]["multimodal_input_file"] is False
+    assert "multimodal_input_file" not in legacy["capabilities"]
+    assert limited["capabilities"]["multimodal_input_file"] is False
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("mime", ["audio/wav", "video/mp4"])
+def test_adk_file_policy_does_not_change_media_handling(tmp_path, mime):
+    from ksadk.runners.adk_runner import ADKRunner
+
+    runner = ADKRunner(
+        SimpleNamespace(entry_point="agent.py", agent_variable="root_agent", name="test"),
+        str(tmp_path),
+    )
+    message = runner._build_adk_content(
+        "", [{"mime_type": mime, "transport": "inline", "data": "dGVzdA=="}],
+        model_metadata={"capabilities": {"multimodal_input_file": False}},
+    )
+    [part] = message.parts
+    assert part.inline_data.mime_type == mime
