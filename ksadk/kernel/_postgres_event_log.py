@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -16,12 +17,17 @@ from ksadk.events.session_event import (
 from ksadk.kernel.contracts import SessionEventEnvelope
 from ksadk.kernel.errors import InvalidCommandError
 from ksadk.sessions._postgres_tables import KSADK_PG_EVENTS_TABLE, KSADK_PG_SESSIONS_TABLE
+from ksadk.sessions.db_budget import session_db_budget
 from ksadk.sessions.history_state import postgres_snapshot_content
 
 
 # Upload large internal snapshots before acquiring either row lock. A backend
 # waiting for the rest of a Bind message may outlive the disconnected client.
 _STAGE_SNAPSHOT_BYTES = 256 * 1024
+# Preserve single-query delivery for ordinary snapshots. Only a multi-MiB
+# event needs extra round trips even when it is the only row on its page.
+_SUBSCRIPTION_INLINE_BYTES = 2 * 1024 * 1024
+_SUBSCRIPTION_CHUNK_BYTES = 512 * 1024
 
 
 class PostgresEventLogMixin:
@@ -239,7 +245,7 @@ class PostgresEventLogMixin:
             rows = await connection.fetch(
                 f"""WITH candidates AS (
                     SELECT id,content_json,metadata_json,seq_id,timestamp,author,
-                           event_type,invocation_id,
+                           event_type,invocation_id,xmin::text AS row_version,
                            COALESCE(octet_length(content_json::text),0) +
                            COALESCE(octet_length(metadata_json::text),0) + 1024 AS bytes
                     FROM {KSADK_PG_EVENTS_TABLE}
@@ -251,12 +257,43 @@ class PostgresEventLogMixin:
                            SUM(bytes) OVER (ORDER BY seq_id) AS cumulative_bytes
                     FROM candidates
                 )
-                SELECT id,content_json,metadata_json,seq_id,timestamp,author,
-                       event_type,invocation_id FROM measured
+                SELECT id,metadata_json,seq_id,timestamp,author,event_type,invocation_id,
+                       row_version, CASE WHEN bytes <= $6 THEN content_json END AS content_json,
+                       CASE WHEN bytes > $6 THEN octet_length(convert_to(content_json::text, 'UTF8'))
+                       END AS content_bytes
+                FROM measured
                 WHERE cumulative_bytes <= $5 OR position=1 ORDER BY seq_id""",
                 self._namespace, session_id, int(after_seq), limit, byte_limit,
+                _SUBSCRIPTION_INLINE_BYTES,
             )
+        if any(row["content_bytes"] is not None for row in rows):
+            async with asyncio.timeout(session_db_budget().replay_operation_seconds):
+                rows = [await self._read_large_event(session_id, row)
+                        if row["content_bytes"] is not None else row for row in rows]
         return self._decode_rows(session_id, rows)
+
+    async def _read_large_event(self, session_id: str, row: Any) -> dict:
+        # A single graph snapshot can exceed a whole page. Bound each transfer
+        # without pinning a connection or transaction between reads. Do not mix
+        # versions if a session is deleted and reimported at the same cursor.
+        size = row["content_bytes"]
+        data = bytearray()
+        while len(data) < size:
+            length = min(size - len(data), _SUBSCRIPTION_CHUNK_BYTES)
+            async with self._connection() as connection:
+                part = await connection.fetchval(
+                    f"""SELECT substring(convert_to(content_json::text, 'UTF8') FROM $6 FOR $7)
+                        FROM {KSADK_PG_EVENTS_TABLE}
+                        WHERE namespace=$1 AND session_id=$2 AND seq_id=$3
+                          AND id=$4 AND xmin::text=$5""",
+                    self._namespace, session_id, row["seq_id"], row["id"],
+                    row["row_version"], len(data) + 1, length,
+                )
+            if part is None or len(part) != length:
+                raise RuntimeError("subscription event changed while reading its content")
+            data.extend(part)
+        # Split UTF-8 code points are valid at transfer boundaries.
+        return {**row, "content_json": data}
 
     @staticmethod
     def _decode_rows(session_id, rows) -> list[SessionEventEnvelope]:
