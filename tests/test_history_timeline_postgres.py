@@ -346,3 +346,58 @@ async def test_reasoning_can_start_empty_and_replace_earlier_parts(wrapped):
     finally:
         await service.delete_session(sid)
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reasoning_tail_keeps_imported_fragments_and_snapshot_boundary():
+    """Later runs can reuse item ids. Imports need not preserve the invocation column."""
+    service = PostgresSessionService(
+        dsn=os.environ["KSADK_TEST_POSTGRES_DSN"],
+        namespace=f"reason_tail_{uuid.uuid4().hex}",
+    )
+    sid = "session"
+
+    async def add(kind, run, invocation, metadata, text, *, wrapped=False, hidden=False):
+        part = {"content_type": "text", "part_id": "part", "text": text}
+        payload = {
+            "item_kind": "reasoning", "run_id": run, "scope_id": "root",
+            "item_id": "shared", "event_type": kind,
+            "source": {"metadata": {"visibility": "hidden" if hidden else "public"}},
+        }
+        if kind == "item.updated":
+            payload.update(op="append", update=part)
+        else:
+            payload["initial" if kind == "item.started" else "snapshot"] = {"parts": [part]}
+        content = {"session_event": {"payload": payload}} if wrapped else {"runtime_event": payload}
+        event = await service.append_event(sid, SessionEvent(
+            event_type=kind, invocation_id=invocation, metadata=metadata, content=content,
+        ))
+        return event.seq_id
+
+    def envelope(run):
+        return {"ksadk_session_event_envelope": True, "family": "runtime",
+                "family_version": 2, "run_id": run}
+
+    canonical = {"ksadk_canonical_runtime_event": True}
+    try:
+        await service.create_session("agent", "user", sid)
+        first = await add("item.started", "a", "a", canonical, "opening")
+        second = await add("item.updated", "a", "a", envelope("a"), "delta")
+        await add("item.completed", "b", "b", envelope("b"), "unrelated", wrapped=True)
+        await add("item.completed", "c", "c", canonical, "unrelated")
+        await add("item.updated", "a", "a", canonical, "hidden", hidden=True)
+        legacy = await add("item.updated", "a", None, {}, "late", wrapped=True)
+        final = await add("item.completed", "a", "import", {}, "replacement")
+        latest = await add("item.completed", "d", "d", envelope("d"), "unrelated")
+
+        async def page(after, snapshot):
+            return await service.get_history_reasoning_events(sid, first, after, snapshot, 10)
+
+        assert [r[0] for r in await page(0, legacy)] == [first, second, legacy]
+        tail = await page(second, latest)
+        assert [r[0] for r in tail] == [legacy, final]
+        assert tail[-1][3]["parts"][0]["text"] == "replacement"
+        assert await page(final, latest) == []
+    finally:
+        await service.delete_session(sid)
+        await service.aclose()
