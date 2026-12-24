@@ -520,6 +520,8 @@ def test_conversation_surface_gates_the_local_turn_before_runtime(tmp_path: Path
         assert unsupported_compat.status_code == 422
         assert unsupported_compat.json()["error"]["code"] == "CONVERSATION_INPUT_UNSUPPORTED"
         assert len(runtime_fixture.start_requests) == 1
+        assert runtime_fixture.start_requests[0].user_id == "local-user"
+        assert runtime_fixture.start_requests[0].trace_user_id == ""
 
         agent_surface = client.get(
             "/api/v1/agents/surface-agent/conversation-surface",

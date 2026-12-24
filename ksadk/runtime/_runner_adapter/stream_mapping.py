@@ -12,9 +12,9 @@ import asyncio
 import inspect
 import logging
 import traceback
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, AsyncIterator, Optional, cast
+from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Iterator, Optional, cast
 
 from ksadk.common.diagnostics import safe_exception_detail
 from ksadk.conversations.runtime_input import _runner_name
@@ -46,6 +46,7 @@ from ksadk.runtime.preprocessing import PreparedRuntimeStart
 from ksadk.runtime.skill_eval_result import extract_skill_eval_result
 from ksadk.runtime.timing import extract_timing
 from ksadk.runtime_context import platform_invocation_scope
+from ksadk.tracing.identity import runtime_trace_scope, runtime_user_id
 
 if TYPE_CHECKING:
     from ksadk.runtime.runner_adapter import _ActiveRun
@@ -126,7 +127,6 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
         run: Optional[_ActiveRun] = active_run
         if run is None:
             run = self._active_runs.get(handle.run_id)  # type: ignore[attr-defined]
-        interrupt = run.interrupt_event if run is not None else None
         prepared_start = run.__dict__.get("_prepared_start") if run is not None else None
         invocation_context = (
             prepared_start.context if isinstance(prepared_start, PreparedRuntimeStart) else None
@@ -138,11 +138,42 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
                 if invocation_context is not None
                 else tag_context
             )
-        scope = (
-            platform_invocation_scope(invocation_context)
-            if invocation_context is not None
-            else nullcontext()
-        )
+        request = run.__dict__.get("_start_request") if run is not None else None
+        trace_user_id = runtime_user_id(request, invocation_context)
+
+        @contextmanager
+        def runner_scope() -> Iterator[None]:
+            scope = (
+                platform_invocation_scope(invocation_context)
+                if invocation_context is not None
+                else nullcontext()
+            )
+            with scope, runtime_trace_scope(handle.session_id, trace_user_id):
+                yield
+
+        # Scope each read, including creation of the root span and runner tasks.
+        # Never leave an invocation bound while a consumer processes an event.
+        events = self._runner_events(handle, runner_input, run, prepared_start, trace_user_id)
+        try:
+            while True:
+                with runner_scope():
+                    event = await anext(events, None)
+                if event is None:
+                    break
+                yield event
+        finally:
+            with runner_scope():
+                await events.aclose()
+
+    async def _runner_events(
+        self,
+        handle: RunHandle,
+        runner_input: dict,
+        run: Optional[_ActiveRun],
+        prepared_start: PreparedRuntimeStart | None,
+        trace_user_id: str,
+    ) -> AsyncGenerator[RuntimeEvent, None]:
+        interrupt = run.interrupt_event if run is not None else None
         runner_name = _runner_name(self._runner)  # type: ignore[attr-defined]
         accumulated_output = ""
         usage: dict[str, Any] = {}
@@ -159,169 +190,168 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
         async with _runner_adapter_module._conversation_span_scope(runner_name) as span:
             if run is not None:
                 run.trace_ref = _conversation_trace_ref(span)
-            prepared = prepared_start if isinstance(prepared_start, PreparedRuntimeStart) else None
             _set_conversation_span_attributes(
                 span,
                 agent_id=str(handle.native_ref.get("agent_id") or "agent"),
-                user_id=str(handle.native_ref.get("user_id") or "user"),
+                user_id=trace_user_id,
                 session_id=handle.session_id,
                 invocation_id=handle.run_id,
                 runner_name=runner_name,
-                model=prepared.context.model if prepared else None,
-                response_id=prepared.response_id if prepared else None,
+                model=prepared_start.context.model if prepared_start else None,
+                response_id=prepared_start.response_id if prepared_start else None,
+                identity_only=prepared_start is None,
             )
-            if prepared:
-                _set_conversation_input_attributes(span, prepared.input_text)
+            if isinstance(prepared_start, PreparedRuntimeStart):
+                _set_conversation_input_attributes(span, prepared_start.input_text)
             try:
-                with scope:
-                    canonical_stream = getattr(self._runner, "stream_canonical_events", None)  # type: ignore[attr-defined]
-                    # Keep legacy semantic-resume runners on their chunk path.
-                    # Managed LangGraph requires canonical identity; its local
-                    # gateway results are handled by _canonical_gateway_approvals.
-                    if getattr(
-                        self._runner,
-                        "supports_gateway_approval_semantic_resume",
-                        False,  # type: ignore[attr-defined]
-                    ) and not (
-                        self._runtime_type == "langgraph"
-                        and (getattr(self._runner, "_managed_a2a_bootstrap", None) is not None
-                             or getattr(self._runner, "prefers_canonical_stream", False))
-                    ):
-                        canonical_stream = None
-                    # Tasks inherit the span, but never leave it attached across
-                    # a yield to the consumer (which may drive another session).
+                canonical_stream = getattr(self._runner, "stream_canonical_events", None)  # type: ignore[attr-defined]
+                # Keep legacy semantic-resume runners on their chunk path.
+                # Managed LangGraph requires canonical identity; its local
+                # gateway results are handled by _canonical_gateway_approvals.
+                if getattr(
+                    self._runner,
+                    "supports_gateway_approval_semantic_resume",
+                    False,  # type: ignore[attr-defined]
+                ) and not (
+                    self._runtime_type == "langgraph"
+                    and (getattr(self._runner, "_managed_a2a_bootstrap", None) is not None
+                         or getattr(self._runner, "prefers_canonical_stream", False))
+                ):
+                    canonical_stream = None
+                # Tasks inherit the span, but never leave it attached across
+                # a yield to the consumer (which may drive another session).
+                with _span_current_context(span):
+                    stream_result = (
+                        canonical_stream(runner_input)
+                        if callable(canonical_stream)
+                        else self._runner.stream(runner_input)  # type: ignore[attr-defined]
+                    )
+                    if inspect.iscoroutine(stream_result):
+                        # runner.stream 若声明为 async def -> AsyncIterator(非 async generator),
+                        # 调用返回 coroutine,需 await 得到迭代器。
+                        stream_result = await stream_result
+                    runner_gen = cast(AsyncIterator[Any], stream_result)
+                    if self._requires_stable_stream_context():
+                        pump_requests = asyncio.Queue(maxsize=1)
+                        pump_queue = asyncio.Queue()
+                        pump_task = asyncio.create_task(
+                            _pump_stream_in_one_context(
+                                runner_gen, pump_requests, pump_queue
+                            )
+                        )
+                        if run is not None:
+                            run.chunk_task = pump_task
+                while True:
+                    # 竞速:下一个 runner chunk vs cancel 中断事件。
+                    if pump_requests is not None:
+                        pump_requests.put_nowait(None)
                     with _span_current_context(span):
-                        stream_result = (
-                            canonical_stream(runner_input)
-                            if callable(canonical_stream)
-                            else self._runner.stream(runner_input)  # type: ignore[attr-defined]
+                        chunk_task = asyncio.ensure_future(
+                            pump_queue.get()
+                            if pump_queue is not None
+                            else _anext_or_stop(runner_gen)
                         )
-                        if inspect.iscoroutine(stream_result):
-                            # runner.stream 若声明为 async def -> AsyncIterator(非 async generator),
-                            # 调用返回 coroutine,需 await 得到迭代器。
-                            stream_result = await stream_result
-                        runner_gen = cast(AsyncIterator[Any], stream_result)
-                        if self._requires_stable_stream_context():
-                            pump_requests = asyncio.Queue(maxsize=1)
-                            pump_queue = asyncio.Queue()
-                            pump_task = asyncio.create_task(
-                                _pump_stream_in_one_context(
-                                    runner_gen, pump_requests, pump_queue
-                                )
-                            )
-                            if run is not None:
-                                run.chunk_task = pump_task
-                    while True:
-                        # 竞速:下一个 runner chunk vs cancel 中断事件。
-                        if pump_requests is not None:
-                            pump_requests.put_nowait(None)
-                        with _span_current_context(span):
-                            chunk_task = asyncio.ensure_future(
-                                pump_queue.get()
-                                if pump_queue is not None
-                                else _anext_or_stop(runner_gen)
-                            )
+                    if run is not None and pump_task is None:
+                        run.chunk_task = chunk_task
+                    wait_set = {chunk_task}
+                    interrupt_task = (
+                        asyncio.ensure_future(interrupt.wait())
+                        if interrupt is not None
+                        else None
+                    )
+                    if interrupt_task is not None:
+                        wait_set.add(interrupt_task)
+                    done, pending = await asyncio.wait(
+                        wait_set, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    if interrupt_task is not None and interrupt_task in done:
+                        # cancel 中断:安全关闭 runner 流(同一 task)并停止。
+                        owner_task = pump_task or chunk_task
+                        owner_task.cancel()
+                        await asyncio.gather(owner_task, return_exceptions=True)
+                        return
+                    try:
+                        chunk = chunk_task.result()
+                        if pump_task is not None:
+                            outcome, payload = cast(tuple[str, Any], chunk)
+                            if outcome == "error":
+                                raise payload
+                            chunk = payload
+                    except asyncio.CancelledError:
+                        if interrupt is not None and interrupt.is_set():
+                            return
+                        raise
+                    finally:
                         if run is not None and pump_task is None:
-                            run.chunk_task = chunk_task
-                        wait_set = {chunk_task}
-                        interrupt_task = (
-                            asyncio.ensure_future(interrupt.wait())
-                            if interrupt is not None
-                            else None
-                        )
-                        if interrupt_task is not None:
-                            wait_set.add(interrupt_task)
-                        done, pending = await asyncio.wait(
-                            wait_set, return_when=asyncio.FIRST_COMPLETED
-                        )
-                        for task in pending:
-                            task.cancel()
-                        if pending:
-                            await asyncio.gather(*pending, return_exceptions=True)
-                        if interrupt_task is not None and interrupt_task in done:
-                            # cancel 中断:安全关闭 runner 流(同一 task)并停止。
-                            owner_task = pump_task or chunk_task
-                            owner_task.cancel()
-                            await asyncio.gather(owner_task, return_exceptions=True)
-                            return
-                        try:
-                            chunk = chunk_task.result()
-                            if pump_task is not None:
-                                outcome, payload = cast(tuple[str, Any], chunk)
-                                if outcome == "error":
-                                    raise payload
-                                chunk = payload
-                        except asyncio.CancelledError:
-                            if interrupt is not None and interrupt.is_set():
-                                return
-                            raise
-                        finally:
-                            if run is not None and pump_task is None:
-                                run.chunk_task = None
-                        if chunk is _STREAM_STOP:
-                            return
-                        if isinstance(chunk, EventEnvelope):
-                            # canonical 事件(来自 stream_canonical_events):直接转发,
-                            # 追踪 output/usage 供 span 属性。
-                            if isinstance(chunk, RunCompleted):
-                                evidence = extract_skill_eval_result(
-                                    chunk.source.metadata.get("metrics")
-                                )
-                                if evidence:
-                                    _set_skill_eval_result_attributes(span, evidence)
-                            if isinstance(chunk, ItemCompleted) and chunk.item_kind == "message":
-                                accumulated_output = "".join(
-                                    part.text
-                                    for part in chunk.snapshot.parts
-                                    if isinstance(part, TextContent)
-                                )
-                            elif (
-                                isinstance(chunk, UsageReported)
-                                and chunk.event_id not in usage_event_ids
+                            run.chunk_task = None
+                    if chunk is _STREAM_STOP:
+                        return
+                    if isinstance(chunk, EventEnvelope):
+                        # canonical 事件(来自 stream_canonical_events):直接转发,
+                        # 追踪 output/usage 供 span 属性。
+                        if isinstance(chunk, RunCompleted):
+                            evidence = extract_skill_eval_result(
+                                chunk.source.metadata.get("metrics")
+                            )
+                            if evidence:
+                                _set_skill_eval_result_attributes(span, evidence)
+                        if isinstance(chunk, ItemCompleted) and chunk.item_kind == "message":
+                            accumulated_output = "".join(
+                                part.text
+                                for part in chunk.snapshot.parts
+                                if isinstance(part, TextContent)
+                            )
+                        elif (
+                            isinstance(chunk, UsageReported)
+                            and chunk.event_id not in usage_event_ids
+                        ):
+                            usage = apply_usage_report(usage, chunk)
+                            usage_event_ids.add(chunk.event_id)
+                    if isinstance(chunk, dict):
+                        chunk_type = str(chunk.get("type") or "")
+                        if chunk_type == "final" and run is not None:
+                            if evidence := extract_skill_eval_result(chunk):
+                                run.completion_metrics["skill_eval_result"] = evidence
+                                _set_skill_eval_result_attributes(span, evidence)
+                            if timing := extract_timing(chunk):
+                                run.completion_metrics["timing"] = timing
+                            for source_key, target_key in (
+                                ("duration_ms", "duration_ms"),
+                                ("started_at", "started_at"),
+                                ("completed_at", "completed_at"),
+                                ("metrics_source", "source"),
                             ):
-                                usage = apply_usage_report(usage, chunk)
-                                usage_event_ids.add(chunk.event_id)
-                        if isinstance(chunk, dict):
-                            chunk_type = str(chunk.get("type") or "")
-                            if chunk_type == "final" and run is not None:
-                                if evidence := extract_skill_eval_result(chunk):
-                                    run.completion_metrics["skill_eval_result"] = evidence
-                                    _set_skill_eval_result_attributes(span, evidence)
-                                if timing := extract_timing(chunk):
-                                    run.completion_metrics["timing"] = timing
-                                for source_key, target_key in (
-                                    ("duration_ms", "duration_ms"),
-                                    ("started_at", "started_at"),
-                                    ("completed_at", "completed_at"),
-                                    ("metrics_source", "source"),
-                                ):
-                                    if chunk.get(source_key) is not None:
-                                        run.completion_metrics[target_key] = chunk[source_key]
-                            if chunk_type in {"final", "text", "text_delta"}:
-                                text = self._coerce(  # type: ignore[attr-defined]
-                                    chunk.get("delta") or chunk.get("output") or chunk.get("data")
-                                )
-                                if text:
-                                    if chunk_type == "final" or chunk.get("replace"):
-                                        accumulated_output = text
-                                    else:
-                                        accumulated_output += text
-                            raw_usage = chunk.get("usage")
-                            if isinstance(raw_usage, dict):
-                                usage.update(raw_usage)
-                        # The ledger must see the verified display before it persists the wait.
-                        bind_legacy_input_surface(self, handle, chunk)
-                        for event in self._chunk_to_event(handle, run, chunk):  # type: ignore[attr-defined]
-                            if getattr(event, "event_type", "") in {
-                                "run.completed",
-                                "run.failed",
-                                "run.canceled",
-                                "run.interrupted",
-                            }:
-                                saw_terminal_event = True
-                            yield event
-                        for a2ui_surface in _a2ui_surface_event(self, handle, chunk):
-                            yield a2ui_surface
+                                if chunk.get(source_key) is not None:
+                                    run.completion_metrics[target_key] = chunk[source_key]
+                        if chunk_type in {"final", "text", "text_delta"}:
+                            text = self._coerce(  # type: ignore[attr-defined]
+                                chunk.get("delta") or chunk.get("output") or chunk.get("data")
+                            )
+                            if text:
+                                if chunk_type == "final" or chunk.get("replace"):
+                                    accumulated_output = text
+                                else:
+                                    accumulated_output += text
+                        raw_usage = chunk.get("usage")
+                        if isinstance(raw_usage, dict):
+                            usage.update(raw_usage)
+                    # The ledger must see the verified display before it persists the wait.
+                    bind_legacy_input_surface(self, handle, chunk)
+                    for event in self._chunk_to_event(handle, run, chunk):  # type: ignore[attr-defined]
+                        if getattr(event, "event_type", "") in {
+                            "run.completed",
+                            "run.failed",
+                            "run.canceled",
+                            "run.interrupted",
+                        }:
+                            saw_terminal_event = True
+                        yield event
+                    for a2ui_surface in _a2ui_surface_event(self, handle, chunk):
+                        yield a2ui_surface
             except Exception as exc:
                 # Record locations only: exception strings and locals can contain
                 # credentials or user tool payloads. Empty TimeoutError messages

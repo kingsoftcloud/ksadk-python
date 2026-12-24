@@ -12,7 +12,6 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
 
-from ksadk.conversations import runtime_observability
 from ksadk.events.canonical import RunCompleted, SourceRef
 from ksadk.events.session_event import envelope_to_session_event
 from ksadk.kernel.worker import AgentKernelWorker
@@ -28,7 +27,8 @@ def captured(monkeypatch):
     exporter = InMemorySpanExporter()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer("test-conversation")
-    monkeypatch.setattr(runtime_observability, "_get_conversation_tracer", lambda: tracer)
+    # Patch the facade so teardown also restores the streaming module's tracer.
+    monkeypatch.setattr("ksadk.conversations.runtime._get_conversation_tracer", lambda: tracer)
     yield tracer, exporter
     provider.shutdown()
 
@@ -163,7 +163,7 @@ async def test_unavailable_trace_preserves_completion_without_untrusted_ref(monk
         tracer = (
             None if mode == "disabled" else TracerProvider(sampler=ALWAYS_OFF).get_tracer("off")
         )
-        monkeypatch.setattr(runtime_observability, "_get_conversation_tracer", lambda: tracer)
+        monkeypatch.setattr("ksadk.conversations.runtime._get_conversation_tracer", lambda: tracer)
     event = await run_native()
     assert event.status == "completed"
     assert "trace_ref" not in event.source.metadata

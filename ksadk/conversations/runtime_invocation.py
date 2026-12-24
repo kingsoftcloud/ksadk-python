@@ -67,6 +67,7 @@ from ksadk.runtime_context import (
     tool_execution_scope,
 )
 from ksadk.sessions import resolve_session_service
+from ksadk.tracing.identity import business_user_id, invocation_user_id
 
 
 def _perf_monotonic() -> float:
@@ -223,13 +224,14 @@ async def invoke_conversation_once(
         memory_context=ambient_contexts.get("memory_context"),
         tool_approval_mode=str(prepared.request_metadata.get("tool_approval_mode") or ""),
         identity=invocation_identity,
+        trace_user_id=business_user_id(invocation_identity, user_id),
     )
     runner_name = _runner_name(runner)
     async with _conversation_span_scope(runner_name) as span:
         _set_conversation_span_attributes(
             span,
             agent_id=agent_id,
-            user_id=effective_user_id,
+            user_id=invocation_user_id(runtime_context),
             session_id=prepared.session_id,
             invocation_id=prepared.invocation_id,
             runner_name=runner_name,

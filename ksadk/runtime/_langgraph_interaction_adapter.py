@@ -156,7 +156,7 @@ class NativeLangGraphInteractionMixin:
         raw = record.metadata.get("start_request")
         if not isinstance(raw, dict):
             raise ValueError("Native durable run has no original request")
-        request = StartRequest.model_validate(raw)
+        request = StartRequest.from_kernel_snapshot(raw, tenant_id=record.metadata.get("tenant_id"))
         if (
             request.session_id != record.session_id
             or handle.session_id != record.session_id
