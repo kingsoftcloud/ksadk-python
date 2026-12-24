@@ -419,6 +419,11 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                     framework="ksadk",
                     native_run_id=execution.runtime_run_id,
                 )
+                # Progress and child events cannot attest to a completed run.
+                if "trace_ref" in source.metadata:
+                    metadata = dict(source.metadata)
+                    metadata.pop("trace_ref")
+                    source = source.model_copy(update={"metadata": metadata})
                 await runtime_store.append(
                     RunCompleted(
                         schema_version=2,
