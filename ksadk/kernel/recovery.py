@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Literal
 
 from ksadk.events.canonical import RuntimeEvent
 from ksadk.events.canonical_store import RuntimeEventStore
-from ksadk.events.cold_recovery import scan_open_runs, settle_finding
+from ksadk.events.cold_recovery import open_run_finding, settle_finding
 from ksadk.events.pipeline import CanonicalEventPipeline
 from ksadk.events.session_event import SessionEventStore
 from ksadk.kernel.contracts import (
@@ -540,9 +540,19 @@ class RecoveryCoordinator:
                     await self._store.cancel(
                         interaction.interaction_id, interaction.revision, guard=guard
                     )
-        runtime_store = RuntimeEventStore(self._session_events, session_id=run.session_id)
-        findings = await scan_open_runs(runtime_store, run.session_id, run_id=run.run_id)
-        finding = next((item for item in findings if item.run_id == run.run_id), None)
+        # Only deterministic interruption needs a structural replay. Native
+        # resume, public replay and the persisted event log retain full data.
+        runtime_store = RuntimeEventStore(
+            self._session_events, session_id=run.session_id, _for_settlement=True
+        )
+        from ksadk.events.reducer import StreamReducer
+
+        # The same fenced projection validates the closing events. Do not
+        # read the entire run twice during a lease takeover.
+        reducer = StreamReducer()
+        for persisted in await runtime_store.list(run.session_id, run_id=run.run_id):
+            reducer.apply(persisted)
+        finding = open_run_finding(run.run_id, reducer.snapshot())
         written: list[RuntimeEvent] = []
         last_seq: int | None = None
         if finding is not None:
@@ -553,13 +563,6 @@ class RecoveryCoordinator:
                 timestamp=self._clock(),
                 reason=reason,
             )
-            # Settlement closes items created by the previous owner. Validate
-            # against that run's persisted facts, not an empty projection.
-            from ksadk.events.reducer import StreamReducer
-
-            reducer = StreamReducer()
-            for persisted in await runtime_store.list(run.session_id, run_id=run.run_id):
-                reducer.apply(persisted)
             pipeline = CanonicalEventPipeline(
                 runtime_store, session_id=run.session_id, reducer=reducer
             )

@@ -87,6 +87,25 @@ def _now() -> datetime:
 
 
 
+# Interruption closes open items by identity. Preserve every event, including
+# part IDs, but leave opaque, already-closed private graph state in PostgreSQL.
+# Fail open to full replay for unknown shapes, public data and protocol cards.
+_SETTLEMENT_CONTENT = """
+    CASE WHEN event_type = 'item.completed'
+        AND content_json #>> '{runtime_event,item_kind}' = 'data'
+        AND content_json #>> '{runtime_event,source,framework}' = 'langgraph'
+        AND content_json #>> '{runtime_event,source,metadata,channel}' IN ('values', 'updates')
+        AND COALESCE(content_json #>> '{runtime_event,source,metadata,conversation_visibility}',
+                     content_json #>> '{runtime_event,source,metadata,visibility}') IN ('internal', 'hidden')
+        AND COALESCE(content_json #>> '{runtime_event,source,protocol}', '') = ''
+        AND COALESCE(content_json #>> '{runtime_event,source,metadata,protocol}', '') = ''
+        AND content_json #>> '{runtime_event,snapshot,parts,0,content_type}' = 'data'
+        AND content_json #> '{runtime_event,snapshot,parts,1}' IS NULL
+    THEN jsonb_set(content_json, '{runtime_event,snapshot,parts,0,data}', 'null'::jsonb, false)
+    ELSE content_json END
+"""
+
+
 class PostgresKernelEventLog(PostgresEventLogMixin):
     """把 ``SessionEventEnvelope`` 写进共享 session log（ksadk_events）。
 
@@ -119,7 +138,7 @@ class PostgresKernelEventLog(PostgresEventLogMixin):
         self, session_id: str, *, after_seq: int = 0, before_seq: int | None = None,
         run_id: str | None = None, event_types: list[str] | None = None,
         item_kinds: list[str] | None = None, scope_id: str | None = None,
-        limit: int = 256, newest_first: bool = False,
+        limit: int = 256, newest_first: bool = False, _for_settlement: bool = False,
     ) -> list[SessionEventEnvelope]:
         if limit < 1:
             raise ValueError("limit must be positive")
@@ -138,7 +157,8 @@ class PostgresKernelEventLog(PostgresEventLogMixin):
         args.append(limit)
         order = "DESC" if newest_first else "ASC"
         async with self._connection() as connection:
-            query = (f"SELECT id, content_json, metadata_json, seq_id, timestamp, author,"
+            content = _SETTLEMENT_CONTENT if _for_settlement else "content_json"
+            query = (f"SELECT id, {content} AS content_json, metadata_json, seq_id, timestamp, author,"
                 f" event_type, invocation_id FROM {KSADK_PG_EVENTS_TABLE} WHERE "
                 + " AND ".join(where) + f" ORDER BY seq_id {order} LIMIT ${len(args)}")
             if limit > 32 and event_types is None:
@@ -152,7 +172,11 @@ class PostgresKernelEventLog(PostgresEventLogMixin):
                     connection, budget.read_sql_seconds, budget.cleanup_seconds,
                     budget.replay_operation_seconds, budget.replay_sql_seconds,
                 )
-                rows = await replay.fetch_replay(query, *args, batch_size=1)
+                # Structural replay has many tiny deltas. Avoid one network
+                # round trip per token under the same bounded replay deadline.
+                rows = await replay.fetch_replay(
+                    query, *args, batch_size=64 if _for_settlement else 1
+                )
             else:
                 rows = await connection.fetch(query, *args)
         return self._decode_rows(session_id, rows)
@@ -1607,6 +1631,9 @@ class PostgresFencedSessionEventStore:
 
     async def read_runtime(self, session_id: str, **query) -> list[SessionEventEnvelope]:
         return await self._log.read_runtime(session_id, **query)
+
+    async def read_runtime_for_settlement(self, session_id: str, **query) -> list[SessionEventEnvelope]:
+        return await self._log.read_runtime(session_id, _for_settlement=True, **query)
 
     async def subscribe(
         self, session_id: str, after_seq: int, *, poll_interval: float = 0.25

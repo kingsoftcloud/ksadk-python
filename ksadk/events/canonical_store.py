@@ -156,7 +156,10 @@ class RuntimeEventStore:
     ``ActivationWriteGuard``），传 session service 时保持旧 carrier 兼容路径。
     """
 
-    def __init__(self, store: Any, *, session_id: str | None = None) -> None:
+    def __init__(
+        self, store: Any, *, session_id: str | None = None, _for_settlement: bool = False,
+    ) -> None:
+        self._for_settlement = _for_settlement
         if _is_session_event_store(store):
             self._event_store: SessionEventStore | None = store
             self._service = getattr(store, "session_service", None)
@@ -421,6 +424,8 @@ class RuntimeEventStore:
                                      item_kinds=item_kinds, scope_id=scope_id,
                                      event_types=event_types)
         query = getattr(self._event_store, "read_runtime", None)
+        if self._for_settlement:
+            query = getattr(self._event_store, "read_runtime_for_settlement", query)
         if callable(query):
             # Replay needs every fact of this run, but never one giant fetch
             # (or unrelated runs from the same session).
