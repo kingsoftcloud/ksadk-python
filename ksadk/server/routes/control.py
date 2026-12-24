@@ -27,6 +27,7 @@ from ksadk.runtime.conversation_execution import invoke_runtime_conversation_onc
 from ksadk.runtime_context import PlatformIdentityContext
 from ksadk.server.factory import get_runtime_execution, get_state
 from ksadk.sessions.persistence import persistence_probe_timeout
+from ksadk.tracing.identity import legacy_session_user_id
 
 from ..invocation_identity import (
     coerce_trusted_invocation_identity,
@@ -284,6 +285,7 @@ async def resume_run_action(
         "resume_instruction": str(getattr(request, "ResumeInstruction", "") or "").strip(),
     }
     user_id = session.user_id or "user"
+    storage_only = not (request.UserId or "").strip() and not legacy_session_user_id(user_id)
     custom_metadata, _metadata_runtime_controls = _split_custom_metadata(request.Metadata)
     resume_request_metadata = {
         **_metadata_runtime_controls,
@@ -326,6 +328,7 @@ async def resume_run_action(
                     launch_context=launch_context,
                     agent_id=request.AgentId,
                     user_id=user_id,
+                    _user_id_is_storage_only=storage_only,
                     messages=[],
                     session_id=request.SessionId,
                     model=request.Model,
@@ -400,6 +403,7 @@ async def resume_run_action(
                     launch_context=launch_context,
                     agent_id=request.AgentId,
                     user_id=user_id,
+                    _user_id_is_storage_only=storage_only,
                     messages=[],
                     session_id=request.SessionId,
                     model=request.Model,
@@ -443,6 +447,7 @@ async def resume_run_action(
             launch_context=launch_context,
             agent_id=request.AgentId,
             user_id=user_id,
+            _user_id_is_storage_only=storage_only,
             messages=[],
             session_id=request.SessionId,
             model=request.Model,

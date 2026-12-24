@@ -49,14 +49,14 @@ class CanonicalRuntimeRunner:
         composition: "LocalRuntimeComposition",
         *,
         agent_id: str,
-        user_id: str = "local_user",
+        user_id: str | None = None,
         session_id: str | None = None,
         model: str | None = None,
         session_service_provider: Callable[[], Any] | None = None,
     ) -> None:
         self.composition = composition
         self.agent_id = agent_id
-        self.user_id = user_id
+        self._user_id = user_id
         self.session_id = session_id or uuid.uuid4().hex[:8]
         configured_model = composition.launch_context.config.get("model")
         self.model = model or (str(configured_model) if configured_model else None)
@@ -76,6 +76,15 @@ class CanonicalRuntimeRunner:
             self._session_service_provider = lambda: service
         else:
             self._session_service_provider = session_service_provider
+
+    @property
+    def user_id(self) -> str:
+        # Preserve the local session owner even when no business user was supplied.
+        return "local_user" if self._user_id is None else self._user_id
+
+    @user_id.setter
+    def user_id(self, value: str | None) -> None:
+        self._user_id = value
 
     @staticmethod
     def _configured_models(raw: Any) -> list[dict[str, Any]]:
@@ -125,6 +134,7 @@ class CanonicalRuntimeRunner:
             launch_context=self.launch_context,
             agent_id=self.agent_id,
             user_id=self.user_id,
+            _user_id_is_storage_only=self._user_id is None,
             messages=[{"role": "user", "content": user_input}],
             session_id=self.session_id,
             model=self.model,

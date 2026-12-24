@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
 
 from ksadk.kernel.contracts import (
+    TRACE_USER_ID_KEY,
     ActivationLease,
     AgentControlCommand,
     AgentControlReceipt,
@@ -65,6 +66,10 @@ def command_digest(command: AgentControlCommand) -> str:
     # Admission derives this immutable snapshot from the current session. A
     # retry after a tag update must still resolve to the first accepted command.
     payload.pop("session_context", None)
+    if command.command_type == "enqueue" and command.source.kind in {"system", "responses", "agui"}:
+        # A retry across an SDK upgrade may add the trace hint to the same
+        # accepted turn. Keep the original receipt and its identity unchanged.
+        payload.pop(TRACE_USER_ID_KEY, None)
     if command.command_type == "submit_interaction":
         payload.pop("token_ref", None)
     canonical["payload"] = payload

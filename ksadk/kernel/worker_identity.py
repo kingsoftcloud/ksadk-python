@@ -13,6 +13,26 @@ from ksadk.sessions.agent_identity import session_agent_ids
 from ksadk.sessions.invocation_identity import identity_native_user_id
 
 
+def worker_trace_user_id(
+    command: AgentControlCommand, owner: str, *, account_id: str | None = None
+) -> str:
+    """Project telemetry after authorization, independently of the storage key."""
+    from ksadk.kernel.contracts import TRACE_USER_ID_KEY
+    from ksadk.runtime_context import PlatformIdentityContext
+    from ksadk.tracing.identity import business_user_id, legacy_session_user_id
+
+    identity = PlatformIdentityContext.from_payload(command.payload.get("invocation_identity"))
+    if not identity.is_empty:
+        return business_user_id(identity)
+    if TRACE_USER_ID_KEY in command.payload:
+        explicit = business_user_id(None, command.payload[TRACE_USER_ID_KEY])
+        if command.source.kind == "agui":
+            return explicit
+        if command.source.kind in {"system", "responses"} and explicit == owner.strip():
+            return explicit
+    return legacy_session_user_id(owner, account_id, tenant_id=command.tenant_id)
+
+
 async def prepare_worker_identity(
     *,
     command: AgentControlCommand,

@@ -55,7 +55,7 @@ from ksadk.kernel.store import (
     control_event,
 )
 from ksadk.kernel.worker_controls import WorkerControlMixin
-from ksadk.kernel.worker_identity import prepare_worker_identity
+from ksadk.kernel.worker_identity import prepare_worker_identity, worker_trace_user_id
 from ksadk.kernel.worker_interactions import WorkerInteractionMixin
 from ksadk.runtime.adapter import (
     CONVERSATION_PREPROCESSING_METADATA_KEY,
@@ -643,6 +643,11 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
         start_request = StartRequest(
             input=command.payload.get("content"),
             user_id=effective_user_id,
+            trace_user_id=worker_trace_user_id(
+                command,
+                effective_user_id,
+                account_id=(prepared_conversation or {}).get("account_id"),
+            ),
             session_id=command.session_id,
             agent_id=session_agent_id,
             model=selected_model,

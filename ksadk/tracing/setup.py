@@ -24,6 +24,7 @@ from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from ksadk.tracing.exporters.inmemory_exporter import InMemoryExporter
+from ksadk.tracing.identity import USER_ATTRIBUTES, current_trace_identity
 
 logger = logging.getLogger(__name__)
 
@@ -610,23 +611,42 @@ class _SessionIdentitySpanProcessor(SpanProcessor):
     def on_start(self, span, parent_context=None):
         from opentelemetry import trace
 
-        from ksadk.runtime_context import get_current_invocation_context
-
-        invocation = get_current_invocation_context()
+        identity = current_trace_identity()
         parent = trace.get_current_span(parent_context)
+        parent_attributes = getattr(parent, "attributes", None) or {}
+        attributes = span.attributes or {}
         session_id = (
-            (invocation.session_id if invocation else "")
-            or (span.attributes or {}).get("ksadk.session_id")
-            or (getattr(parent, "attributes", None) or {}).get("ksadk.session_id")
+            (identity.session_id if identity else "")
+            or attributes.get("ksadk.session_id")
+            or parent_attributes.get("ksadk.session_id")
         )
+        user_id = identity.user_id if identity else attributes.get("ksadk.user_id")
+        # Missing session IDs do not establish a shared business session.
+        # Outside an invocation, leave the child's own identity intact.
+        if (
+            identity is None
+            and session_id
+            and session_id == parent_attributes.get("ksadk.session_id")
+            and attributes.get("session.id", session_id) == session_id
+            and not any(key in attributes for key in (*USER_ATTRIBUTES, "langfuse.user_id"))
+        ):
+            user_id = parent_attributes.get("ksadk.user_id")
         if session_id:
             span.set_attribute("ksadk.session_id", session_id)
+        # Empty marks a scoped anonymous turn. Frameworks can set their own
+        # user attributes later, even after the invocation context has exited.
+        if user_id is not None:
+            span.set_attribute("ksadk.user_id", user_id)
         self._processor.on_start(span, parent_context=parent_context)
 
     def on_end(self, span):
-        session_id = (span.attributes or {}).get("ksadk.session_id")
+        attributes = span.attributes or {}
+        session_id = attributes.get("ksadk.session_id")
+        user_id = attributes.get("ksadk.user_id")
+        if not session_id and user_id is None:
+            return self._processor.on_end(span)
+        attributes = dict(attributes)
         if session_id:
-            attributes = dict(span.attributes)
             attributes.update(
                 {
                     "session.id": session_id,
@@ -636,8 +656,14 @@ class _SessionIdentitySpanProcessor(SpanProcessor):
             )
             if "langfuse.session_id" in attributes:
                 attributes["langfuse.session_id"] = session_id
-            span = _clone_span(span, attributes=attributes, resource=span.resource)
-        self._processor.on_end(span)
+        if user_id:
+            attributes.update(dict.fromkeys(USER_ATTRIBUTES, user_id))
+            if "langfuse.user_id" in attributes:
+                attributes["langfuse.user_id"] = user_id
+        elif user_id == "":
+            for key in (*USER_ATTRIBUTES, "langfuse.user_id"):
+                attributes.pop(key, None)
+        self._processor.on_end(_clone_span(span, attributes=attributes, resource=span.resource))
 
     def shutdown(self):
         self._processor.shutdown()

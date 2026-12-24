@@ -105,6 +105,101 @@ async def test_local_agui_prepares_session_for_the_agent_used_by_the_worker(monk
     assert (await service.get_session_metadata(command.session_id)).agent_id == "my-graph"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["run", "responses", "agui"])
+@pytest.mark.parametrize("user", [None, "user", "local-user", "agui-user", "local"])
+async def test_trace_user_survives_kernel_admission_and_restore(
+    monkeypatch,
+    tmp_path,
+    surface,
+    user,
+):
+    from ksadk.kernel import bootstrap
+    from ksadk.kernel.contracts import TRACE_USER_ID_KEY
+    from ksadk.kernel.store import command_digest
+    from ksadk.kernel.worker_identity import prepare_worker_identity, worker_trace_user_id
+    from ksadk.runtime import RuntimeLaunchContext, StartRequest
+    from ksadk.server.routes import dependencies, openai_compat, run
+    from ksadk.sessions.in_memory import InMemorySessionService
+    from ksadk.tracing.identity import runtime_user_id
+
+    service = InMemorySessionService()
+    kernel = StubKernel()
+    launch = RuntimeLaunchContext(runtime_type="langgraph", project_dir=tmp_path)
+    runtime = SimpleNamespace(config=SimpleNamespace(session_service=service))
+    monkeypatch.setenv("KSADK_AGENT_KERNEL", "1")
+    monkeypatch.setattr(ingress, "_kernel", kernel)
+    monkeypatch.setattr(bootstrap, "get_agent_kernel_runtime", lambda: runtime)
+    monkeypatch.setattr(dependencies, "resolve_session_service", lambda: service)
+    monkeypatch.setattr(run, "get_runtime_execution", lambda: (None, launch))
+    monkeypatch.setattr(openai_compat, "get_runtime_execution", lambda: (None, launch))
+    messages = [{"role": "user", "content": "hello"}]
+    if surface == "run":
+        await run.run_agent_action(
+            run.RunAgentActionRequest(
+                AgentId="agent",
+                SessionId="s1",
+                Messages=messages,
+                Stream=True,
+                **({"UserId": user} if user else {}),
+            )
+        )
+    elif surface == "responses":
+        await openai_compat.responses(
+            openai_compat.ResponsesRequest(
+                input=messages,
+                session_id="s1",
+                user=user,
+                stream=True,
+            )
+        )
+    else:
+        agui = pytest.importorskip("ag_ui.core")
+        from ksadk.agui.agent import KsadkAGUIAgent
+
+        agent = KsadkAGUIAgent(name="agent", executor=object(), launch_context=launch)
+        await agent._local_kernel_stream(
+            agui.RunAgentInput(
+                threadId="s1",
+                runId="id",
+                state={},
+                tools=[],
+                context=[],
+                messages=[agui.UserMessage(id="msg", content="hello")],
+                forwardedProps={"userId": user} if user else {},
+            )
+        )
+
+    ((command, _),) = kernel.submits
+    # Requests retried across an SDK upgrade keep the same idempotency digest.
+    before = dict(command.payload)
+    before.pop(TRACE_USER_ID_KEY, None)
+    digest = command_digest(command)
+    assert digest == command_digest(command.model_copy(update={"payload": before}))
+    changed = {**before, "content": "different message"}
+    assert digest != command_digest(command.model_copy(update={"payload": changed}))
+    verified = {**before, "invocation_identity": {"subject_id": "other"}}
+    assert digest != command_digest(command.model_copy(update={"payload": verified}))
+    session = await service.get_session_metadata("s1")
+    owner, _, _ = await prepare_worker_identity(
+        command=command,
+        defaults={"agent_id": session.agent_id},
+        session_service=service,
+    )
+    assert owner == (command.tenant_id if surface == "agui" else user or "user")
+    request = StartRequest(
+        input="hi",
+        user_id=owner,
+        session_id="s1",
+        trace_user_id=worker_trace_user_id(command, owner),
+    )
+    restored = StartRequest.from_kernel_snapshot(
+        request.model_dump(mode="json"), tenant_id=command.tenant_id
+    )
+    assert restored.user_id == owner
+    assert runtime_user_id(restored, None) == (user or "")
+
+
 def test_response_projector_resolves_completed_output_refs():
     from ksadk.server.routes.kernel_ingress import _new_responses_projector
 
