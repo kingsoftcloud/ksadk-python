@@ -1,10 +1,13 @@
 """Replay-safe authorization boundary for explicitly integrated LangGraph nodes."""
 
+import logging
 import os
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
 from .client import BrokerError, MCPToolOutcomeUnknown
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = "mcp.authorization/v1"
 MARKER = "x-ksadk-mcp-authorization"
@@ -365,8 +368,22 @@ async def call_mcp_tool(
                 result = await extension.claim_dispatch(run_id, request_key, call_digest)
                 if result is None:
                     dispatched = True
-                    result = (await session.call_tool(tool, arguments)).model_dump(mode="json", by_alias=True)
-                    await extension.finish_dispatch(run_id, request_key, call_digest, result)
+                    phase = "call_tool"
+                    try:
+                        reply = await session.call_tool(tool, arguments)
+                        phase = "serialize_reply"
+                        result = reply.model_dump(mode="json", by_alias=True)
+                        phase = "save_receipt"
+                        await extension.finish_dispatch(run_id, request_key, call_digest, result)
+                    except Exception as error:
+                        # The exception text, payload, arguments and remote URL
+                        # may all contain credentials. Keep only protocol codes.
+                        code = getattr(getattr(error, "error", None), "code", None)
+                        logger.warning(
+                            "OAuth MCP dispatch failed phase=%s rpc=%s", phase,
+                            code if type(code) is int and -32768 <= code <= -32000 else "unknown",
+                        )
+                        raise
         except BrokerError as exc:
             if not dispatched:
                 raise

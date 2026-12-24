@@ -178,3 +178,48 @@ async def test_recovery_wait_preserves_owner_and_original_receipt(outcome):
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_recovery_backoff_releases_pool_slot(monkeypatch):
+    engine = create_async_engine(dsn(), pool_size=2, max_overflow=0)
+    store = PostgresA2AInvocationCheckpointStore(
+        engine, account_id=str(uuid.uuid4()), tenant_id="tenant", runtime_id="runtime"
+    )
+    saved = checkpoint(str(uuid.uuid4()))
+    saved = saved.model_copy(update={"request": saved.request.model_copy(update={
+        "deadline_unix_seconds": time.time() + 10,
+    })})
+    original_sleep = asyncio.sleep
+    waiting = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def sleep(delay):
+        if delay == 0.1:
+            waiting.set()
+            await resume.wait()
+        else:
+            await original_sleep(delay)
+
+    async def recover():
+        async with store.lease(saved.handle.scope_id, wait_for_recovery=True) as lease:
+            return await lease.load()
+
+    try:
+        await store.initialize()
+        async with store.lease(saved.handle.scope_id) as owner:
+            await owner.save(saved)
+            monkeypatch.setattr(asyncio, "sleep", sleep)
+            task = asyncio.create_task(recover())
+            try:
+                await asyncio.wait_for(waiting.wait(), 2)
+                assert engine.pool.checkedout() == 1
+                assert (await store.read(saved.handle.scope_id)) == saved
+            except BaseException:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+        resume.set()
+        assert await asyncio.wait_for(task, 2) == saved
+    finally:
+        await engine.dispose()

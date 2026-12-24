@@ -216,9 +216,9 @@ class PostgresA2AInvocationCheckpointStore:
             raise ValueError("A2A_CHECKPOINT_SCOPE_REQUIRED")
         key = self._key(scope_id)
         lock_id = int.from_bytes(bytes.fromhex(key)[:8], "big", signed=True)
-        async with self._lease_engine.connect() as connection:
-            wait_deadline = None
-            while True:
+        wait_deadline = None
+        while True:
+            async with self._lease_engine.connect() as connection:
                 if (wait_deadline is not None
                         and asyncio.get_running_loop().time() >= wait_deadline):
                     raise TimeoutError("A2A_CHECKPOINT_RECOVERY_TIMEOUT")
@@ -233,7 +233,24 @@ class PostgresA2AInvocationCheckpointStore:
                     await connection.invalidate()
                     raise
                 if acquired:
-                    break
+                    lease = _CheckpointLease(connection, key, scope_id)
+                    try:
+                        yield lease
+                    finally:
+                        lease._active = False
+                        # A failed statement may leave a transaction aborted. Roll it
+                        # back before releasing the session lock into the pool.
+                        try:
+                            if not connection.closed and not connection.invalidated:
+                                await connection.rollback()
+                                await connection.execute(
+                                    text("SELECT pg_advisory_unlock(:key)"), {"key": lock_id}
+                                )
+                                await connection.commit()
+                        except BaseException:
+                            await connection.invalidate()
+                            raise
+                    return
                 if not wait_for_recovery:
                     raise InvocationCheckpointBusy("A2A_INVOCATION_BUSY")
                 if wait_deadline is None:
@@ -251,24 +268,9 @@ class PostgresA2AInvocationCheckpointStore:
                         raise ValueError("A2A_CHECKPOINT_IDENTITY_CONFLICT")
                     remaining = saved.request.deadline_unix_seconds - time.time()
                     wait_deadline = asyncio.get_running_loop().time() + remaining
-                remaining = wait_deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    raise TimeoutError("A2A_CHECKPOINT_RECOVERY_TIMEOUT")
-                await asyncio.sleep(min(0.1, remaining))
-            lease = _CheckpointLease(connection, key, scope_id)
-            try:
-                yield lease
-            finally:
-                lease._active = False
-                # A failed statement may leave a transaction aborted. Roll it
-                # back before releasing the session lock into the pool.
-                try:
-                    if not connection.closed and not connection.invalidated:
-                        await connection.rollback()
-                        await connection.execute(
-                            text("SELECT pg_advisory_unlock(:key)"), {"key": lock_id}
-                        )
-                        await connection.commit()
-                except BaseException:
-                    await connection.invalidate()
-                    raise
+            # Only the lock owner needs a pinned PostgreSQL session. Other
+            # tasks (including cancellation) need the pool during backoff.
+            remaining = wait_deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise TimeoutError("A2A_CHECKPOINT_RECOVERY_TIMEOUT")
+            await asyncio.sleep(min(0.1, remaining))

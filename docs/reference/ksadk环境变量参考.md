@@ -801,7 +801,7 @@ LangGraph 内部 `values` 或 `updates` 快照达到 256 KiB 时，Kernel 先在
 | `KSADK_DB_WRITE_SQL_SECONDS` | 15 | write sql 阶段预算 |
 | `KSADK_DB_WRITE_OPERATION_SECONDS` | 30 | write operation 阶段预算 |
 | `KSADK_DB_CHECKPOINT_READ_OPERATION_SECONDS` | 45 | 原生检查点整次读取，包含 saver 锁等待和至多一次瞬态纯读重试；每条 SQL 仍使用读取 SQL 预算 |
-| `KSADK_DB_LOCK_SECONDS` | 2 | lock 阶段预算 |
+| `KSADK_DB_LOCK_SECONDS` | 2 | PostgreSQL 等锁上限。等待超时会使当前操作失败，持锁者不受影响 |
 | `KSADK_DB_CLEANUP_SECONDS` | 2 | cleanup 阶段预算 |
 | `KSADK_DB_REPLAY_OPERATION_SECONDS` | 60 | replay operation 阶段预算 |
 | `KSADK_DB_REPLAY_SQL_SECONDS` | 10 | replay sql 阶段预算 |
@@ -810,6 +810,10 @@ LangGraph 内部 `values` 或 `updates` 快照达到 256 KiB 时，Kernel 先在
 | `KSADK_HISTORY_INITIAL_EVENTS` | 256 | 初始投影窗口，范围 32–256 条 |
 | `KSADK_HISTORY_EVENT_PAGE_BYTES` | 524288 | 原始事件 HTTP 页字节目标，范围 64 KiB～4 MiB；保留完整事实 |
 | `KSADK_HISTORY_READ_CONCURRENCY` | 4 | 每进程 PG 历史传输并发，范围 1–32 |
+
+PostgreSQL 会话、Kernel、OAuth MCP 的持久化共用上述借用和清理预算。写事务在数据库端同时限制等锁、单条语句和事务内空闲时间，默认分别为 2、15、30 秒，保留更短的数据库设置。事务内空闲超时只处理打开事务后停止执行 SQL 的连接。普通空闲池连接仍可复用。OAuth 工具已派发却未收到或未保存结果时，请核对上游结果，避免重复操作。
+
+托管 A2A 每个运行实例的两个连接池合计最多 15 条，任务和事件使用 10 条，调用租约使用 5 条。只有获得租约的一方需要在远程调用期间保留会话级互斥锁。等待恢复时，每次检查后先归还连接再等待。独立创建的连接池和其他进程另计。
 
 完整 replay 使用独立预算；普通分页不会隐式恢复全部会话。数据库恢复不会覆盖尚有未持久化事件的内存会话。
 

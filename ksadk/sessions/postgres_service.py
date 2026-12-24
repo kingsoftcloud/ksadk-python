@@ -58,6 +58,7 @@ from ksadk.sessions.db_budget import (
     bounded_driver_call,
     release_pool_lease,
     session_db_budget,
+    set_transaction_limits,
 )
 from ksadk.sessions.errors import SessionBackendUnavailable
 from ksadk.sessions.history_budget import CURRENT_HISTORY_READ_BUDGET
@@ -84,7 +85,13 @@ def _write_deadline(method):
 class _TimedConnection:
     """Apply the phase's command budget to every asyncpg statement."""
 
-    def __init__(self, connection: Any, sql_seconds: float, cleanup_seconds: float = 1.0, replay_seconds: float = 30.0, replay_sql_seconds: float | None = None) -> None:
+    def __init__(
+        self, connection: Any, sql_seconds: float, cleanup_seconds: float = 1.0,
+        replay_seconds: float = 30.0, replay_sql_seconds: float | None = None,
+        *, budget: DatabaseBudget | None = None, write: bool = False,
+    ) -> None:
+        self._budget = budget
+        self._write = write
         self._connection = connection
         self._sql_seconds = sql_seconds
         self._cleanup_seconds = cleanup_seconds
@@ -226,6 +233,8 @@ class _TimedConnection:
         await bounded_driver_call(transaction.__aenter__(), self._connection,
                                   self._sql_seconds, self._cleanup_seconds)
         try:
+            if self._budget is not None:
+                await set_transaction_limits(self, self._budget, write=self._write)
             yield transaction
         except BaseException as exc:
             try:
@@ -376,11 +385,17 @@ class PostgresSessionService(
                 async with asyncio.timeout(budget.write_operation_seconds):
                     lease = self._pool.acquire(timeout=acquire)
                     connection = await asyncio.wait_for(lease.__aenter__(), timeout=acquire)
-                    yield _TimedConnection(connection, sql, budget.cleanup_seconds, budget.replay_operation_seconds, budget.replay_sql_seconds)
+                    yield _TimedConnection(
+                        connection, sql, budget.cleanup_seconds, budget.replay_operation_seconds,
+                        budget.replay_sql_seconds, budget=budget, write=write,
+                    )
             else:
                 lease = self._pool.acquire(timeout=acquire)
                 connection = await asyncio.wait_for(lease.__aenter__(), timeout=acquire)
-                yield _TimedConnection(connection, sql, budget.cleanup_seconds, budget.replay_operation_seconds, budget.replay_sql_seconds)
+                yield _TimedConnection(
+                    connection, sql, budget.cleanup_seconds, budget.replay_operation_seconds,
+                    budget.replay_sql_seconds, budget=budget, write=write,
+                )
         finally:
             if lease is not None and connection is not None:
                 try:
@@ -390,12 +405,6 @@ class PostgresSessionService(
                     _cleanup_deadline.reset(token)
             else:
                 _cleanup_deadline.reset(token)
-
-    async def _set_lock_timeout(self, connection: _TimedConnection) -> None:
-        milliseconds = max(1, int(self.db_budget.lock_seconds * 1000))
-        await connection.fetchval(
-            "SELECT set_config('lock_timeout', $1, true)", f"{milliseconds}ms"
-        )
 
     @_write_deadline
     async def create_session(
@@ -408,7 +417,6 @@ class PostgresSessionService(
         session_key = session_id or new_session_id()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 existing = await self._get_session_with_connection(
                     connection, session_key, include_events=False
                 )
@@ -561,7 +569,6 @@ class PostgresSessionService(
         now = time.time()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 inserted = await connection.fetchval(
                     f"INSERT INTO {KSADK_PG_SESSIONS_TABLE} ("
                     "namespace,tenant_id,workspace_id,id,agent_id,user_id,title,"
@@ -666,7 +673,6 @@ class PostgresSessionService(
     async def _delete_session_transaction(self, session_id: str) -> bool:
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 if not await connection.fetchval(
                     f"SELECT 1 FROM {KSADK_PG_SESSIONS_TABLE} "
                     "WHERE namespace=$1 AND id=$2 FOR UPDATE",
@@ -712,7 +718,6 @@ class PostgresSessionService(
         await self._ensure_schema()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 row = await connection.fetchrow(
                     f"""
                     SELECT id, agent_id, user_id, title, title_source, summary,
@@ -783,7 +788,6 @@ class PostgresSessionService(
         state_column = ", state_json" if event.state_delta else ""
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 session_row = await connection.fetchrow(
                     f"""
                     SELECT agent_id, user_id, created_at, version{state_column}
@@ -1846,7 +1850,6 @@ class PostgresSessionService(
         await self._ensure_schema()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 updated_at = time.time()
                 if scope == "session":
                     if not session_id:
