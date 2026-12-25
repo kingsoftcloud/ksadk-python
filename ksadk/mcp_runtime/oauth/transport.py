@@ -19,6 +19,8 @@ import ssl
 # `AsyncConnectionPool.__init__` 实测一致），所以只需换导入。
 from ksadk._mcp_compat import httpx_module
 
+from ._concurrency import timed
+
 httpx = httpx_module()
 if httpx.__name__ == "httpx2":
     import httpcore2 as httpcore
@@ -75,7 +77,10 @@ class MCPTransport(httpx.AsyncHTTPTransport):
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=ssl.create_default_context(),
             max_connections=4,
-            max_keepalive_connections=0,
+            # This pool is created and closed inside a single authorized
+            # session. Keep spare sockets for sequential POSTs alongside SSE.
+            max_keepalive_connections=2,
+            keepalive_expiry=5.0,
             retries=0,
             network_backend=MCPNetworkBackend(allow_loopback=local),
         )
@@ -83,7 +88,8 @@ class MCPTransport(httpx.AsyncHTTPTransport):
     async def handle_async_request(self, request):
         if request.url != self.resource:
             raise httpx.ConnectError("MCP_ENDPOINT_CHANGED")
-        response = await super().handle_async_request(request)
+        with timed("mcp_http_headers"):
+            response = await super().handle_async_request(request)
         if 300 <= response.status_code < 400:
             await response.aclose()
             raise httpx.ConnectError("MCP_REDIRECT_NOT_ALLOWED")

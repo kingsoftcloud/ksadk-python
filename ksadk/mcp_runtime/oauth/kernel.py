@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
 
+from ._concurrency import ConcurrentReads, timed
 from .client import BrokerError, MCPToolOutcomeUnknown
 from .langgraph import MARKER, prepare_connection, require_wait_checkpoint
 from .security import digest, verify
@@ -66,6 +68,7 @@ class MCPAuthorizationExtension:
         self._next_poll = {}
         self._schema_ready = False
         self._activation_lock = asyncio.Lock()
+        self._reads = ConcurrentReads()
         self._negotiated = False
 
     def _connection(self, *, write=False):
@@ -86,7 +89,11 @@ class MCPAuthorizationExtension:
                 self._negotiated = True
         from .langgraph import current_declaration
 
-        run = await self.store.load_run(run_id)
+        subject = digest(identity(context.to_payload()))
+        with timed("load_binding"):
+            run = await self._reads.read(
+                ("binding", run_id, subject), lambda: self.store.load_run(run_id)
+            )
         if not run or not run.metadata.get("authorization_ref") or not run.metadata.get("command_id"):
             raise BrokerError("TASK_BINDING_MISMATCH")
         binding = {
@@ -96,7 +103,7 @@ class MCPAuthorizationExtension:
         declaration = current_declaration(config_id)
         if declaration is not None:
             binding["declaration"] = declaration
-        return {**binding, "subject_digest": digest(identity(context.to_payload()))}
+        return {**binding, "subject_digest": subject}
 
     async def ensure_authorization(self, run_id, config_id, request_key):
         require_wait_checkpoint(hosted=True)
@@ -111,11 +118,22 @@ class MCPAuthorizationExtension:
         binding = await self._tool_binding(run_id, config_id)
         query = dict(task_id=run_id, config_id=config_id, request_key=request_key,
                      rejected_grant_version=rejected_grant_version, **binding)
-        status = await self.client.call("LookupMcpCredential", **query)
+
+        async def lookup():
+            with timed("lookup_credential"):
+                return await self.client.call("LookupMcpCredential", **query)
+
+        # A request key can refer to its own suspended/cancelled wait. Neither
+        # that decision nor a provider rejection can be shared across calls.
+        if rejected_grant_version is not None:
+            status = await lookup()
+        else:
+            status = await self._reads.read(("lookup", digest(query)), lookup)
         if status.get("status") == "refresh_required":
-            await self.client.prepare(run_id, config_id, **binding)
-            return await self.client.call("LookupMcpCredential", **query)
-        return status
+            with timed("prepare"):
+                await self.client.prepare(run_id, config_id, **binding)
+            return await lookup()
+        return deepcopy(status)
 
     async def claim_dispatch(self, run_id, request_key, call_digest):
         """Only the inserter may send. A crash after sending cannot elect a second sender."""
