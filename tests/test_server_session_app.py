@@ -4279,6 +4279,9 @@ async def test_resume_run_stream_persists_resuming_event_before_response(monkeyp
         await asyncio.sleep(0.05)
         return await real_append(**kwargs)
 
+    # Patch both entry points before the lazy facade can cache the temporary function.
+    conversations = importlib.import_module("ksadk.conversations")
+    monkeypatch.setattr(conversations, "append_run_status_event", slow_append_run_status_event)
     monkeypatch.setattr(
         conversation_runtime, "append_run_status_event", slow_append_run_status_event
     )
