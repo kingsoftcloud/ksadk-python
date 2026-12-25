@@ -93,6 +93,29 @@ def test_merged_release_resolves_real_roles_and_preserves_original_validator(mod
     assert 'body_sha256' in json.dumps(evidence)
 
 
+def test_generated_source_references_belong_to_current_release(module, tmp_path):
+    text = (ROOT / 'docs/maintainer-approval-record.md').read_text()
+    selected = module.read_policy(text, CURRENT_VERSION)
+    web = json.loads((ROOT / 'scripts/web-assets/ksadk-web-source.json').read_text())
+    evidence = module.resolve(policy(), MERGE, API())
+    resolved = module.effective_record(text, evidence)
+    current, archived = resolved.split('## Historical ', 1)
+    # Only the active section may be stamped with the new release SHA.
+    assert MERGE not in archived
+    record = tmp_path / 'current.md'
+    record.write_text(current)
+    checks = module.validate_approval_record(
+        record, version=CURRENT_VERSION, expected_current_commit=MERGE,
+    )
+    assert all(check.ok for check in checks), checks
+    sources = {c.name: json.loads(c.detail)['actual'] for c in checks
+               if c.name.endswith('-current-commit')}
+    assert selected['runtime_source'] in sources['publication-strategy:ksadk-python-current-commit']
+    web_ref = sources['publication-strategy:ksadk-web-current-commit']
+    assert web['source_commit'] in web_ref
+    assert f"{web['package_name']}@{web['package_version']}" in web_ref
+
+
 def test_separate_role_holders_are_supported(module):
     api = API()
     api.comments = [comment('maintainer', ROLES[:1]), comment('security', ROLES[1:])]
