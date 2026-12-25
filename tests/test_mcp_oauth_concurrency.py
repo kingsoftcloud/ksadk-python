@@ -90,7 +90,7 @@ async def test_cancelled_reader_does_not_cancel_followers_or_keep_a_result():
 
 @pytest.mark.asyncio
 async def test_concurrent_catalog_pages_are_scoped_and_rebuild_client_state(monkeypatch):
-    from mcp.types import ListToolsResult, Tool
+    from mcp.types import Tool
 
     from ksadk.events import run_authority
     from ksadk.mcp_runtime.oauth import langgraph as lg
@@ -118,9 +118,11 @@ async def test_concurrent_catalog_pages_are_scoped_and_rebuild_client_state(monk
             await asyncio.sleep(0.01)
             counts.append(cursor)
             name = "allowed" if cursor else "filtered"
-            return ListToolsResult(
+            # This fake implements the MCP 2.x absorption hook. Model its
+            # page shape independently of the MCP version installed by CI.
+            return SimpleNamespace(
                 tools=[Tool(name=name, inputSchema={"type": "object"})],
-                nextCursor=None if cursor else "second",
+                next_cursor=None if cursor else "second",
             )
 
         def _absorb_tool_listing(self, listing, *, complete):
