@@ -341,6 +341,9 @@ class PostgresSessionService(
         except ValueError:
             transfers = 4
         self._history_transfer_slots = asyncio.Semaphore(transfers)
+        # A slow initial prompt replay must not monopolize the session pool.
+        # Leave room for a writer and a short read where pool size permits.
+        self._model_replay_slots = asyncio.Semaphore(max(1, max_size - 2))
 
     @asynccontextmanager
     async def history_read_scope(self) -> AsyncIterator[None]:
@@ -357,6 +360,26 @@ class PostgresSessionService(
                 yield
             finally:
                 self._history_read_lease.reset(token)
+
+    @asynccontextmanager
+    async def _model_replay_connection(self) -> AsyncIterator[_TimedConnection]:
+        # Never queue while holding a scoped lease. A different task cannot
+        # use that lease and must still pass through admission.
+        shared = self._history_read_lease.get()
+        if shared is not None and shared[0] is asyncio.current_task():
+            async with self._connection() as connection:
+                yield connection
+            return
+        # Admission uses at most one read phase *within* the replay budget.
+        # No pool checkout or transaction exists while waiting here. Real
+        # pool contention still observes the shorter checkout timeout.
+        now = asyncio.get_running_loop().time()
+        end = now + self.db_budget.replay_operation_seconds
+        async with asyncio.timeout_at(min(end, now + self.db_budget.read_sql_seconds)) as deadline:
+            async with self._model_replay_slots:
+                deadline.reschedule(end)
+                async with self._connection() as connection:
+                    yield connection
 
     @asynccontextmanager
     async def _connection(self, *, write: bool = False) -> AsyncIterator[_TimedConnection]:
@@ -991,7 +1014,9 @@ class PostgresSessionService(
         content = _model_history_content() if model_history else _message_projection_content()
         compact = content != "content_json"
         selected_content = f"({content}) AS content_json" if compact else content
-        async with self._connection() as connection:
+        initial_replay = model_history and limit is None and after_seq_id is None
+        acquire = self._model_replay_connection if initial_replay else self._connection
+        async with acquire() as connection:
             if limit is not None:
                 params.extend([limit, offset or 0])
                 limit_param = len(params) - 1
