@@ -10,6 +10,7 @@ import os
 import re
 import uuid
 from typing import Any, Dict, Mapping
+from weakref import WeakValueDictionary
 
 from langgraph.types import Command
 
@@ -70,7 +71,7 @@ class LangGraphRunner(
         self._managed_checkpoint_error: tuple[str, str] | None = None
         self._managed_checkpoint_pool: Any = None
         self._identity_thread_bindings: dict[str, str] = {}
-        self._identity_thread_lock = asyncio.Lock()
+        self._identity_thread_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._tunnel_tools = None
 
     def load_agent(self) -> None:

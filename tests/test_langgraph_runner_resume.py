@@ -2179,3 +2179,57 @@ async def test_invoke_hook_returns_non_dict_raises_type_error():
     runner = _make_runner(module=SimpleNamespace(ksadk_prepare_state=ksadk_prepare_state))
     with pytest.raises(TypeError, match="ksadk_prepare_state"):
         await runner.invoke({"session_id": "s1", "input": "hello"})
+
+
+@pytest.mark.asyncio
+async def test_slow_session_binding_does_not_block_other_sessions(tmp_path, monkeypatch):
+    import asyncio
+    from contextvars import ContextVar
+
+    from ksadk.sessions import bind_session_service
+    from ksadk.sessions.continuity import ConversationSessionCore
+    from ksadk.sessions.in_memory import InMemorySessionService
+
+    service = InMemorySessionService()
+    for sid in ("slow", "other"):
+        await service.create_session("agent", "user", sid)
+    runner = LangGraphRunner(SimpleNamespace(entry_point="agent.py", agent_variable="graph"), str(tmp_path))
+    owner = ContextVar("owner", default="owner-a")
+    monkeypatch.setattr(runner, "_invocation_identity_scope_ref", owner.get)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = ConversationSessionCore.get_binding_by_session_id
+    calls = []
+
+    async def pause(self, session_id, runner_key):
+        calls.append(session_id)
+        if session_id == "slow":
+            entered.set()
+            await release.wait()
+        return await original(self, session_id, runner_key)
+
+    monkeypatch.setattr(ConversationSessionCore, "get_binding_by_session_id", pause)
+    with bind_session_service(service):
+        first = asyncio.create_task(runner._get_session_config("slow"))
+        pending = [first]
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            duplicate = asyncio.create_task(runner._get_session_config("slow"))
+            token = owner.set("owner-b")
+            try:
+                foreign = asyncio.create_task(runner._get_session_config("slow"))
+            finally:
+                owner.reset(token)
+            pending.extend([duplicate, foreign])
+            other = await asyncio.wait_for(runner._get_session_config("other"), 1)
+            assert calls == ["slow", "other"]
+            assert not duplicate.done() and not foreign.done()
+            release.set()
+            original_config = await first
+            assert await duplicate == original_config
+            assert other != original_config
+            with pytest.raises(ValueError, match="different business identity"):
+                await foreign
+            assert calls.count("slow") == 2
+        finally:
+            release.set()
+            await asyncio.gather(*pending, return_exceptions=True)

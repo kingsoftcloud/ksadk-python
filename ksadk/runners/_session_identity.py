@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 from collections.abc import Mapping
@@ -275,7 +276,10 @@ class LangGraphSessionIdentityMixin:
         if cached:
             return self._get_config(cached)
 
-        async with self._identity_thread_lock:
+        # Different owners of the same external session must still serialize
+        # the read/check/bind sequence, including the initial unbound state.
+        lock = self._identity_thread_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
             cached = self._identity_thread_bindings.get(cache_key)
             if cached:
                 return self._get_config(cached)
