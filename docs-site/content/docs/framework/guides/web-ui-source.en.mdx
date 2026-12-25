@@ -32,7 +32,7 @@ The package build verifies the origin and content hashes of the embedded chat UI
 make sync-ksadk-web-static
 
 # Assert the version pinned in the current source manifest
-make sync-ksadk-web-static KSADK_WEB_VERSION=0.3.26
+make sync-ksadk-web-static KSADK_WEB_VERSION=0.3.27
 ```
 
 <Callout type="warning" title="Do not pull GitHub latest release at wheel build time">
@@ -49,7 +49,7 @@ For local development, explicitly set `KSADK_WEB_TARBALL=/absolute/path/package.
 `make build` and `make build-wheel` consume pinned `ksadk-web` assets before building the wheel. Internal and public checkouts use the same workflow.
 
 ```bash
-make build-wheel KSADK_WEB_VERSION=0.3.26
+make build-wheel KSADK_WEB_VERSION=0.3.27
 ```
 
 Wheel users do not need to compile the frontend. The universal wheel does not include framework dependencies or native toolchains; fully disconnected installation also needs an appropriate dependency wheelhouse.
@@ -58,7 +58,7 @@ Wheel users do not need to compile the frontend. The universal wheel does not in
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `KSADK_WEB_VERSION` | manifest-pinned `0.3.26` | Checks the version against the reviewed source manifest. Update the manifest and verification record together |
+| `KSADK_WEB_VERSION` | manifest-pinned `0.3.27` | Checks the version against the reviewed source manifest. Update the manifest and verification record together |
 | `KSADK_WEB_TARBALL` | empty | Explicit local npm archive; bypasses the release pin while retaining safety checks and recording actual hashes |
 | `KSADK_WEB_REGISTRY` | `https://registry.npmjs.org` | The SDK manifest pins the release archive URL independently of this setting |
 

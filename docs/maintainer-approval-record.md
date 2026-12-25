@@ -24,7 +24,7 @@ Candidate only: source synchronization for 0.9.0; this does not authorize PyPI p
 | Rewritten Git history after secret scan | No |
 
 - `ksadk-python`: [SDK 0.9.0 candidate PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) includes the runtime source [`cf1eaba67190`](https://github.com/kingsoftcloud/ksadk-python/commit/cf1eaba671900965162f299884fac1cd8ab94ae3). Final review and release sign-offs must identify the actual PR head.
-- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.26`, source `46c1ad6cc01455fa51a38aa433c6671d7494abfa`. [Web PR #72](https://github.com/kingsoftcloud/ksadk-web/pull/72) is a separate candidate. A local archive does not establish registry provenance. The older UI can display duplicate replies during streaming. To include the fix, verify the published 0.3.27 package, update the pin and both source references, and repeat review and validation before signing.
+- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.27`, source `1db7cd57c546a5cf853d7f97aaa1085b26060d35`. [Web PR #72](https://github.com/kingsoftcloud/ksadk-web/pull/72) is included in [v0.3.27](https://github.com/kingsoftcloud/ksadk-web/releases/tag/v0.3.27). Verify the registry integrity and both asset trees against the pinned manifest before signing.
 
 ## Verification and Review Scope
 
