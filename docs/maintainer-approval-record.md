@@ -1,6 +1,6 @@
 # KsADK 公开候选审批记录
 
-Candidate only: source synchronization for 0.8.10; this does not authorize PyPI publication. No role approval is carried forward from 0.8.9.
+Candidate only: source synchronization for 0.9.0; this does not authorize PyPI publication. No role approval is carried forward from 0.8.10.
 
 ## Required Approval Decisions
 
@@ -9,7 +9,7 @@ Candidate only: source synchronization for 0.8.10; this does not authorize PyPI 
 | License | Apache-2.0 |
 | Python repository | kingsoftcloud/ksadk-python |
 | Web UI repository | kingsoftcloud/ksadk-web |
-| Python package version | 0.8.10 |
+| Python package version | 0.9.0 |
 | Public docs URL | https://kingsoftcloud.github.io/ksadk-python/ |
 | Package metadata repository URL | https://github.com/kingsoftcloud/ksadk-python |
 | Package metadata documentation URL | https://kingsoftcloud.github.io/ksadk-python/ |
@@ -23,79 +23,63 @@ Candidate only: source synchronization for 0.8.10; this does not authorize PyPI 
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: public candidate runtime source `70ba637200217c8ed6a60aa74a33e1edee2a1683`, version 0.8.10; final approval binds the exact final head of PR #132. Later documentation/evidence commits do not replace final-head verification or sign-off.
-- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.26`, frozen source `46c1ad6cc01455fa51a38aa433c6671d7494abfa`; independently released from reviewed Web main through Trusted Publishing. SDK candidates pin its npm integrity and both distribution digests.
+- [SDK 0.9.0 candidate PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) includes the runtime source [`cf1eaba67190`](https://github.com/kingsoftcloud/ksadk-python/commit/cf1eaba671900965162f299884fac1cd8ab94ae3). Final review and release sign-offs must identify the actual PR head.
+- The default Web pin remains the published `@kingsoftcloud/ksadk-web@0.3.26`. [Web PR #72](https://github.com/kingsoftcloud/ksadk-web/pull/72) is a separate candidate. A local archive does not establish registry provenance.
 
 ## Verification and Review Scope
 
 Branch protection and publish environment must be verified against `.github/BRANCH_PROTECTION.md` before merge or publication.
 
-本轮公开候选仅在 [PR #132](https://github.com/kingsoftcloud/ksadk-python/pull/132) 准备。源码以当前内部候选为准，保留 GitHub main 的 RuntimeAdapter TUI 和 Sandbox 修复，纳入 mem0 后端、Harness provider 配置、普通 Runtime 召回/轮次保存及有界流收尾。新增 `timeline-v1` 稀疏历史、思考独立读取和旧视图回退；Web 0.3.26 按能力协商启用时间线和思考按需读取，保留旧模式回退。旧 Session/checkpoint、Memory namespace、云端用户 ID 编码及既有聊天/Tunnel/AG-UI/A2UI/A2A/OAuth/API key MCP 能力均在回归范围内；不复制旧版本测试数字作为当前验收。
-
-补充评审范围包括 [#131](https://github.com/kingsoftcloud/ksadk-python/pull/131) 的发行包来源识别、代码 MCP 控制台部署和管理、传统 Engine 路由、制品复用及失败恢复。历史查询缩小初始读取范围时，需核对完整文本、固定快照、工具调用与结果及卡片顺序。
-
-当前签核状态全部为 Pending。最终 `make public-preflight` 完整预检、文档构建、两份发行包构建与冷安装、源码/制品一致性、真实数据库和预发结果记录在同一个 PR 及其 CI/artifact；源码中的本节是审核范围，不能代替真实执行记录。真实预发验收必须使用最终 wheel，OAuth 与 A2A 分阶段，复用实例并保留旧 Session/checkpoint，不操作生产。尚缺真实服务条件的场景必须单独列明，不能用本地 fixture 充当云端验收。
+- Check both package names on Python 3.12+, the upgrade guide, CLI boundaries, optional local ACP, and the exact embedded Web assets.
+- Review identity checks, attachment handling, approval and checkpoint recovery, OAuth dispatch and unknown outcomes. Review PostgreSQL cancellation, lock timeouts, pool reuse and full model history under load.
+- Use `make public-preflight` on the reviewed source. Independently validate registry and deployment evidence for the selected Web version. Repeat the checks if the pin or source changes.
 
 ## Known Limitations and Required Decisions
 
-- Web 0.3.23 的分组历史排序、AG-UI 思考快照消费及同轮重复助手图标已由 [ksadk-web #63](https://github.com/kingsoftcloud/ksadk-web/pull/63) 修复；审批恢复后较早本地输入移动到末尾的边界由 [ksadk-web #64](https://github.com/kingsoftcloud/ksadk-web/pull/64)、[#65](https://github.com/kingsoftcloud/ksadk-web/pull/65) 修复。[0.3.25](https://github.com/kingsoftcloud/ksadk-web/pull/67) 增加长会话恢复、内部快照过滤、审批续答、A2A 卡片顺序及下载链接修复。[0.3.26](https://github.com/kingsoftcloud/ksadk-web/releases/tag/v0.3.26) 纳入连续审批、流式回复、分页历史与移动端会话恢复修复。最终 SDK wheel 必须核验 npm 来源、Hosted UI/Studio 资源和预发页面；验收以本 PR 最终 head、CI 和制品记录为准。
-- SDK 已修复 AG-UI 思考收尾快照重复追加，按内容片段去重、续写或仅替换所属消息；协议切换及旧历史读取仍在回归范围内。
-- 预发实测保留 94 页、1,381 项旧历史；聊天、AG-UI/RunAgent 切换、A2UI 校验/刷新/续答、隔离的 A2A 和 OAuth/API key MCP、Tunnel 双通道及无 Kernel 场景分别验证。历史并发验收曾触发一次 A2A 原生工具确认超时，原失败记录保留。回归已定位并修复通知锁跨数据库读取、无关事件放大确认查询和小查询走完整回放的问题；原生确认保留 15 秒无发布进展及单次读取上限，持续发布的积压不按记录丢失处理；原生审批及身份校验不变。新的并发预发结果与最终 wheel/CI 绑定记录在本 PR，不能用隔离通过替代并发验收或承诺所有环境的性能。
-- Codex A2A 取消回归定位到原生流已确认中断并清理句柄、中断 RPC 随后返回未运行的竞态。修复仅接受已有流中断确认，保留未知/未确认语义，并由 Kernel 清理待审批/待输入和持久化取消终态；确定顺序的回归纳入公开门禁。
-- RuntimeAdapter TUI 当前支持聊天、工具事件、思考/正文替换和取消。遇到待审批或恢复交互会明确提示并请求取消，不自动批准；这类交互继续使用本地 Web。原有 Web 的 OAuth、审批及恢复接口保留。
-- mem0 网关后端提供写入与检索，不声明版本化更新、TTL 或硬删除能力。自动保存属于 best-effort，聊天完成不是记忆抽取/可检索的证明；切换 backend 不自动迁移旧数据。
-- 2026-12-14 对最终 Studio npm 锁重新执行 audit：12 high、4 moderate、5 low、0 critical。本轮仅更新 Web 固定版本和 integrity，其他依赖锁不变；具体 advisory 作为 PR 审阅材料。测试通过不等于风险接受，0.8.9 的单次处置不自动批准 0.8.10。
-- 本轮未配置可用的云端长期记忆实例，延续用户明确限定的 ID 上限、旧分区、本地持久化与协议验证范围；不声明真实云端记忆 CRUD 或 mem0 召回已通过。
-- 不将 SDK 与 Server/Harness OAuth 实现文件镜像作为互通前置；SDK 侧协议、安全和恢复检查仍必须通过，真实托管授权以预发结果为准。
+- `inflight-downgrade-0.9.0` — Drain active runs, pending forms, approvals and OAuth callbacks before a downgrade. Previous releases cannot safely take over all in-flight state. Retain consistent backups.
+- `postgres-replay-capacity-0.9.0` — Initial model history reads leave capacity in multi-connection pools. A single-connection pool has no spare capacity. Other operations and slow transfers can still queue or time out. Verify pool sizing and recovery for the target workload.
 
-Maintainer、Security reviewer、Release owner 可以由同一位具备仓库 Write/Maintain/Admin 权限的非 PR 作者明确承担。对最终 head 留一条真实签核评论，再按现有保护完成独立 Approve 和合并。不能代填 Approved，不能用签核放行失败的机器检查；签核后新增提交须重新绑定最终 SHA。
-
-发布继续使用仓库既有可信 GitHub workflow 和 `pypi` environment 审批。工作流从真实评论生成外置审批记录、在上传前重新核验并归档，不要求合并后补源码 PR；本次 SDK 候选准备不创建 Python tag/Release、不上传 Python 包；Web 0.3.26 已由独立可信 workflow 发布。
+Only a qualified non-author may sign for the required roles. The trusted workflow checks real comments against the final head, verifies the reviewed tree and records the decision separately. Approvals for previous versions do not apply.
 
 ## GitHub Sign-Off Policy
-
-`studio-npm-audit-20261211`：本轮固定 npm 锁的告警处置决定（12 high、4 moderate、5 low、0 critical）。签核人必须实际审核并作出接受/修复决定；历史批准不沿用。
 
 ```json
 {
   "schema_version": 1,
   "repository": "kingsoftcloud/ksadk-python",
-  "version": "0.8.10",
-  "pull_request": 132,
-  "runtime_source": "70ba637200217c8ed6a60aa74a33e1edee2a1683",
+  "version": "0.9.0",
+  "pull_request": 140,
+  "runtime_source": "cf1eaba671900965162f299884fac1cd8ab94ae3",
   "required_limitations": [
-    "studio-npm-audit-20261211"
+    "inflight-downgrade-0.9.0",
+    "postgres-replay-capacity-0.9.0"
   ],
   "required_checks": [
+    "CLI smoke (windows-latest, a2a -h 注册回归)",
     "CodeQL",
+    "MCP compat (mcp 1.26.0)",
+    "MCP compat (mcp 2.3.0)",
+    "PostgreSQL 10 persistence gates",
     "PostgreSQL 11 persistence gates",
-    "PostgreSQL 15 persistence gates",
     "PostgreSQL 12 persistence gates",
     "PostgreSQL 13 persistence gates",
-    "local-process heavy tests (google-adk 1.34.3)",
-    "PostgreSQL 10 persistence gates",
-    "full pytest (google-adk 2.5.0)",
-    "PostgreSQL persistence gates",
-    "Codex native ManagedRuntime (macos-latest)",
-    "full pytest (google-adk 1.34.3)",
-    "local-process heavy tests (google-adk 2.5.0)",
-    "CLI smoke (windows-latest, a2a -h 注册回归)",
-    "full pytest (google-adk 2.14.0)",
-    "Tunnel TLS on Python 3.14",
     "PostgreSQL 14 persistence gates",
-    "Codex native ManagedRuntime (windows-latest)",
-    "React Studio responsive browser gate",
-    "test",
-    "scan",
-    "artifacts",
+    "PostgreSQL 15 persistence gates",
     "PostgreSQL 9.6.21 persistence gates",
-    "Codex native ManagedRuntime (ubuntu-latest)",
-    "MCP compat (mcp 1.26.0)",
-    "local-process heavy tests (google-adk 2.14.0)",
-    "DSH/Codex plugin E2E (real toolchain + upstream plugin)",
-    "MCP compat (mcp 2.3.0)",
+    "PostgreSQL persistence gates",
     "Tunnel TLS on Python 3.13",
-    "analyze"
+    "Tunnel TLS on Python 3.14",
+    "analyze",
+    "artifacts",
+    "full pytest (google-adk 1.34.3)",
+    "full pytest (google-adk 2.14.0)",
+    "full pytest (google-adk 2.5.0)",
+    "local-process heavy tests (google-adk 1.34.3)",
+    "local-process heavy tests (google-adk 2.14.0)",
+    "local-process heavy tests (google-adk 2.5.0)",
+    "scan",
+    "test",
+    "test-acp-stdio"
   ]
 }
 ```
@@ -107,6 +91,10 @@ Maintainer、Security reviewer、Release owner 可以由同一位具备仓库 Wr
 | Maintainer | Pending | Pending | Pending |
 | Security reviewer | Pending | Pending | Pending |
 | Release owner | Pending | Pending | Pending |
+
+## Historical 0.8.10 Record
+
+See the [0.8.10 release](https://github.com/kingsoftcloud/ksadk-python/releases/tag/v0.8.10) and [PR #132](https://github.com/kingsoftcloud/ksadk-python/pull/132) for the previous candidate and its review. The legacy Studio dependency disposition does not cover this candidate.
 
 ## Historical 0.8.9 Record
 

@@ -12,7 +12,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CURRENT_VERSION = tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']['version']
-CURRENT_PR_NUMBER = 132
+CURRENT_PR_NUMBER = 140
 HEAD, MERGE, RUNTIME, TREE = (letter * 40 for letter in 'abcd')
 ROLES = ['Maintainer', 'Security reviewer', 'Release owner']
 CHECKS = ['test', 'scan', 'artifacts']
@@ -266,11 +266,15 @@ def test_checked_in_policy_has_all_final_ci_checks_and_known_limits(module):
     text = (ROOT / 'docs/maintainer-approval-record.md').read_text()
     selected = module.read_policy(text, CURRENT_VERSION)
     assert selected['pull_request'] == CURRENT_PR_NUMBER
-    assert len(selected['required_checks']) == 29
-    # The generic fixtures above still exercise multiple required decisions.
-    # The current candidate retires the verified 0.3.21 cancellation notice and
-    # requires the freshly reviewed audit, rather than accepting an older one.
-    assert set(selected['required_limitations']) == {'studio-npm-audit-20261211'}
+    # Match the current workflow matrix including ACP. The retired desktop
+    # jobs and an earlier Studio audit must not sign off this SDK release.
+    assert len(selected['required_checks']) == 25
+    assert {'scan', 'analyze', 'CodeQL', 'artifacts', 'test', 'test-acp-stdio'} <= set(
+        selected['required_checks']
+    )
+    assert set(selected['required_limitations']) == {
+        'inflight-downgrade-0.9.0', 'postgres-replay-capacity-0.9.0',
+    }
     assert 'PostgreSQL 9.6.21 persistence gates' in selected['required_checks']
     assert 'PostgreSQL persistence gates' in selected['required_checks']
     with pytest.raises(ValueError, match='version mismatch'):
