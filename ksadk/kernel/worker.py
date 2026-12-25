@@ -332,14 +332,20 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
         for message in sorted(pending, key=lambda m: m.accepted_seq):
             if session_id is not None and message.session_id != session_id:
                 continue
-            lease = await self._store.current_lease(agent_instance_id, message.session_id)
-            if lease is None or lease.activation_id != activation.activation_id:
-                continue
             if message.command is None:
                 continue
-            if message.command.command_type == "enqueue":
-                active = await self._store.find_active_run(agent_instance_id, message.session_id)
-                if active is not None or suspended_enqueue:
+            enqueue = message.command.command_type == "enqueue"
+            if enqueue and suspended_enqueue:
+                continue
+            ready = getattr(self._store, "can_start_enqueue", None)
+            if enqueue and callable(ready):
+                if not await ready(agent_instance_id, message.session_id, activation.activation_id):
+                    continue
+            else:
+                lease = await self._store.current_lease(agent_instance_id, message.session_id)
+                if lease is None or lease.activation_id != activation.activation_id:
+                    continue
+                if enqueue and await self._store.find_active_run(agent_instance_id, message.session_id):
                     continue
             if await self._awaiting_recovered_waiter(message.command, activation):
                 # Recovery installs managed waiters asynchronously. Keep the
@@ -356,7 +362,7 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                     # controls behind the suspended command reach active work.
                     suspended_enqueue = True
                 continue
-            return await self._execute_claim(claimed.command, activation)
+            return await self._execute_claim(claimed.command, activation, claimed.message_id)
         return WorkResult(outcome="idle")
 
     async def _awaiting_recovered_waiter(
@@ -395,10 +401,9 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
     # ------------------------------------------------------------- execution
 
     async def _execute_claim(
-        self, command: AgentControlCommand, activation: ActivationLease
+        self, command: AgentControlCommand, activation: ActivationLease, message_id: str
     ) -> WorkResult:
         fence = activation.fencing_token
-        message_id = await self._message_id_for(command)
         try:
             run_id = await self._dispatch(command, activation)
         except (UnsupportedControlError, InvalidCommandError) as error:
@@ -476,11 +481,6 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
             return WorkResult(outcome="terminal_failure", message_id=message_id, error=error)
         return WorkResult(outcome="completed", message_id=message_id, run_id=run_id)
 
-    async def _message_id_for(self, command: AgentControlCommand) -> str:
-        message = await self._store.load_by_idempotency(command.session_id, command.idempotency_key)
-        assert message is not None  # claim 刚发生
-        return message.message_id
-
     async def _dispatch(
         self, command: AgentControlCommand, activation: ActivationLease
     ) -> str | None:
@@ -511,13 +511,19 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
         # The stable identity also covers ordinary cloud enqueues. Grant-less
         # requests must not repeat a native start whose response was lost.
         run_id = execution_grant_run_id(command)
-        previous = await self._store.load_run(run_id)
-        if previous is None and not grant_id:
-            # Older workers used random Run IDs. Recover their command link
-            # instead of silently creating a second run after an upgrade.
-            previous = await self._store.find_command_run(
-                command.agent_instance_id, command.session_id, str(command.command_id)
+        # Older grant-less workers used random run IDs. The PostgreSQL store
+        # can check both identities in one snapshot. Grants are stable-ID only.
+        find_previous = getattr(self._store, "find_run_for_start", None)
+        if not grant_id and callable(find_previous):
+            previous = await find_previous(
+                run_id, command.agent_instance_id, command.session_id, str(command.command_id)
             )
+        else:
+            previous = await self._store.load_run(run_id)
+            if previous is None and not grant_id:
+                previous = await self._store.find_command_run(
+                    command.agent_instance_id, command.session_id, str(command.command_id)
+                )
         if previous is not None:
             if (previous.agent_instance_id != command.agent_instance_id
                     or previous.session_id != command.session_id

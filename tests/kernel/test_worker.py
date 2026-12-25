@@ -1290,3 +1290,25 @@ async def test_worker_persists_presentation_selection_without_forwarding_it_to_a
     assert run.metadata["presentation_profile"] == profile
     assert stack.adapter.start_requests[0].input == submitted.payload["content"]
     assert "presentation_profile" not in stack.adapter.start_requests[0].metadata
+
+
+async def test_worker_uses_claimed_message_without_second_lookup(monkeypatch):
+    from ksadk.kernel.worker import AgentKernelWorker
+
+    stack = await kernel_stack()
+    lease = await stack.lease()
+    await stack.kernel.submit(
+        command(idempotency_key="claimed", content="once"), permit=stack.permit("enqueue")
+    )
+    message, = await stack.store.list_pending(AGENT, session_id="s1")
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("the worker already holds the claimed Inbox message")
+
+    monkeypatch.setattr(stack.store, "load_by_idempotency", unexpected)
+    worker = AgentKernelWorker(stack.store, adapter_factory=lambda: stack.adapter)
+    result = await worker.run_once(AGENT, lease, session_id="s1")
+    assert result.message_id == message.message_id
+    assert result.outcome == "completed"
+    assert len([c for c in stack.adapter.calls if c[0] == "start"]) == 1
+    await worker.close()

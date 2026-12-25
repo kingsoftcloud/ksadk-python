@@ -882,9 +882,9 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                     assert_inbox_transition(
                         InboxState(row["status"]), InboxState.CLAIMED
                     )
-                await connection.execute(
+                claimed = await connection.fetchrow(
                     "UPDATE kernel_inbox SET status='claimed', claimed_fence=$1"
-                    " WHERE message_id=$2::uuid",
+                    " WHERE message_id=$2::uuid RETURNING *",
                     int(fencing_token),
                     message_id,
                 )
@@ -902,7 +902,11 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                     activation,
                     fencing_token,
                 )
-        return await self.load_message(message_id)  # type: ignore[return-value]
+        # Return only after the claim and its activation fact have committed.
+        message = self._row_to_message(claimed)
+        if message is None:
+            raise InvalidCommandError("claim did not update the Inbox row")
+        return message
 
     async def discard_claim(self, message_id: str, *, expected_fence: int) -> None:
         """typed rejection 的确定性收口：CLAIMED -> DISCARDED。"""
@@ -995,6 +999,22 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                     metadata=json.loads(row["metadata"]),
             )
         return None
+
+    async def can_start_enqueue(
+        self, agent_instance_id: str, session_id: str, activation_id: str
+    ) -> bool:
+        """Scheduling hint only. claim_message still fences and locks the grant."""
+        async with self._connection() as connection:
+            return await connection.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM kernel_activations"
+                " WHERE agent_instance_id=$1 AND session_id=$2 AND activation_id=$3"
+                " AND NOT released AND lease_expires_at > clock_timestamp())"
+                " AND NOT EXISTS (SELECT 1 FROM kernel_runs"
+                " WHERE agent_instance_id=$1 AND session_id=$2 AND tenant_id=$4"
+                " AND (session_namespace=$5 OR session_namespace IS NULL)"
+                " AND state IN ('running','paused','waiting'))",
+                agent_instance_id, session_id, activation_id, self.tenant_id, self._events._namespace,
+            )
 
     async def current_lease(
         self, agent_instance_id: str, session_id: str | None = None
@@ -1332,6 +1352,21 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             raise InvalidCommandError("ambiguous runs for the same command")
         return await self.load_run(rows[0]["run_id"]) if rows else None
 
+    async def find_run_for_start(
+        self, run_id: str, agent_instance_id: str, session_id: str, command_id: str
+    ) -> RunRecord | None:
+        """Preserve stable-ID precedence and reject ambiguous legacy matches."""
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                "SELECT * FROM kernel_runs WHERE run_id=$1 OR"
+                " (agent_instance_id=$2 AND session_id=$3 AND metadata->>'command_id'=$4)"
+                " ORDER BY (run_id=$1) DESC LIMIT 2",
+                run_id, agent_instance_id, session_id, command_id,
+            )
+        if len(rows) > 1 and rows[0]["run_id"] != run_id:
+            raise InvalidCommandError("ambiguous runs for the same command")
+        return self._run_record(rows[0]) if rows else None
+
     async def load_run(self, run_id: str) -> RunRecord | None:
         async with self._connection() as connection:
             row = await connection.fetchrow(
@@ -1339,6 +1374,10 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             )
         if row is None:
             return None
+        return self._run_record(row)
+
+    @staticmethod
+    def _run_record(row: Any) -> RunRecord:
         return RunRecord(
             run_id=row["run_id"],
             agent_instance_id=row["agent_instance_id"],
