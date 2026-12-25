@@ -165,7 +165,9 @@ git diff --check
 
 如果本次需要绑定新的 UI 版本，确认 `KSADK_WEB_VERSION` 默认值、README、docs-site、approval record 都引用同一个 npm 版本。
 
-以下 Phase 2 是历史跨仓联合交付流程，适用于同时交付 SDK、Web、Hosted UI 和 Studio 的发布单元，本次 SDK 0.9.0 的默认构建使用已发布的 Web 0.3.26，单独执行 SDK 发布门禁。当前 SDK 本地证据为 schema v3，Studio 浏览器验收已迁入独立仓库；本次必须完成完整 `make public-preflight`、实际签核、最终 PR 审核及可信 PyPI 工作流门禁，不能以历史工具或空浏览器测试声明代替。
+当前 SDK 本地证据为 schema v4。0.9.0 默认使用已发布的 Web 0.3.26。运行完整的 `make public-preflight` 后，核对 `dist/release-evidence.json` 中的源码提交、制品摘要、兼容性、自定义 Agent 和 wheel、sdist 安装结果。`localStatus=passed` 仅说明本地验证通过。`overallStatus=incomplete` 和 `releaseStatus=not_evaluated` 保留到后续阶段，不能据此宣称正式发布完成。发布仍需独立评审、签核和可信 PyPI 工作流。
+
+以下 Phase 2 属于 SDK、Web、Hosted UI 和 Studio 的历史联合交付流程。Studio 浏览器验收已迁入独立仓库，SDK 本地证据不包含这些浏览器测试。
 
 若另行进行这种跨仓联合交付，Phase 2 要求在最终内部 `master` 提交上重新生成本地制品证据，并在 npm 包发布、Hosted UI 以 digest 部署、发布候选环境浏览器矩阵完成后运行：
 

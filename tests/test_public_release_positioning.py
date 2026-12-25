@@ -705,6 +705,13 @@ def test_0_8_1_changelog_pins_the_compatible_ksadk_web_release():
     assert "@kingsoftcloud/ksadk-web@0.3.1" in release_section
 
 
+def test_public_release_guide_matches_current_evidence_schema():
+    from scripts.release_preflight import RELEASE_EVIDENCE_SCHEMA_VERSION
+
+    guide = _read("docs/public-release-workflow.md")
+    assert f"当前 SDK 本地证据为 schema v{RELEASE_EVIDENCE_SCHEMA_VERSION}" in guide
+
+
 def test_public_release_sync_compares_exported_file_contents():
     workflow = _read("docs/public-release-workflow.md")
 
