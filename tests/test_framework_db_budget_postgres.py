@@ -830,3 +830,76 @@ def test_checkpoint_unknown_keeps_ids_out_of_public_failure(operation: str) -> N
     assert "无法确认" in str(error)
     assert "private-" not in str(error)
     assert "private-" not in repr(error)
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_pool_serializes_only_the_same_thread(postgres_dsn, monkeypatch):
+    saver, pool = await create_bounded_postgres_saver(postgres_dsn)
+    a = {"configurable": {"thread_id": uuid4().hex, "checkpoint_ns": ""}}
+    b = {"configurable": {"thread_id": uuid4().hex, "checkpoint_ns": ""}}
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = AsyncPostgresSaver.aput
+
+    async def pause(self, config, *args, **kwargs):
+        async with self._cursor(pipeline=True):
+            entered.set()
+            await release.wait()
+        return await original(self, config, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncPostgresSaver, "aput", pause)
+    checkpoint = empty_checkpoint()
+    writer = asyncio.create_task(saver.aput(a, checkpoint, {"source": "input", "step": 0}, {}))
+    pending = []
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        same = asyncio.create_task(saver.aget_tuple(config=a))
+        pending.append(same)
+        # An independent thread must finish even with a same-thread waiter ahead.
+        assert await asyncio.wait_for(saver.aget_tuple(b), 1) is None
+        assert not same.done()
+        same.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await same
+        assert await saver.apeek_latest_checkpoint_id(b) is None
+        release.set()
+        stored = await writer
+        assert (await saver.aget_tuple(stored)).checkpoint["id"] == checkpoint["id"]
+        assert not saver._active_connections
+        assert pool.get_stats()["pool_available"] == pool.get_stats()["pool_size"]
+    finally:
+        release.set()
+        await asyncio.gather(writer, *pending, return_exceptions=True)
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_maintenance_drains_threads_and_cancellation_reopens_gate(postgres_dsn):
+    saver, pool = await create_bounded_postgres_saver(postgres_dsn)
+    config = {"configurable": {"thread_id": uuid4().hex}}
+    other = {"configurable": {"thread_id": uuid4().hex}}
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_thread():
+        with saver._thread_scope(config):
+            async with saver._cursor():
+                entered.set()
+                await release.wait()
+
+    async def list_all():
+        return [row async for row in saver.alist(None, limit=1)]
+
+    active = asyncio.create_task(hold_thread())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(list_all(), .05)
+        assert not saver.lock.locked()
+        assert await asyncio.wait_for(saver.aget_tuple(other), 1) is None
+        release.set()
+        await active
+        await asyncio.wait_for(list_all(), 1)
+        assert not saver._thread_locks
+    finally:
+        release.set()
+        await asyncio.gather(active, return_exceptions=True)
+        await pool.close()

@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import Any
+from weakref import WeakValueDictionary
 
 from ksadk.sessions.db_budget import (
     DatabaseBudget,
@@ -101,6 +102,41 @@ def bounded_postgres_saver_class() -> Any:
             )
             self._active_connections: dict[asyncio.Task[Any], Any] = {}
             self._cleanup_deadlines: dict[asyncio.Task[Any], float] = {}
+            self._thread_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+            self._thread_id: ContextVar[str | None] = ContextVar("checkpoint_thread", default=None)
+
+        @contextmanager
+        def _thread_scope(self, config):
+            # Upstream saver methods pass no config to _cursor. Context follows
+            # the write task, but must not leak into a subsequent operation.
+            thread_id = (config or {}).get("configurable", {}).get("thread_id")
+            token = self._thread_id.set(str(thread_id) if thread_id is not None else None)
+            try:
+                yield
+            finally:
+                self._thread_id.reset(token)
+
+        async def _acquire_cursor_lock(self) -> asyncio.Lock:
+            thread_id = self._thread_id.get()
+            if thread_id and isinstance(self.conn, AsyncConnectionPool) and self.conn.max_size > 1:
+                # Register under the maintenance gate, never wait for the same
+                # thread or for a database connection while holding the gate.
+                async with self.lock:
+                    lock = self._thread_locks.setdefault(thread_id, asyncio.Lock())
+                await lock.acquire()
+                return lock
+
+            # Setup, cross-thread operations and single connections stay
+            # exclusive. Drain already admitted cursors before doing maintenance.
+            await self.lock.acquire()
+            try:
+                for lock in list(self._thread_locks.values()):
+                    async with lock:
+                        pass
+            except BaseException:
+                self.lock.release()
+                raise
+            return self.lock
 
         async def _run_write(
             self, operation: Any, deadline: DatabaseOperationDeadline | None = None,
@@ -172,7 +208,8 @@ def bounded_postgres_saver_class() -> Any:
             # than lock_timeout. Its wait still consumes the enclosing operation.
             wait = (budget.write_operation_seconds if write else
                     budget.checkpoint_read_operation_seconds)
-            await asyncio.wait_for(self.lock.acquire(), wait)
+            async with asyncio.timeout(wait):
+                lock = await self._acquire_cursor_lock()
             try:
                 async with _bounded_checkout(self.conn, acquire) as conn:
                     current = asyncio.current_task()
@@ -242,7 +279,7 @@ def bounded_postgres_saver_class() -> Any:
             finally:
                 if current := asyncio.current_task():
                     self._active_connections.pop(current, None)
-                self.lock.release()
+                lock.release()
 
         async def setup(self) -> None:
             async def migrate() -> None:
@@ -289,7 +326,8 @@ def bounded_postgres_saver_class() -> Any:
         async def aput(self, *args: Any, **kwargs: Any) -> Any:
             deadline = DatabaseOperationDeadline(self.db_budget)
             try:
-                return await self._run_write(super().aput(*args, **kwargs), deadline)
+                with self._thread_scope(args[0] if args else kwargs["config"]):
+                    return await self._run_write(super().aput(*args, **kwargs), deadline)
             except Exception as exc:
                 if not _commit_outcome_uncertain(exc):
                     raise
@@ -316,7 +354,8 @@ def bounded_postgres_saver_class() -> Any:
         async def aput_writes(self, *args: Any, **kwargs: Any) -> Any:
             deadline = DatabaseOperationDeadline(self.db_budget)
             try:
-                return await self._run_write(super().aput_writes(*args, **kwargs), deadline)
+                with self._thread_scope(args[0] if args else kwargs["config"]):
+                    return await self._run_write(super().aput_writes(*args, **kwargs), deadline)
             except Exception as exc:
                 if not _commit_outcome_uncertain(exc):
                     raise
@@ -338,11 +377,12 @@ def bounded_postgres_saver_class() -> Any:
 
         async def adelete_thread(self, *args: Any, **kwargs: Any) -> Any:
             try:
-                return await self._run_write(super().adelete_thread(*args, **kwargs))
+                thread_id = args[0] if args else kwargs["thread_id"]
+                with self._thread_scope({"configurable": {"thread_id": thread_id}}):
+                    return await self._run_write(super().adelete_thread(*args, **kwargs))
             except Exception as exc:
                 if not _commit_outcome_uncertain(exc):
                     raise
-                thread_id = args[0] if args else kwargs["thread_id"]
                 raise CheckpointCommitUnknown(thread_id, "", "adelete_thread") from exc
 
         async def _run_read(self, operation: Any, *, single_checkpoint: bool = False) -> Any:
@@ -365,10 +405,12 @@ def bounded_postgres_saver_class() -> Any:
 
         async def aget_tuple(self, *args: Any, **kwargs: Any) -> Any:
             read = super().aget_tuple
-            saved = await self._run_read(lambda: read(*args, **kwargs), single_checkpoint=True)
+            config = args[0] if args else kwargs["config"]
+            with self._thread_scope(config):
+                saved = await self._run_read(lambda: read(*args, **kwargs), single_checkpoint=True)
             from ksadk.runtime.langgraph_checkpoint_view import fresh_checkpoint_view
 
-            return fresh_checkpoint_view(args[0] if args else kwargs["config"], saved)
+            return fresh_checkpoint_view(config, saved)
 
         async def apeek_latest_checkpoint_id(self, config: Any) -> str | None:
             """Publication probe without decoding any graph state or tool body."""
@@ -386,7 +428,8 @@ def bounded_postgres_saver_class() -> Any:
                     row = await cur.fetchone()
                     return row["checkpoint_id"] if row is not None else None
 
-            return await self._run_read(read)
+            with self._thread_scope(config):
+                return await self._run_read(read)
 
         async def alist(self, *args: Any, **kwargs: Any):
             # Upstream fetches all rows before yielding, but keeps its cursor
@@ -397,7 +440,8 @@ def bounded_postgres_saver_class() -> Any:
             async def collect():
                 return [item async for item in read(*args, **kwargs)]
 
-            items = await self._run_read(collect)
+            with self._thread_scope(args[0] if args else kwargs.get("config")):
+                items = await self._run_read(collect)
             for item in items:
                 yield item
 
