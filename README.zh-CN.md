@@ -38,11 +38,11 @@ agentengine web . --no-open
 
 **源码开发环境**　当前开发分支要求 Python 3.12 及以上和 Pillow 13.x。项目若锁定了旧版 Pillow，请用独立环境验证升级。已部署的 Agent 可保留原 SDK 和镜像。Code 构建仅在启用附件 OCR 时自动加入这项 Pillow 约束。
 
-## 0.8.10：能力与接入
+## 0.9.0 能力与升级
 
-0.8.10 要求 Python 3.12+，内置 Web companion 升级至 `0.3.26`。实际发布状态以 GitHub Release 和 PyPI 为准，候选准备不触发发布。
+请使用 Python 3.12 或以上版本。`ksadk` 与 `agentengine-sdk-python` 提供相同的 Python 模块，每个环境选择一个安装。实际发布状态以 GitHub Release 和 PyPI 为准。
 
-本版本新增 mem0 网关长期记忆后端，补齐普通 Runtime 的记忆召回、轮次保存与流式收尾；恢复 RuntimeAdapter 项目的本地交互式 TUI，并统一 Sandbox 默认值说明。Web 0.3.26 配合 `timeline-v1` 按需读取思考内容，并保留不支持时间线时的旧历史回退。刷新或切换会话后可恢复长历史，审批续答时保留工具和远程 Agent 卡片的顺序，聊天记录隐藏 LangGraph 内部状态。既有聊天、长会话分页、Tunnel、AG-UI/A2UI、A2A、OAuth MCP 和 API Key MCP 接口继续保留。
+Studio 已独立交付，`studio` 命令显示下载地址。本地 ACP 可通过 `ksadk[acp]` 选装。LangGraph 新聊天的 `payload["input"]` 保持字符串，按顺序读取内容可用 `input_parts`，本轮文件可用 `current_attachments`。AG-UI 原生附件需要配套 Web 与服务端支持。切换版本前请排空运行和等待中的交互。
 
 | 能力 | 如何接入 |
 | --- | --- |
@@ -54,7 +54,7 @@ agentengine web . --no-open
 | A2A | 绑定 Space、注册 callee，再通过发现工具调用；注册与 Gateway 属于配套平台。 |
 | 会话与恢复 | 分别配置 Session 和框架 checkpoint；托管模式显式请求 Kernel 准入。 |
 
-详见[0.8.10 升级指南](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/upgrade-0-8-10/)、
+详见[0.9.0 升级指南](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/upgrade-0-9-0/)、
 [功能接入与配置](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/integration-0-8-7/)、
 [AG-UI/A2UI 示例](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/agui-a2ui/)、
 [OAuth MCP](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/mcp-oauth/) 和

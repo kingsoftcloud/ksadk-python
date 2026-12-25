@@ -2,7 +2,7 @@
 title: "Upgrade and roll back the 0.9.0 candidate"
 ---
 
-Identify development builds by commit and artifact digest. Package metadata may still refer to the previous release. Test your framework, dependency lock and image in an isolated Python 3.12+ environment. Retain working wheels, Web assets, configuration and a database backup. Consult the release records for published versions.
+Identify development builds by commit and artifact digest. Both distribution names use version `0.9.0`. Install only one in each environment. Test your framework, dependency lock and image in an isolated Python 3.12+ environment. Retain working wheels, Web assets, configuration and a database backup. Consult the release records for published versions.
 
 ## Check application dependencies
 
@@ -10,6 +10,12 @@ Identify development builds by commit and artifact digest. Package metadata may 
 - For local ACP, install the `acp` extra and run `python -m ksadk.acp ./my_agent` for a trusted LangGraph project on POSIX. State is temporary by default. Use an absolute private `--state-dir` to resume settled sessions across processes. Check retention requirements before enabling plaintext `--save-history`.
 - For new LangGraph messages over RunAgent, AG-UI or Kernel, `payload["input"]` is a string and may include extracted document text. For user text alone, read `input_text.text` in `input_content`. Use `input_parts` for ordered parts and `current_attachments` and `current_attachment_results` for this turn. Accept attachment-only turns. Approvals and forms keep their resume protocol. Do not create a new user message for a resume. [Attachment contract](/en/docs/framework/guides/attachments-multimodal/)
 - Check upload and native attachment capabilities. Older endpoints can use the visible RunAgent compatibility path. Do not resend over another transport after an upload error, authorization denial or admission. Verify reply order, session switching, reload, A2UI submission and tool results. Reconcile unknown tool outcomes before retrying.
+
+## PostgreSQL concurrency and timeouts
+
+Full model history reads queue before checkout. A session pool of 10 admits up to 8 such reads at once. Pools of 1 or 2 admit one. Other traffic shares the pool. A single connection cannot provide spare capacity. Incremental reads, UI pagination and reads reusing a lease in the same task keep their existing behavior.
+
+Admission waits for at most `KSADK_DB_READ_SQL_SECONDS` within the replay budget. Checkout still uses `KSADK_DB_READ_ACQUIRE_SECONDS`. The full read is bounded by `KSADK_DB_REPLAY_OPERATION_SECONDS`. The pool size is unchanged. Bursts and slow connections can still time out. Check run and tool outcomes before retrying.
 
 ## Safe cutover and downgrade
 

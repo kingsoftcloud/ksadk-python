@@ -39,11 +39,11 @@ agentengine web . --no-open
 
 **Source checkout**  This development branch requires Python 3.12+ and Pillow 13.x. If your project pins an earlier Pillow, use a separate environment to test the upgrade. Existing deployed agents can keep their SDK and runtime. Code builds apply the Pillow requirement when attachment OCR is enabled.
 
-## 0.8.10: Capabilities and Integration
+## 0.9.0 capabilities and migration
 
-0.8.10 requires Python 3.12+ and upgrades Web companion to `0.3.26`. Check GitHub Releases and PyPI for publication status.
+Use Python 3.12 or later. Install either `ksadk` or `agentengine-sdk-python` in one environment. Both provide the same Python modules. Check GitHub Releases and PyPI for publication status.
 
-This version adds a mem0 gateway memory backend, completes ordinary Runtime recall/turn persistence and stream cleanup, restores the RuntimeAdapter interactive TUI, and aligns Sandbox defaults with their documentation. Web 0.3.26 negotiates sparse `timeline-v1` history and deferred reasoning with supporting backends, with fallback to the existing history path. Long sessions restore across refreshes and session switches. Approval recovery preserves tool and remote-agent card order, and internal LangGraph state stays out of the chat. Existing chat, paginated history, Tunnel, AG-UI/A2UI, A2A, OAuth MCP, and API Key MCP interfaces remain available.
+Studio is a separate download. The `studio` command prints its download link. Local ACP is available through `ksadk[acp]`. For new LangGraph turns, `payload["input"]` stays a string. Use `input_parts` for ordered content and `current_attachments` for files. Native AG-UI attachments require compatible Web and server capabilities. Drain active runs and pending interactions before switching versions.
 
 | Capability | Integration |
 | --- | --- |
@@ -55,7 +55,7 @@ This version adds a mem0 gateway memory backend, completes ordinary Runtime reca
 | A2A | Bind a Space, register the callee, and invoke it through discovery tools. Registration and Gateway are platform services. |
 | Sessions and recovery | Configure Session storage and the framework checkpoint separately; explicitly request Kernel admission in managed deployments. |
 
-See the [0.8.10 upgrade guide](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/upgrade-0-8-10/),
+See the [0.9.0 upgrade guide](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/upgrade-0-9-0/),
 [integration guide](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/integration-0-8-7/),
 [AG-UI/A2UI examples](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/agui-a2ui/),
 [OAuth MCP](https://kingsoftcloud.github.io/ksadk-python/en/docs/framework/guides/mcp-oauth/), and
