@@ -144,3 +144,37 @@ async def test_concurrent_catalog_pages_are_scoped_and_rebuild_client_state(monk
         assert not ext._reads._pending
         await lg._catalog(a, credential)
         assert len(counts) == 8
+
+
+@pytest.mark.asyncio
+async def test_tls_loading_is_off_loop_and_does_not_share_bearer_or_pools(monkeypatch):
+    import threading
+
+    from ksadk.mcp_runtime.oauth import transport
+
+    loop_thread = threading.get_ident()
+    calls = []
+    original = transport.ssl.create_default_context
+
+    def load(*args, **kw):
+        calls.append(threading.get_ident())
+        return original(*args, **kw)
+
+    monkeypatch.setattr(transport.ssl, "create_default_context", load)
+    pools = []
+    make = transport.http_client_factory({"resource": "https://example.com/mcp"})
+
+    async def open_one(i):
+        headers = {"Authorization": f"Bearer fixture-{i}"}
+        async with make(headers=headers) as client:
+            assert client.headers["authorization"] == headers["Authorization"]
+            pool = client._transport._pool
+            context = pool._ssl_context
+            assert context.check_hostname and context.verify_mode == transport.ssl.CERT_REQUIRED
+            pools.append(pool)
+
+    await asyncio.gather(*(open_one(i) for i in range(16)))
+    assert len(set(pools)) == 16
+    assert len(calls) == 1 and calls[0] != loop_thread
+    await open_one(16)
+    assert len(calls) == 2
