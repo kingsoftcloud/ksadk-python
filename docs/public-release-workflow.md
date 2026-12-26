@@ -234,9 +234,9 @@ make public-preflight PUBLIC_PREFLIGHT_MODE=source-sync \
 
 验证记录必须同时保留构建时的实际 Web 源码提交和 tarball SHA-256，区分 npm registry 的正式包与本地源码候选。包内来源声明不能代替实际构建记录。源码候选通过门禁不表示待审 Web 修复已经发布，也不授予发布权限。
 
-完整公开预检运行兼容、原生 Codex、官方 DSH 工具链及冷安装检查。主机需要 Node、pnpm 和工具链下载网络；测试使用独立 profile。Studio 浏览器测试已迁出本仓，SDK 证据不再记录该项；独立 Studio 的浏览器验收不能由本仓门禁替代。
+0.9.0 的 `make public-preflight` 会调用 `make release-preflight`，检查历史兼容性、自定义 Agent 运行和 wheel、sdist 的干净安装。文档站构建需要 Node.js 和 pnpm。SDK 预检不安装 Codex 或 DSH 工具链。Studio 的浏览器验收由独立仓库负责。
 
-该模式允许保留当前已发布版本，仍拒绝降版；其余公开测试、文档、浏览器、构建和制品审计不变。默认 `release` 模式仍要求版本高于已发布版本。源码同步结果不是发布授权或发布证据。
+`source-sync` 模式允许保留当前已发布版本，仍拒绝降版。公开测试、文档构建和制品审计保持不变。默认 `release` 模式要求版本高于已发布版本。源码同步通过不代表已获发布授权。
 
 该门禁至少覆盖：
 
