@@ -816,6 +816,16 @@ async def test_managed_approval_wakes_original_call_after_commit(action, outcome
     )
     started = await worker.run_once(AGENT, lease)
     await asyncio.wait_for(waiting.wait(), timeout=1)
+    # The real managed waiter is now blocking the adapter. A live observer
+    # cannot wait for EOF or synthesize a reply to discover this boundary.
+    facts = await stack.events.read("s1", 0, 100)
+    waits = [e for e in facts if e.event_type == "control.interaction_wait_ready"]
+    assert [e.payload["interaction_ids"] for e in waits] == [[approval_id(seen[0])]]
+    assert waits[0].run_id == started.run_id
+    requested = next(e for e in facts if e.event_type == "interaction.requested")
+    transition = next(e for e in facts if e.event_type == "control.run_transition"
+                      and e.payload["state"] == "waiting")
+    assert requested.seq < transition.seq < waits[0].seq
     if recovered:
         from ksadk.kernel.contracts import ActivationWriteGuard
 
@@ -905,6 +915,7 @@ async def test_managed_approval_wakes_original_call_after_commit(action, outcome
     assert len(seen) == (2 if recovered else 1)
     events = await stack.events.read("s1", 0, 100)
     assert sum(event.event_type == "interaction.requested" for event in events) == 1
+    assert sum(event.event_type == "control.interaction_wait_ready" for event in events) == 1
     terminal = [event for event in events if event.event_type in {
         "interaction.resolved", "interaction.cancelled"
     }]

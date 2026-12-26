@@ -28,11 +28,34 @@ logger = logging.getLogger(__name__)
 
 
 class WorkerInteractionMixin(NativeConfirmationMixin):
-    async def _publish_wait_ready(self, execution, run, guard):
+    async def _publish_wait_ready(self, execution, run, guard, *, managed_id=None):
         """Wire flush marker, not another interaction or terminal Run fact."""
         if self._session_events is None:
             return
         from ksadk.kernel.store import control_event
+
+        if managed_id is not None:
+            from uuid import NAMESPACE_URL, uuid5
+
+            record = await self._store.get(
+                managed_id, tenant_id=str(run.metadata.get("tenant_id") or ""),
+                agent_instance_id=run.agent_instance_id, session_id=run.session_id,
+                run_id=run.run_id,
+            )
+            if record is None or record.provider_id != "managed-a2a" or record.status != "pending":
+                return
+            # Reattaching the same waiter after a crash must not publish
+            # another barrier. The ledger's timestamp also survives replay.
+            marker = control_event(
+                session_id=run.session_id, run_id=run.run_id,
+                event_type="control.interaction_wait_ready",
+                payload={"interaction_ids": [managed_id]},
+            ).model_copy(update={
+                "event_id": uuid5(NAMESPACE_URL, f"ksadk:a2a-wait:{run.run_id}:{managed_id}"),
+                "timestamp": record.created_at,
+            })
+            await self._session_events.append(marker, guard=guard)
+            return
 
         ids = [
             item.interaction_id
@@ -334,7 +357,16 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                 current_run = await self._record_interaction_request(
                     execution, current_run, event, guard
                 )
-                wait_announced = False
+                # A managed A2A call blocks its stream on this very answer.
+                # Native LangGraph interrupts still flush after adapter cleanup.
+                wait_announced = (
+                    current_run.state is RunState.WAITING
+                    and event.interaction_id in execution.managed_interaction_waiters
+                )
+                if wait_announced:
+                    await self._publish_wait_ready(
+                        execution, current_run, guard, managed_id=event.interaction_id
+                    )
                 # The ledger's interaction/v1 SessionEvent is the single fact
                 # for this request.  Do not append a second runtime/v2 copy.
                 continue
