@@ -23,7 +23,7 @@ Candidate only: source synchronization for 0.9.0; this does not authorize PyPI p
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: [SDK 0.9.0 candidate PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) includes the runtime source [`d667624b185a`](https://github.com/kingsoftcloud/ksadk-python/commit/d667624b185a1fce4359e5e3b2953f3d7400ecea). Final review and release sign-offs must identify the actual PR head.
+- `ksadk-python`: [SDK 0.9.0 candidate PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) includes the runtime source [`4939d312e392`](https://github.com/kingsoftcloud/ksadk-python/commit/4939d312e3927e9ee6349f97812c7fe197021f2f). Final review and release sign-offs must identify the actual PR head.
 - `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.28`, source `bc069491396d5bfb7551e50051b0438a83628cff`. [Web PR #75](https://github.com/kingsoftcloud/ksadk-web/pull/75) is included in [v0.3.28](https://github.com/kingsoftcloud/ksadk-web/releases/tag/v0.3.28). Verify the registry integrity and both asset trees against the pinned manifest before signing.
 
 ## Verification and Review Scope
@@ -49,7 +49,7 @@ Only a qualified non-author may sign for the required roles. The trusted workflo
   "repository": "kingsoftcloud/ksadk-python",
   "version": "0.9.0",
   "pull_request": 140,
-  "runtime_source": "d667624b185a1fce4359e5e3b2953f3d7400ecea",
+  "runtime_source": "4939d312e3927e9ee6349f97812c7fe197021f2f",
   "required_limitations": [
     "inflight-downgrade-0.9.0",
     "postgres-replay-capacity-0.9.0"
