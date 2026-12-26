@@ -22,6 +22,8 @@ on:
       - "scripts/resolve_release_approval.py"
       - "scripts/check_approval_record.py"
       - "tests/test_resolve_release_approval.py"
+      - "tests/test_check_approval_record.py"
+      - "tests/test_public_release_positioning.py"
       - "docs/maintainer-approval-record.md"
       - ".github/workflows/publish-pypi.yml"
       - "scripts/reviewed_web_assets.py"
@@ -55,7 +57,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Verify read-only GitHub release approval API access
+      - name: Verify read-only access to GitHub reviews and CI
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/resolve_release_approval.py --check-api-access --output-dir "$RUNNER_TEMP/ksadk-release-approval"

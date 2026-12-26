@@ -549,17 +549,10 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
     reviewed_web = json.loads(_read("scripts/web-assets/ksadk-web-source.json"))
     web_version = reviewed_web["package_version"]
     assert f'default: "{web_version}"' in workflow
-    assert "approved_source_commit:" in workflow
-    assert "Legacy file-based approval source" in workflow
-    assert "Resolve real PR release sign-offs" in workflow
-    assert "Revalidate real PR release sign-offs" in workflow
-    assert "KSADK_RELEASE_APPROVAL_RECORD" in makefile
+    assert "approved_source_commit:" not in workflow
+    assert "KSADK_APPROVED_SOURCE_COMMIT" not in workflow
+    assert workflow.count("run: make public-publish-gate") == 2
     assert ("KSADK_WEB_VERSION: ${{ github.event.inputs.ksadk_web_version || '" + web_version + "' }}") in workflow
-    assert (
-        "KSADK_APPROVED_SOURCE_COMMIT: "
-        "${{ github.event.inputs.approved_source_commit || "
-        "vars.KSADK_APPROVED_SOURCE_COMMIT }}" in workflow
-    )
     assert "make sync-ksadk-web-static" in workflow
     assert "make public-preflight" in workflow
     assert "make public-audit public-test public-build-alias-check" in workflow
@@ -605,9 +598,9 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
     assert "open-source-audit-dist:" in makefile
     assert "public-release-approval-check:" in makefile
     assert "public-publish-gate: public-release-approval-check" in makefile
-    assert "scripts/check_approval_record.py" in makefile
-    assert '--expected-current-commit "$${KSADK_APPROVED_SOURCE_COMMIT:-}"' not in makefile
-    assert "KSADK_APPROVED_SOURCE_COMMIT is required" in makefile
+    assert "scripts/resolve_release_approval.py" in makefile
+    assert "KSADK_RELEASE_APPROVAL_RECORD" not in makefile
+    assert "KSADK_APPROVED_SOURCE_COMMIT" not in makefile
     assert "public-build-check: clean-dist sync-ksadk-web-static" in makefile
     assert "verify-ksadk-web-wheel-static" in makefile
     assert (
@@ -664,24 +657,17 @@ def test_public_release_approval_matches_current_version_and_state():
     current_version = tomllib.loads(_read("pyproject.toml"))["project"]["version"]
     current_approval = f"| Python package version | {current_version} |"
     assert current_approval in approval_record
-    # A version bump must not silently reuse another release's sign-off.
+    # A version bump must not silently reuse another release's metadata.
     from scripts.check_approval_record import validate_approval_record
 
     checks = validate_approval_record(
         ROOT / "docs/maintainer-approval-record.md", version=current_version,
     )
-    assert all(check.ok for check in checks if check.name.startswith("decision:"))
-    if "Candidate only:" in approval_record:
-        assert "does not authorize PyPI publication" in approval_record
-        for role in ("Maintainer", "Security reviewer", "Release owner"):
-            assert f"| {role} | Pending | Pending |" in approval_record
-        assert {check.name for check in checks if not check.ok} >= {
-            "signoff:Maintainer", "signoff:Security reviewer", "signoff:Release owner",
-        }
-    else:
-        # A later authorized release can record real current-version sign-offs
-        # without weakening or deleting the candidate's regression coverage.
-        assert all(check.ok for check in checks), checks
+    assert all(check.ok for check in checks), checks
+    current = approval_record.split("## Historical", 1)[0]
+    assert "## GitHub Release Policy" in current
+    assert "## Approval Sign-Off" not in current
+    assert "upgrade-0-9-0.mdx" in current
 
 
 def test_0_8_changelog_is_ready_for_authorized_release():

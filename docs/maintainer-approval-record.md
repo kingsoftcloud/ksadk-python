@@ -1,6 +1,6 @@
-# KsADK 公开候选审批记录
+# KsADK 发布来源与审核策略
 
-Candidate only: source synchronization for 0.9.0; this does not authorize PyPI publication. No role approval is carried forward from 0.8.10.
+0.9.0 的审核人对最终 PR 提交执行 GitHub **Approve**，通过分支保护检查后合并。无需提交额外评论或填写角色表。合并不会发布 Python 包。发布任务仍须通过受保护的 `pypi` 环境审批。
 
 ## Required Approval Decisions
 
@@ -23,8 +23,8 @@ Candidate only: source synchronization for 0.9.0; this does not authorize PyPI p
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: [SDK 0.9.0 candidate PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) includes the runtime source [`4939d312e392`](https://github.com/kingsoftcloud/ksadk-python/commit/4939d312e3927e9ee6349f97812c7fe197021f2f). Final review and release sign-offs must identify the actual PR head.
-- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.28`, source `bc069491396d5bfb7551e50051b0438a83628cff`. [Web PR #75](https://github.com/kingsoftcloud/ksadk-web/pull/75) is included in [v0.3.28](https://github.com/kingsoftcloud/ksadk-web/releases/tag/v0.3.28). Verify the registry integrity and both asset trees against the pinned manifest before signing.
+- `ksadk-python`: [SDK 0.9.0 candidate PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) includes the runtime source [`4939d312e392`](https://github.com/kingsoftcloud/ksadk-python/commit/4939d312e3927e9ee6349f97812c7fe197021f2f). The workflow verifies the final PR head and its merge commit on main.
+- `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.28`, source `bc069491396d5bfb7551e50051b0438a83628cff`. [Web PR #75](https://github.com/kingsoftcloud/ksadk-web/pull/75) is included in [v0.3.28](https://github.com/kingsoftcloud/ksadk-web/releases/tag/v0.3.28). Verify the registry integrity and both asset trees against the pinned manifest before publication.
 
 ## Verification and Review Scope
 
@@ -34,26 +34,17 @@ Branch protection and publish environment must be verified against `.github/BRAN
 - Review identity checks, attachment handling, approval and checkpoint recovery, OAuth dispatch and unknown outcomes. Review PostgreSQL cancellation, lock timeouts, pool reuse and full model history under load.
 - Use `make public-preflight` on the reviewed source. Independently validate registry and deployment evidence for the selected Web version. Repeat the checks if the pin or source changes.
 
-## Known Limitations and Required Decisions
+升级前请阅读[升级与回退指南](../docs-site/content/docs/framework/guides/upgrade-0-9-0.mdx)，其中说明了在途交互的降级边界和 PostgreSQL 连接池容量。
 
-- `inflight-downgrade-0.9.0` — Drain active runs, pending forms, approvals and OAuth callbacks before a downgrade. Previous releases cannot safely take over all in-flight state. Retain consistent backups.
-- `postgres-replay-capacity-0.9.0` — Initial model history reads leave capacity in multi-connection pools. A single-connection pool has no spare capacity. Other operations and slow transfers can still queue or time out. Verify pool sizing and recovery for the target workload.
-
-Only a qualified non-author may sign for the required roles. The trusted workflow checks real comments against the final head, verifies the reviewed tree and records the decision separately. Approvals for previous versions do not apply.
-
-## GitHub Sign-Off Policy
+## GitHub Release Policy
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "repository": "kingsoftcloud/ksadk-python",
   "version": "0.9.0",
   "pull_request": 140,
   "runtime_source": "4939d312e3927e9ee6349f97812c7fe197021f2f",
-  "required_limitations": [
-    "inflight-downgrade-0.9.0",
-    "postgres-replay-capacity-0.9.0"
-  ],
   "required_checks": [
     "CLI smoke (windows-latest, a2a -h 注册回归)",
     "CodeQL",
@@ -84,13 +75,7 @@ Only a qualified non-author may sign for the required roles. The trusted workflo
 }
 ```
 
-## Approval Sign-Off
-
-| Role | Name | Decision | Date |
-| --- | --- | --- | --- |
-| Maintainer | Pending | Pending | Pending |
-| Security reviewer | Pending | Pending | Pending |
-| Release owner | Pending | Pending | Pending |
+以下内容仅保留旧版本的审核记录。0.9.0 的发布任务只读取上面的当前策略和 GitHub 原生评审结果。
 
 ## Historical 0.8.10 Record
 

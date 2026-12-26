@@ -630,15 +630,8 @@ public-publish-check:
 	fi
 
 public-release-approval-check:
-	@echo "==> release approval record check"
-	@if [ -z "$${KSADK_APPROVED_SOURCE_COMMIT:-}" ]; then \
-		echo "❌ KSADK_APPROVED_SOURCE_COMMIT is required before external release writes"; \
-		echo "   Set it to the reviewed source commit recorded in docs/maintainer-approval-record.md"; \
-		exit 1; \
-	fi
-	@uv run python scripts/check_approval_record.py \
-		--approval-record "$${KSADK_RELEASE_APPROVAL_RECORD:-docs/maintainer-approval-record.md}" \
-		--expected-current-commit "$$KSADK_APPROVED_SOURCE_COMMIT"
+	@test -n "$$RUNNER_TEMP" || { echo "GitHub runner required for release verification"; exit 1; }
+	@python3 scripts/resolve_release_approval.py --output-dir "$$RUNNER_TEMP/ksadk-release-approval"
 
 public-publish-gate: public-release-approval-check
 	@echo "✅ public publish gate passed"
