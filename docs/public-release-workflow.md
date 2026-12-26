@@ -38,7 +38,7 @@
 主发行包 `ksadk` 与兼容发行包 `agentengine-sdk-python` 均为 `0.9.0`，最低 Python 版本保持 3.12。使用 [PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) 的最终提交进行评审和评论签核。审批策略、需复核的限制和角色见 [候选审批记录](maintainer-approval-record.md)。请勿沿用旧版签核。
 
 1. 按 [升级说明](../docs-site/content/docs/framework/guides/upgrade-0-9-0.mdx) 验证自定义 Agent、CLI、附件和恢复路径。切换时排空在途任务，旧版禁止接管未完成的交互。
-2. 0.9.0 默认使用 npm 已发布的 Web 0.3.27。升级时先核对正式包的 npm 完整性、来源提交和两份静态资源摘要，再更新 SDK 清单、工作流与发版检查。重新构建并回归后，按最终提交完成评审和签核。临时归档仅用于开发验证。
+2. 0.9.0 默认使用 npm 已发布的 Web 0.3.28。升级时先核对正式包的 npm 完整性、来源提交和两份静态资源摘要，再更新 SDK 清单、工作流与发版检查。重新构建并回归后，按最终提交完成评审和签核。临时归档仅用于开发验证。
 3. 执行 `make public-preflight`，核对两个发行包的 wheel、sdist、文档、干净环境安装和版本来源。发布前还须验证实际环境与登记的 Web 来源一致。未经明确授权不打标签或发布。
 
 ## 0.8.10 发布记录（历史）
@@ -165,7 +165,7 @@ git diff --check
 
 如果本次需要绑定新的 UI 版本，确认 `KSADK_WEB_VERSION` 默认值、README、docs-site、approval record 都引用同一个 npm 版本。
 
-当前 SDK 本地证据为 schema v4。0.9.0 默认使用已发布的 Web 0.3.27。运行完整的 `make public-preflight` 后，核对 `dist/release-evidence.json` 中的源码提交、制品摘要、兼容性、自定义 Agent 和 wheel、sdist 安装结果。`localStatus=passed` 仅说明本地验证通过。`overallStatus=incomplete` 和 `releaseStatus=not_evaluated` 保留到后续阶段，不能据此宣称正式发布完成。发布仍需独立评审、签核和可信 PyPI 工作流。
+当前 SDK 本地证据为 schema v4。0.9.0 默认使用已发布的 Web 0.3.28。运行完整的 `make public-preflight` 后，核对 `dist/release-evidence.json` 中的源码提交、制品摘要、兼容性、自定义 Agent 和 wheel、sdist 安装结果。`localStatus=passed` 仅说明本地验证通过。`overallStatus=incomplete` 和 `releaseStatus=not_evaluated` 保留到后续阶段，不能据此宣称正式发布完成。发布仍需独立评审、签核和可信 PyPI 工作流。
 
 以下 Phase 2 属于 SDK、Web、Hosted UI 和 Studio 的历史联合交付流程。Studio 浏览器验收已迁入独立仓库，SDK 本地证据不包含这些浏览器测试。
 
@@ -241,7 +241,7 @@ make public-preflight
 make public-preflight PUBLIC_PREFLIGHT_MODE=source-sync
 ```
 
-默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.27`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `scripts/web-assets/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。SDK 页面从经摘要校验的官方 npm 归档生成。桌面 Studio 独立交付。下载缓存不能替代来源校验，校验失败不会回退到旧包。
+默认 Web 来源为 npm 已发布的 `@kingsoftcloud/ksadk-web@0.3.28`。版本、源码提交、npm integrity 和两个构建目录的摘要统一记录在 `scripts/web-assets/ksadk-web-source.json`；该目录内的 JSON 是来源清单，默认构建不再使用本地 tarball。SDK 页面从经摘要校验的官方 npm 归档生成。桌面 Studio 独立交付。下载缓存不能替代来源校验，校验失败不会回退到旧包。
 
 默认发布包在冷缓存时需要访问 npm registry。受限网络环境可在联网机器提前下载并验证，
 将项目 `.cache/ksadk-web/` 中对应 SHA256 的归档缓存带入构建机；该路径命中后仍执行摘要校验。
