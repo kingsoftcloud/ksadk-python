@@ -202,6 +202,23 @@ class StartRequest(BaseModel):
     model: Optional[str] = None
     config: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    trace_user_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Telemetry only. None uses the explicit user_id, "" marks a storage-only owner."""
+
+    @classmethod
+    def from_kernel_snapshot(cls, raw: dict, *, tenant_id: str | None) -> StartRequest:
+        """Older snapshots only preserved the storage owner."""
+        request = cls.model_validate(raw)
+        if request.trace_user_id is None:
+            from ksadk.tracing.identity import legacy_session_user_id
+
+            conversation = request.metadata.get(CONVERSATION_PREPROCESSING_METADATA_KEY)
+            request.trace_user_id = legacy_session_user_id(
+                request.user_id,
+                conversation.get("account_id") if isinstance(conversation, dict) else None,
+                tenant_id=tenant_id,
+            )
+        return request
 
     def conversation_preprocessing(self) -> Optional[ConversationPreprocessingRequest]:
         """Return the opt-in shared preprocessing request, if one was supplied."""

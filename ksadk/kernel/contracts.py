@@ -51,6 +51,10 @@ class WireModel(BaseModel):
 
 # ------------------------------------------------------------------ payloads
 
+# Private enqueue hint for unverified compatibility requests. Never an owner,
+# an authorization claim, runner metadata, or part of the idempotency key.
+TRACE_USER_ID_KEY = "_ksadk_trace_user_id"
+
 
 class EnqueuePayload(WireModel):
     content: JsonValue

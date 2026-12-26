@@ -173,7 +173,12 @@ async def managed_codex_events(client, bootstrap, native_events, *, request, own
         # Kernel's per-run choice must win over an environment default or a
         # surrounding invocation. Keep the caller's context object unchanged.
         context = replace(context, tool_approval_mode=profile)
-    with platform_invocation_scope(context):
+    from ksadk.tracing.identity import runtime_trace_scope, runtime_user_id
+
+    trace_user = runtime_user_id(request, context)
+    if recovery is not None and context.identity.is_empty and trace_user == recovery.tenant_id:
+        trace_user = ""
+    with platform_invocation_scope(context), runtime_trace_scope(request.session_id, trace_user):
         task = asyncio.create_task(pump())
     try:
         while True:

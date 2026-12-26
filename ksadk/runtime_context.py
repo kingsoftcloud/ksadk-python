@@ -3,7 +3,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from typing import Any, Iterator, Mapping
+from functools import wraps
+from typing import Any, AsyncGenerator, Callable, Iterator, Mapping
 
 from ksadk.session_context import SessionContext
 
@@ -107,6 +108,8 @@ class PlatformInvocationContext:
     # public caller metadata so built-in tools can enforce it consistently.
     tool_approval_mode: str = ""
     session: SessionContext = field(default_factory=SessionContext)
+    # Internal telemetry projection. Never serialize into caller or tool payloads.
+    trace_user_id: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
         payload = {
@@ -246,6 +249,45 @@ def reset_current_tool_execution_context(
         _CURRENT_TOOL_EXECUTION_CONTEXT.reset(token)
     except ValueError:
         _CURRENT_TOOL_EXECUTION_CONTEXT.set(None)
+
+
+def isolate_invocation_stream[**P, T](
+    function: Callable[P, AsyncGenerator[T, None]],
+) -> Callable[P, AsyncGenerator[T, None]]:
+    """Keep a suspended producer's invocation and tool scopes out of its consumer."""
+
+    @wraps(function)
+    async def stream(*args: P.args, **kwargs: P.kwargs) -> AsyncGenerator[T, None]:
+        invocation = get_current_invocation_context()
+        tool = _CURRENT_TOOL_EXECUTION_CONTEXT.get()
+
+        @contextmanager
+        def producer_scope() -> Iterator[None]:
+            nonlocal invocation, tool
+            invocation_token = set_current_invocation_context(invocation)
+            tool_token = set_current_tool_execution_context(tool)
+            try:
+                yield
+            finally:
+                invocation = get_current_invocation_context()
+                tool = _CURRENT_TOOL_EXECUTION_CONTEXT.get()
+                reset_current_tool_execution_context(tool_token)
+                reset_current_invocation_context(invocation_token)
+
+        events = function(*args, **kwargs)
+        try:
+            while True:
+                with producer_scope():
+                    try:
+                        event = await anext(events)
+                    except StopAsyncIteration:
+                        break
+                yield event
+        finally:
+            with producer_scope():
+                await events.aclose()
+
+    return stream
 
 
 @contextmanager

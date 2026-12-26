@@ -684,6 +684,27 @@ def _runtime_only_run_app(adapter: RuntimeAdapter, *, route_groups=None):
     )
 
 
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("user_id", [None, "user", "local-user"])
+def test_run_agent_distinguishes_default_and_explicit_owner(background, user_id):
+    from ksadk.tracing.identity import runtime_user_id
+
+    adapter = _Adapter()
+    app = _runtime_only_run_app(adapter)
+    with TestClient(app) as client:
+        response = client.post("/agentengine/api/v1/RunAgent", json={
+            "AgentId": "fixture-agent", "SessionId": "sess", "Background": background,
+            "ResponsesInput": "hello", **({"UserId": user_id} if user_id else {}),
+        })
+        assert response.status_code == 200, response.text
+        deadline = time.monotonic() + 5
+        while not adapter.requests and time.monotonic() < deadline:
+            time.sleep(0.01)
+        (request,) = adapter.requests
+        assert request.user_id == (user_id or "user")
+        assert runtime_user_id(request, None) == (user_id or "")
+
+
 def test_run_agent_action_executes_runtime_adapter_without_runner() -> None:
     adapter = _Adapter()
     app = _runtime_only_run_app(adapter)

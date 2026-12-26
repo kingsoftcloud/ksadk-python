@@ -249,6 +249,11 @@ class RunAgentActionRequest(BaseModel):
     ResponsesInput: Optional[Any] = None
     PreviousResponseId: Optional[str] = None
 
+    @property
+    def explicit_user_id(self) -> str | None:
+        # The wire default is "user", including when the field is absent.
+        return _clean_optional_string(self.UserId) if "UserId" in self.model_fields_set else None
+
 
 class ResponseFeedbackRefActionRequest(BaseModel):
     AgentId: str
@@ -280,6 +285,10 @@ class ResponsesRequest(BaseModel):
     previous_response_id: Optional[str] = None
     stream: bool = False
     session_id: Optional[str] = None
+
+    @property
+    def explicit_user_id(self) -> str | None:
+        return _clean_optional_string(self.safety_identifier) or _clean_optional_string(self.user)
 
     @field_validator("metadata")
     @classmethod
@@ -347,12 +356,7 @@ def _resolve_responses_session_and_user(request: ResponsesRequest) -> tuple[str 
         )
 
     resolved_session_id = conversation_id or legacy_session_id
-    resolved_user_id = (
-        _clean_optional_string(request.safety_identifier)
-        or _clean_optional_string(request.user)
-        or "user"
-    )
-    return resolved_session_id, resolved_user_id
+    return resolved_session_id, request.explicit_user_id or "user"
 
 
 def _runtime_agent_id(launch_context: RuntimeLaunchContext) -> str:

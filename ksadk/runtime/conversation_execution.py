@@ -54,7 +54,9 @@ from ksadk.runtime.factory import apply_runtime_start_request_defaults
 from ksadk.runtime.launch import RuntimeLaunchContext
 from ksadk.runtime.skill_eval_result import skill_eval_response_fields
 from ksadk.runtime.timing import normalize_timing
+from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, PlatformIdentityContext
 from ksadk.sessions import resolve_session_service
+from ksadk.tracing.identity import business_user_id, is_storage_only_turn
 
 _TERMINAL_EVENTS = frozenset(
     {
@@ -97,6 +99,7 @@ async def iter_runtime_conversation_events(
     run_mode: str = RUN_MODE_FOREGROUND,
     runtime_preparation: RuntimeStartPreparation | None = None,
     _execution_context: dict[str, str] | None = None,
+    _user_id_is_storage_only: bool = False,
 ) -> AsyncIterator[RuntimeEvent]:
     """Prepare once, execute through RuntimeExecutor, and persist RuntimeEvents."""
 
@@ -159,11 +162,23 @@ async def iter_runtime_conversation_events(
         session_id=prepared.session_id,
         session_service_provider=provider,
     )
+    # build_run_input consumed the verified identity. Forward only its telemetry
+    # projection, keeping private auth fields out of the persisted turn and runner.
+    identity = PlatformIdentityContext.from_payload(
+        (request_metadata or {}).get(TRUSTED_IDENTITY_METADATA_KEY)
+    )
+    storage_only = _user_id_is_storage_only or is_storage_only_turn(
+        session_id, invocation_id, user_id
+    )
+    trace_user_id = "" if storage_only else None
+    if not identity.is_empty:
+        trace_user_id = business_user_id(identity)
     request = apply_runtime_start_request_defaults(
         launch_context,
         StartRequest(
             input=prepared.user_input,
             user_id=user_id,
+            trace_user_id=trace_user_id,
             session_id=prepared.session_id,
             agent_id=agent_id,
             model=model,

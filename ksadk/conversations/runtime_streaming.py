@@ -125,6 +125,7 @@ async def stream_runtime_conversation_turn(
     session_service_provider: Callable[[], Any] | None = None,
     run_mode: str = RUN_MODE_FOREGROUND,
     runtime_preparation: RuntimeStartPreparation | None = None,
+    _user_id_is_storage_only: bool = False,
 ) -> AsyncIterator[str]:
     """Legacy hosted-chat SSE driven by the canonical RuntimeExecutor."""
 
@@ -148,6 +149,7 @@ async def stream_runtime_conversation_turn(
         session_service_provider=session_service_provider,
         run_mode=run_mode,
         runtime_preparation=runtime_preparation,
+        _user_id_is_storage_only=_user_id_is_storage_only,
     )
     async for chunk in _stream_conversation_semantic_events(
         events=events,
@@ -323,6 +325,7 @@ async def stream_runtime_responses_conversation_turn(
     session_service_provider: Callable[[], Any] | None = None,
     run_mode: str = RUN_MODE_FOREGROUND,
     runtime_preparation: RuntimeStartPreparation | None = None,
+    _user_id_is_storage_only: bool = False,
 ) -> AsyncIterator[str]:
     """OpenAI Responses SSE driven by the canonical RuntimeExecutor."""
 
@@ -348,6 +351,7 @@ async def stream_runtime_responses_conversation_turn(
         session_service_provider=session_service_provider,
         run_mode=run_mode,
         runtime_preparation=runtime_preparation,
+        _user_id_is_storage_only=_user_id_is_storage_only,
     )
     async for chunk in _stream_responses_semantic_events(
         events=events,

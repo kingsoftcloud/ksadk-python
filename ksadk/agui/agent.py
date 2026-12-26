@@ -126,6 +126,11 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
             or self.name
         )
 
+    @staticmethod
+    def _forwarded_user_id(input: RunAgentInput) -> str:
+        props = input.forwarded_props if isinstance(input.forwarded_props, dict) else {}
+        return str(props.get("userId") or props.get("user_id") or "")
+
     async def _authorize_session(self, input: RunAgentInput) -> None:
         from ksadk.conversations.runtime_persistence import (
             ensure_conversation_session,
@@ -139,11 +144,10 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
         factory = self._shared.session_service_factory
         if factory is None:
             return
-        forwarded = input.forwarded_props if isinstance(input.forwarded_props, dict) else {}
         resolve = require_conversation_session if input.resume else ensure_conversation_session
         self._session = await resolve(
             agent_id=self._session_agent_id(),
-            user_id=str(forwarded.get("userId") or forwarded.get("user_id") or "agui-user"),
+            user_id=self._forwarded_user_id(input) or "agui-user",
             session_id=input.thread_id,
             session_service_provider=factory,
             invocation_identity=self._identity,
@@ -325,12 +329,21 @@ class KsadkAGUIAgent(AGUIKernelMixin, AGUIResumeMixin, AGUIProjectionMixin):
 
             forwarded = input.forwarded_props if isinstance(input.forwarded_props, dict) else {}
             request_config = self._request_config(input)
+            explicit_user = self._forwarded_user_id(input)
             request = StartRequest(
                 input=self._latest_user_input(input),
-                user_id=(self._session.user_id if self._session is not None else
-                         str(forwarded.get("userId") or forwarded.get("user_id") or "agui-user")),
+                user_id=(
+                    self._session.user_id
+                    if self._session is not None
+                    else explicit_user or "agui-user"
+                ),
+                trace_user_id=None if explicit_user else "",
                 session_id=input.thread_id,
-                agent_id=self._session.agent_id if self._session is not None else self._session_agent_id(),
+                agent_id=(
+                    self._session.agent_id
+                    if self._session is not None
+                    else self._session_agent_id()
+                ),
                 model=str(forwarded.get("model") or "") or None,
                 config=request_config,
                 metadata={

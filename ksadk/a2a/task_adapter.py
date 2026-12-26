@@ -33,6 +33,7 @@ from ksadk.a2a.resume_store import (
 )
 from ksadk.events import RuntimeEvent
 from ksadk.runtime.adapter import (
+    CONVERSATION_PREPROCESSING_METADATA_KEY,
     CancelResult,
     ResumePayload,
     ResumeTarget,
@@ -40,6 +41,7 @@ from ksadk.runtime.adapter import (
     RuntimeAdapter,
     StartRequest,
 )
+from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +147,9 @@ class A2ARuntimeTaskAdapter:
         context_metadata = self._as_dict(getattr(context, "metadata", None))
         context_metadata.pop("user_id", None)
         context_metadata.pop("agent_id", None)
+        # Only SDK-owned transports may supply a prepared turn or its private identity.
+        context_metadata.pop(CONVERSATION_PREPROCESSING_METADATA_KEY, None)
+        context_metadata.pop(TRUSTED_IDENTITY_METADATA_KEY, None)
         tenant = self._trusted_tenant(context)
         from ksadk.sessions import resolve_session_service
 
@@ -165,6 +170,8 @@ class A2ARuntimeTaskAdapter:
             StartRequest(
                 input=input_data,
                 user_id=tenant,
+                # The A2A tenant identifies the caller scope, not an end user.
+                trace_user_id="",
                 session_id=session_id,
                 agent_id=None,
                 metadata={**context_metadata, "invocation_id": task_id},
