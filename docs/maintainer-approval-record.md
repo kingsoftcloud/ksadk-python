@@ -23,7 +23,7 @@
 | Clean export from reviewed candidate | No |
 | Rewritten Git history after secret scan | No |
 
-- `ksadk-python`: [SDK 0.9.0 candidate PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) includes the runtime source [`4939d312e392`](https://github.com/kingsoftcloud/ksadk-python/commit/4939d312e3927e9ee6349f97812c7fe197021f2f). The workflow verifies the final PR head and its merge commit on main.
+- `ksadk-python`: [SDK 0.9.0 candidate PR #140](https://github.com/kingsoftcloud/ksadk-python/pull/140) includes the runtime source [`e30d80b4ce11`](https://github.com/kingsoftcloud/ksadk-python/commit/e30d80b4ce11a5af281e311dc8479999432a8107). The workflow verifies the final PR head and its merge commit on main.
 - `ksadk-web`: published `@kingsoftcloud/ksadk-web@0.3.28`, source `bc069491396d5bfb7551e50051b0438a83628cff`. [Web PR #75](https://github.com/kingsoftcloud/ksadk-web/pull/75) is included in [v0.3.28](https://github.com/kingsoftcloud/ksadk-web/releases/tag/v0.3.28). Verify the registry integrity and both asset trees against the pinned manifest before publication.
 
 ## Verification and Review Scope
@@ -44,7 +44,7 @@ Branch protection and publish environment must be verified against `.github/BRAN
   "repository": "kingsoftcloud/ksadk-python",
   "version": "0.9.0",
   "pull_request": 140,
-  "runtime_source": "4939d312e3927e9ee6349f97812c7fe197021f2f",
+  "runtime_source": "e30d80b4ce11a5af281e311dc8479999432a8107",
   "required_checks": [
     "CLI smoke (windows-latest, a2a -h 注册回归)",
     "CodeQL",
