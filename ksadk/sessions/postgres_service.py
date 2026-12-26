@@ -1452,10 +1452,13 @@ class PostgresSessionService(
         if before_seq_id is not None:
             params.append(before_seq_id)
             clauses.append(f"seq_id<${len(params)}")
+        # EXISTS can discard ORDER BY and scan a timestamp index from the start
+        # of a long session. Seek one visible row from the requested sequence edge.
+        direction = "ASC" if after_seq_id is not None else "DESC"
         async with self._connection() as connection:
             return bool(await connection.fetchval(
-                f"SELECT EXISTS(SELECT 1 FROM {KSADK_PG_EVENTS_TABLE} "
-                f"WHERE {' AND '.join(clauses)})", *params,
+                f"SELECT TRUE FROM {KSADK_PG_EVENTS_TABLE} "
+                f"WHERE {' AND '.join(clauses)} ORDER BY seq_id {direction} LIMIT 1", *params,
             ))
 
     async def count_events(

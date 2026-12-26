@@ -523,6 +523,43 @@ async def test_boundary_probe_uses_no_event_bodies_and_preserves_scope(pg, monke
 
 
 @pytest.mark.asyncio
+async def test_boundary_probe_seeks_to_the_page_edge(pg, monkeypatch):
+    from ksadk.sessions.postgres_service import _TimedConnection
+
+    async with pg._connection(write=True) as conn:
+        await conn.execute("""
+            INSERT INTO ksadk_events
+                (namespace, session_id, id, author, event_type, timestamp, seq_id)
+            SELECT $1, 'session', 'event-' || n, 'assistant', 'assistant_message', n, n
+            FROM generate_series(1, 8192) n
+        """, pg.namespace)
+        await conn.execute("ANALYZE ksadk_events")
+
+    plans = []
+    fetchval = _TimedConnection.fetchval
+
+    async def record(self, sql, *args, **kwargs):
+        if args[:2] == (pg.namespace, "session") and "ksadk_events" in sql:
+            plan = await fetchval(
+                self, "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + sql, *args,
+            )
+            plans.append(json.loads(plan)[0]["Plan"])
+        return await fetchval(self, sql, *args, **kwargs)
+
+    monkeypatch.setattr(_TimedConnection, "fetchval", record)
+    assert await pg.has_events("session", after_seq_id=8100, before_seq_id=8193)
+    assert not await pg.has_events("session", after_seq_id=8192, before_seq_id=8193)
+    assert await pg.has_events("session", before_seq_id=8192)
+    assert len(plans) == 3
+    for plan in plans:
+        # EXISTS can discard inner ordering, then filter an unrelated timestamp index.
+        assert plan["Node Type"] == "Limit"
+        scan, = plan["Plans"]
+        assert "seq_id" in scan["Index Cond"]
+        assert scan.get("Rows Removed by Filter", 0) == 0
+
+
+@pytest.mark.asyncio
 async def test_real_pg_small_history_transfers_complete_under_command_budget(pg):
     from ksadk.sessions.postgres_service import _TimedConnection
     query = 'SELECT i, pg_sleep(0.02) FROM generate_series(1,24) i'
