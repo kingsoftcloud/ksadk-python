@@ -1,5 +1,6 @@
 """Timeline pages preserve visible order without transferring reasoning deltas."""
 
+import json
 import os
 import uuid
 
@@ -8,6 +9,7 @@ import pytest
 
 from ksadk.server.composition import configure_runtime_app
 from ksadk.server.factory import RuntimeAppConfig, create_runtime_app
+from ksadk.sessions._postgres_timeline import DETAIL_TYPES, reasoning_events_sql
 from ksadk.sessions.base import SessionEvent, SessionEventQuery
 from ksadk.sessions.postgres_service import PostgresSessionService, _TimedConnection
 
@@ -172,6 +174,24 @@ async def test_timeline_pages_and_deferred_reasoning():
         hidden_payload["item_id"] = "private-reasoning"
         hidden_payload["source"]["metadata"] = {"conversation_visibility": "internal"}
         hidden = await service.append_event(sid, hidden_frame)
+
+        # A stale cardinality estimate can put the anchor on the inner side
+        # of a nested loop. Count scans, not milliseconds or specific indexes.
+        async with service._connection() as conn:
+            plan = await conn.fetchval(
+                "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) "
+                + reasoning_events_sql("ksadk_events"),
+                service.namespace, sid, reason.seq_id, 0, hidden.seq_id, list(DETAIL_TYPES), 64,
+            )
+        root = json.loads(plan)[0]["Plan"]
+        assert root["Actual Rows"] == 64
+        nodes = [root]
+        while nodes:
+            node = nodes.pop()
+            if node.get("Relation Name") == "ksadk_events":
+                assert node["Actual Loops"] <= 1
+            nodes.extend(node.get("Plans", ()))
+
         endpoint = "/agentengine/api/v1/ListSessionMessages"
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
