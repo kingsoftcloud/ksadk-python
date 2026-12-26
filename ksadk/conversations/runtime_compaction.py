@@ -5,6 +5,7 @@ import logging
 import uuid
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
+from ksadk.conversations._canceled_turns import canceled_turns, model_events
 from ksadk.conversations.compaction_pipeline import build_working_set_metadata, run_pipeline
 from ksadk.conversations.context import (
     TRANSCRIPT_EVENT_TYPES,
@@ -384,11 +385,17 @@ async def compact_conversation_history(
     """
     provider = session_service_provider or resolve_session_service
     service = provider()
-    events = preloaded_events if preloaded_events is not None else await read_model_history(service, session_id)
+    events = (
+        preloaded_events if preloaded_events is not None
+        else await read_model_history(service, session_id)
+    )
     header_reader = getattr(service, "get_session_header", None) or getattr(
         service, "get_session_metadata", None) or service.get_session
     session = await header_reader(session_id)
     memory_user_id = str(getattr(session, "user_id", "") or "")
+    # Both automatic and forced retries must avoid promoting a canceled
+    # request into a durable summary or a pending memory task.
+    events = model_events(events, canceled_turns(events))
     plan = _plan_compaction(
         events,
         model=model,

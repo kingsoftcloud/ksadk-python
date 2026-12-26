@@ -348,12 +348,34 @@ def _align_complete_replies(groups: dict, turns: list, *, allow_prefix: bool) ->
     return aligned if cursor == len(native) else None
 
 
+def _canceled_tool_call(message):
+    """Keep native tool records and opaque/signed blocks, not unfinished plans."""
+    content = message.content
+    if isinstance(content, str):
+        content = ""
+    elif isinstance(content, list):
+        content = [
+            block for block in content
+            if not isinstance(block, str) and not (
+                isinstance(block, dict)
+                and block.get("type") in ("text", "output_text")
+                and block.keys() <= {"type", "text", "index"}
+            )
+        ]
+    if content == message.content:
+        return message
+    return message.model_copy(update={"content": content})
+
+
 def effective_history(context: dict, saved: list) -> list:
     """Keep native tool/content blocks for retained turns when a saver has them."""
-    from langchain_core.messages import SystemMessage
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from ksadk.conversations._canceled_turns import CANCELED_TOOL_HISTORY
 
     previous = []
     groups: dict[str, list] = {}
+    canceled = set(context.get("canceled_invocations") or ())
     turn = ""
     for message in saved:
         if isinstance(message, SystemMessage) and message.response_metadata.get(TURN_KEY):
@@ -363,6 +385,19 @@ def effective_history(context: dict, saved: list) -> list:
             turn = marker
         if turn == context.get("invocation_id"):
             break  # A retry must not append its current input again.
+        if turn in canceled and not isinstance(message, SystemMessage):
+            # Do not restore an abandoned human input via the native fast path.
+            # Preserve paired tool messages, including unknown-outcome markers.
+            if not getattr(message, "tool_calls", None) and message.type != "tool":
+                continue
+            if message.type == "ai":
+                message = _canceled_tool_call(message)
+            if turn not in groups:
+                notice = HumanMessage(
+                    content=CANCELED_TOOL_HISTORY, response_metadata={TURN_KEY: turn}
+                )
+                groups[turn] = [notice]
+                previous.append(notice)
         previous.append(message)
         if not isinstance(message, SystemMessage):
             groups.setdefault(turn, []).append(message)
