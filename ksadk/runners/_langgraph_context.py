@@ -359,7 +359,9 @@ def _canceled_tool_call(message):
             if not isinstance(block, str) and not (
                 isinstance(block, dict)
                 and block.get("type") in ("text", "output_text")
-                and block.keys() <= {"type", "text", "index"}
+                # Responses uses id, annotations and phase on ordinary text.
+                # Leave unknown fields (including signatures and extras) opaque.
+                and block.keys() <= {"type", "text", "index", "id", "annotations", "phase"}
             )
         ]
     if content == message.content:

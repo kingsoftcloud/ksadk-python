@@ -34,6 +34,25 @@ from ksadk.sessions.in_memory import InMemorySessionService
 async def test_stopped_turn_is_history_not_a_pending_request(
     tmp_path, monkeypatch, stage, saver, hook, replay
 ):
+    await _check_stopped_turn(tmp_path, monkeypatch, stage, saver, hook, replay)
+
+
+@pytest.mark.parametrize("stage", ["during", "after"])
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        pytest.param({"annotations": []}, id="empty-annotations"),
+        pytest.param({"annotations": [], "id": "msg_A"}, id="responses"),
+        pytest.param({"index": 0, "id": "msg_A", "phase": "commentary"}, id="stream"),
+    ],
+)
+async def test_stopped_responses_plan_is_not_replayed(tmp_path, monkeypatch, stage, metadata):
+    await _check_stopped_turn(
+        tmp_path, monkeypatch, stage, saver=True, hook=True, replay=True, metadata=metadata
+    )
+
+
+async def _check_stopped_turn(tmp_path, monkeypatch, stage, saver, hook, replay, metadata=None):
     monkeypatch.setenv("KSADK_LANGGRAPH_AUTO_CHECKPOINT", "0")
     reached = asyncio.Event()
     calls, follow_up = [], []
@@ -61,7 +80,7 @@ async def test_stopped_turn_is_history_not_a_pending_request(
         ):
             call = {"id": f"call-{last.content}", "name": "lookup", "args": {}}
             plan = "unfinished plan for A"
-            content = [{"type": "text", "text": plan}] if replay else plan
+            content = [{"type": "text", "text": plan, **(metadata or {})}] if replay else plan
             reply = AIMessage(content=content, tool_calls=[call])
             return {"messages": [reply]}
         return {"messages": [AIMessage(content="ok")]}
@@ -143,6 +162,7 @@ async def test_stopped_turn_is_history_not_a_pending_request(
     else:
         index, = [i for i, m in enumerate(follow_up) if isinstance(m, ToolMessage)]
         pair, receipt = follow_up[index - 1 : index + 1]
+        assert "unfinished plan for A" not in str(pair.content)
         assert pair.tool_calls[0]["id"] == receipt.tool_call_id == "call-A"
         if stage == "after":
             assert receipt.content == "receipt"
@@ -218,10 +238,18 @@ def test_cancel_keeps_structured_tools_and_provider_blocks_intact():
 
     call = {"id": "x", "name": "lookup", "args": {"id": 4}, "type": "tool_call"}
     signed = {"type": "text", "text": "provider block", "signature": "fixture"}
-    original = AIMessage(
-        content=["old plan", {"type": "text", "text": "more plans"}, signed, call],
-        tool_calls=[call],
-    )
+    signed_extra = {
+        "type": "text", "text": "provider text", "id": "msg_A", "annotations": [],
+        "extras": {"signature": "fixture"},
+    }
+    annotated = {
+        "type": "output_text", "text": "more plans", "id": "msg_A", "phase": "commentary",
+        "annotations": [{"type": "file_citation", "file_id": "file_fixture", "file_index": 0}],
+    }
+    blocks = [
+        "old plan", {"type": "text", "text": "more plans"}, annotated, signed, signed_extra, call,
+    ]
+    original = AIMessage(content=blocks, tool_calls=[call])
     saved = [
         HumanMessage(content="A", response_metadata={TURN_KEY: "stop"}),
         original,
@@ -229,6 +257,7 @@ def test_cancel_keeps_structured_tools_and_provider_blocks_intact():
     ]
     ctx = {"uncompacted": True, "canceled_invocations": ["stop"], "invocation_id": "next"}
     _, native, result = effective_history(ctx, saved)
-    assert native.content == [signed, call]
+    assert native.content == [signed, signed_extra, call]
     assert native.tool_calls == [call] and result == saved[-1]
-    assert len(original.content) == 4
+    assert original.content == blocks
+    assert effective_history({"uncompacted": True}, saved) == saved
