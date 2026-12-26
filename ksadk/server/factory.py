@@ -1,23 +1,9 @@
-"""create_runtime_app — 普通 runtime 与 HarnessApp 共用的 app factory (goal-01)。
+"""为自定义 Agent 创建独立的 FastAPI 应用。
 
-H2 §4.2:这是三线公共装配入口,替代 `ksadk/server/app.py` 的模块级单例 +
-`set_runner` 全局态。纯结构性重构,不动业务逻辑。
-
-设计要点:
-
-- **per-app state**:RuntimeExecutor / RuntimeLaunchContext / detached-stream registry 全部挂在
-  `app.state.runtime`(:class:`RuntimeAppState`)上,每个 app 实例一份,普通 app 与
-  HarnessApp 互不共享。不再有模块级 ``runner`` / ``_DETACHED_*`` 全局可变态。
-- **请求级桥接**:中间件把当前 app 的 state 写入 :data:`current_state` 的
-  contextvar,handler 内既有辅助函数经 :func:`get_state` 取 state,从而**不必逐个
-  改写约 30 个 handler 的签名**。后台 detached task 脱离请求上下文,在创建时
-  从 state 捕获 registry(见 ``_detached_streaming_response``)。
-- **route group 化**:路由按域拆成 APIRouter,factory 按 ``config.route_groups``
-  可插拔装配;数据面 group 进 HarnessApp,控制面(cancel/resume/builder/debug)
-  不进。
-- **薄兼容壳**:`ksadk/server/app.py` 仍以 ``app`` / ``set_runner`` 暴露,内部
-  改为调用本 factory,老调用方(TestClient / run_server / builders / deploy
-  manager)零改动。
+每个实例的 RuntimeExecutor、RuntimeLaunchContext 和后台流注册表由
+``app.state.runtime`` 管理。中间件通过 :data:`current_state` 提供请求级
+上下文，后台任务在创建时捕获自己的注册表。调用方可通过
+``config.route_groups`` 选择需要装配的路由。
 """
 
 from __future__ import annotations
@@ -51,7 +37,7 @@ if TYPE_CHECKING:
 # route group 注册表(冻结稿 G0.1):数据面 vs 控制面
 # ---------------------------------------------------------------------------
 
-#: 数据面 route group —— 可插拔装配进 HarnessApp。
+#: 数据面 route group —— 按需装配。
 DATA_PLANE_GROUPS: frozenset[str] = frozenset(
     {
         "health_meta",
@@ -69,7 +55,7 @@ DATA_PLANE_GROUPS: frozenset[str] = frozenset(
     }
 )
 
-#: 控制面 route group —— 不进入 HarnessApp(H2 §4.2:控制面 action 不进入)。
+#: 控制面 route group —— 版本管理与运行控制。
 CONTROL_PLANE_GROUPS: frozenset[str] = frozenset(
     {
         "control",  # cancel / resume / checkpoint-resume-preview
@@ -218,9 +204,9 @@ class RuntimeAppConfig:
 
     - ``runtime_executor``:统一 Runtime 生命周期入口。
     - ``launch_context``:当前 Runtime 与项目的不可变启动上下文。
-    - ``runtime_type``:runtime 类型标识(普通 / harness / codex ...)。
+    - ``runtime_type``:自定义 Agent 运行时类型。
     - ``route_groups``:要装配的 route group 集合;默认 :data:`ALL_GROUPS`,
-      HarnessApp 传 :data:`DATA_PLANE_GROUPS`。
+      仅需数据面时传 :data:`DATA_PLANE_GROUPS`。
     """
 
     def __init__(
@@ -236,7 +222,6 @@ class RuntimeAppConfig:
         kernel_adapter_provider: Callable[[], RuntimeAdapter] | None = None,
         session_service_provider: Callable[[], Any] | None = None,
         session_backend_provider: Callable[[], dict[str, Any]] | None = None,
-        teams_host_factory: Any | None = None,
         a2ui_catalog_registry: Any | None = None,
         local_mcp_oauth: bool = False,
         auto_tracing: bool = True,
@@ -257,7 +242,6 @@ class RuntimeAppConfig:
         self.kernel_adapter_provider = kernel_adapter_provider
         self.session_service_provider = session_service_provider
         self.session_backend_provider = session_backend_provider
-        self.teams_host_factory = teams_host_factory
         self.a2ui_catalog_registry = a2ui_catalog_registry
         # Composition-only switch. Never populated from Agent YAML or env.
         self.local_mcp_oauth = local_mcp_oauth
@@ -454,9 +438,6 @@ def create_runtime_app(
         session_service_provider=config.session_service_provider,
         session_backend_provider=config.session_backend_provider,
     )
-    from ksadk.kernel.teams_runtime_bootstrap import CloudTeamsRuntimeHost
-
-    teams_host = config.teams_host_factory or CloudTeamsRuntimeHost.from_env()
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -474,8 +455,6 @@ def create_runtime_app(
 
         adapter_provider = _kernel_adapter_provider(config)
         from ksadk.kernel.session_storage import postgres_kernel_enabled
-        if teams_host is not None:
-            adapter_provider = teams_host.wrap_adapter_provider(adapter_provider)
         request_defaults = (
             kernel_start_request_defaults(config.launch_context)
             if config.launch_context is not None
@@ -494,14 +473,10 @@ def create_runtime_app(
                 ),
                 session_service_explicit=config.session_service_provider is not None,
                 storage_owner=state,
-                **({"before_start": teams_host.before_start} if teams_host is not None else {}),
             )
         except BaseException:
             if tunnel_binding is not None:
                 await tunnel_binding.close()
-            if teams_host is not None:
-                await teams_host.close()
-                _kernel_ingress.set_teams_ingress_gate(None)
             await shutdown_runtime_resources(state)
             if config.a2a_runtime_adapter is not None:
                 close_app_resources = getattr(config.a2a_runtime_adapter, "close_app_resources", None)
@@ -509,9 +484,6 @@ def create_runtime_app(
                     await close_app_resources()
             raise
         app.state.agent_kernel_runtime = kernel_runtime
-        if teams_host is not None and kernel_runtime is None:
-            await teams_host.close()
-            raise RuntimeError("Teams Host requires an enabled durable Kernel")
         if kernel_runtime is not None:
             if kernel_runtime.worker._mcp_authorization is not None:
                 from ksadk.mcp_runtime.oauth.kernel import install_routes
@@ -542,9 +514,6 @@ def create_runtime_app(
                 await state.local_interactions.stop()
             if kernel_runtime is not None:
                 await kernel_runtime.close()
-            if teams_host is not None:
-                await teams_host.close()
-                _kernel_ingress.set_teams_ingress_gate(None)
             clear_agent_kernel_runtime()
             _kernel_ingress.clear_agent_kernel()
             await shutdown_runtime_resources(state)
@@ -570,11 +539,6 @@ def create_runtime_app(
             install_connector_fallback(app, tunnel_binding)
         else:
             mount_tunnel(app, policies=[tunnel_binding.policy], registry=tunnel_binding.registry)
-    if teams_host is not None:
-        from ksadk.kernel.teams_host_http import create_teams_host_router
-
-        app.include_router(create_teams_host_router(teams_host.resolve_host))
-        app.state.teams_host = teams_host
 
     # 中间件:把当前 app 的 state 写入请求级 contextvar(handler 经 get_state() 取)。
     @app.middleware("http")

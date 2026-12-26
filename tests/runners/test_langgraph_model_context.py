@@ -168,9 +168,7 @@ async def test_standard_graph_hook_still_maps_current_business_input(tmp_path):
     assert hook_history == payload()["history"]
 
 
-@pytest.mark.parametrize("kind", ["studio", "mcp"])
-async def test_sdk_model_nodes_consume_projection(tmp_path, monkeypatch, kind):
-    import importlib.util
+async def test_sdk_model_nodes_consume_projection(tmp_path):
 
     from langchain_core.callbacks import BaseCallbackHandler
 
@@ -183,21 +181,9 @@ async def test_sdk_model_nodes_consume_projection(tmp_path, monkeypatch, kind):
     model = FakeMessagesListChatModel(
         responses=[AIMessage(content="answer")], callbacks=[Capture()]
     )
-    if kind == "studio":
-        from ksadk.studio.runtime_source import _langgraph_source
+    from ksadk.mcp_runtime.oauth import create_mcp_agent
 
-        monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
-        monkeypatch.setattr("langchain_openai.ChatOpenAI", lambda **kwargs: model)
-        path = tmp_path / "generated.py"
-        path.write_text(_langgraph_source("node policy", "test-model", "graph", [], []))
-        spec = importlib.util.spec_from_file_location("context_generated", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        graph = module.graph
-    else:
-        from ksadk.mcp_runtime.oauth import create_mcp_agent
-
-        graph = create_mcp_agent(model, mcp_servers=[], system_prompt="node policy")
+    graph = create_mcp_agent(model, mcp_servers=[], system_prompt="node policy")
     active = runner(tmp_path, graph)
     await active.invoke({**payload(), "_ksadk_force_graph_invoke": True})
     contents = [m.content for m in received[-1]]
@@ -1188,4 +1174,226 @@ def test_late_reply_never_imports_tools_from_a_compacted_prefix(old_key):
         ("ai", "summary"),
         ("human", "timer"),
         ("ai", "done"),
+    ]
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+@pytest.mark.parametrize("second_marker", [False, True])
+@pytest.mark.parametrize("progress", [None, "done"])
+async def test_late_tool_marker_does_not_steal_next_turn_receipts(
+    tmp_path, compacted, second_marker, progress
+):
+    """Two missing inputs, same final replies, a late marker and parallel receipts."""
+    from ksadk.runners._langgraph_context import TURN_KEY
+
+    saved, turns, expected = [], [], []
+    if compacted:
+        saved.extend(
+            [
+                HumanMessage(content="private old", response_metadata={TURN_KEY: "old"}),
+                AIMessage(content="done"),
+            ]
+        )
+        expected.append(("ai", "summary"))
+    for key, batches in (("first", 0), ("timer", 2), ("timer2", 1), ("ui", 0)):
+        marker = {TURN_KEY: key}
+        rows = [{"role": "user", "content": key}]
+        expected.append(("human", key))
+        if not batches:
+            saved.append(HumanMessage(content=key, response_metadata=marker))
+        elif progress:
+            saved.append(AIMessage(content=progress))
+            expected.append(("ai", progress))
+        for batch in range(batches):
+            ids = [f"{key}-{batch}-{i}" for i in range(2)]
+            calls = [{"name": "lookup", "id": cid, "args": {}} for cid in ids]
+            saved.append(
+                AIMessage(
+                    content="", tool_calls=calls, response_metadata=marker if batch == 1 else {}
+                )
+            )
+            rows.append({"role": "model", "content": "[tool_call] lookup"})
+            expected.append(("ai", ""))
+            for cid in reversed(ids):
+                saved.append(ToolMessage(content=cid, tool_call_id=cid))
+                rows.append({"role": "user", "content": "[tool_result] " + cid})
+                expected.append(("tool", cid))
+        tagged = second_marker and key == "timer2"
+        saved.append(AIMessage(content="done", response_metadata=marker if tagged else {}))
+        rows.append({"role": "model", "content": "done"})
+        expected.append(("ai", "done"))
+        turns.append({"invocation_id": key, "history": rows})
+
+    seen = []
+    builder = StateGraph(MessagesState)
+    builder.add_node("chat", lambda state: seen.append(state["messages"]) or {})
+    builder.add_edge(START, "chat")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    active = runner(tmp_path, graph)
+    config = await active._get_session_config("session")
+    await graph.aupdate_state(config, {"messages": saved})
+    original = await graph.aget_state(config)
+    history = [{"role": "model", "content": "summary"}] if compacted else []
+    history.extend(row for t in turns for row in t["history"])
+    await active.invoke(
+        {
+            "session_id": "session",
+            "input": "next",
+            "_ksadk_force_graph_invoke": True,
+            "langgraph_model_context": {
+                "version": 1,
+                "invocation_id": "next",
+                "uncompacted": not compacted,
+                "history": history,
+                "turns": turns,
+            },
+        }
+    )
+    assert [(m.type, m.content) for m in seen[-1]] == [*expected, ("human", "next")]
+    assert [m for m in seen[-1] if m.type == "tool" or getattr(m, "tool_calls", None)] == [
+        m for m in original.values["messages"] if m.type == "tool" or getattr(m, "tool_calls", None)
+    ]
+    assert (await graph.aget_state(original.config)).values == original.values
+
+
+@pytest.mark.parametrize("provided", [0, 1, 2, 3])
+def test_hook_preserves_repeated_images_without_readding_supplied_copies(provided):
+    from copy import deepcopy
+
+    from ksadk.runners._langgraph_context import merge_hook_current
+
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}
+    text = {"type": "text", "text": "compare"}
+    source = HumanMessage(content=[text, image, image])
+    hook = HumanMessage(content=[text, *[deepcopy(image) for _ in range(provided)]])
+    before = deepcopy(hook.content)
+    merged = merge_hook_current([source], [hook], "compare", [])
+    assert merged[-1].content == [text, *([image] * max(2, provided))]
+    assert hook.content == before
+
+
+@pytest.mark.parametrize("copies", [0, 1, 5])
+async def test_interrupted_input_keeps_next_turn_and_repairs_legacy_projection(copies):
+    from ksadk.conversations.runtime_preparation import _langgraph_model_context
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+    from ksadk.sessions.base import SessionEvent
+
+    def history(turn, kind, text):
+        events.append(
+            SessionEvent(
+                id=str(len(events)),
+                seq_id=len(events) + 1,
+                session_id="session",
+                invocation_id=turn,
+                event_type=kind,
+                content={"text": text},
+            )
+        )
+
+    def human(key, text):
+        return HumanMessage(content=text, response_metadata={TURN_KEY: key})
+
+    events = []
+    history("first", "user_message", "first")
+    history("first", "assistant_message", "done")
+    history("lost", "user_message", "same")
+    history("second", "user_message", "same")
+    history("second", "assistant_message", "plan")
+    history("second", "tool_call", "lookup")
+    history("second", "tool_result", "receipt")
+    history("second", "assistant_message", "done")
+    history("third", "user_message", "last")
+    ctx = _langgraph_model_context(events, [], "next")
+    first = [human("first", "first"), AIMessage(content="done")]
+    second = [
+        human("second", "same"),
+        AIMessage(content="plan", tool_calls=[{"id": "t", "name": "lookup", "args": {}}]),
+        ToolMessage(content="receipt", tool_call_id="t"),
+        AIMessage(content="done"),
+    ]
+    old = []
+    for _ in range(copies):
+        old.extend(
+            [
+                HumanMessage(content="same\nsame"),
+                AIMessage(content="plan"),
+                AIMessage(content="done"),
+            ]
+        )
+    saved = first + (old or second) + [human("third", "last")]
+    builder = StateGraph(MessagesState)
+    builder.add_node("noop", lambda state: {})
+    builder.add_edge(START, "noop")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "old"}}
+    await graph.ainvoke({"messages": saved}, config)
+    snapshot = await graph.aget_state(config)
+    restored = effective_history(ctx, snapshot.values["messages"])
+    assert [m.response_metadata.get(TURN_KEY) for m in restored if m.type == "human"] == [
+        "first",
+        "lost",
+        "second",
+        "third",
+    ]
+    assert [m.content for m in restored] == [
+        "first",
+        "done",
+        "same",
+        "same",
+        "plan",
+        *([] if copies else ["receipt"]),
+        "done",
+        "last",
+    ]
+    if not copies:
+        assert restored[4].tool_calls[0]["id"] == restored[5].tool_call_id
+    assert effective_history(ctx, restored) == restored
+    assert (await graph.aget_state(snapshot.config)).values == snapshot.values
+
+
+def test_native_history_after_interruption_is_not_a_text_replay():
+    from ksadk.runners._langgraph_context import TURN_KEY, effective_history
+
+    items = [
+        [{"role": "user", "content": "one"}, {"role": "model", "content": "ok"}],
+        [{"role": "user", "content": "two"}],
+        [{"role": "user", "content": "three"}, {"role": "model", "content": "done"}],
+    ]
+    ctx = {
+        "uncompacted": True,
+        "invocation_id": "next",
+        "history": sum(items, []),
+        "turns": [{"invocation_id": str(i), "history": rows} for i, rows in enumerate(items)],
+    }
+    native = [
+        HumanMessage(content="one", response_metadata={TURN_KEY: "0"}),
+        AIMessage(content="ok"),
+        HumanMessage(content="two\nthree", additional_kwargs={"agent": True}),
+        AIMessage(content="done"),
+    ]
+    restored = effective_history(ctx, native)
+    assert restored[: len(native)] == native
+    assert [m.content for m in restored[len(native) :]] == ["two", "three", "done"]
+
+
+def test_interrupted_projection_preserves_same_turn_chunks_and_legacy_history():
+    from ksadk.conversations.context import build_history_from_events
+    from ksadk.conversations.runtime_preparation import _langgraph_model_context
+    from ksadk.sessions.base import SessionEvent
+
+    events = [
+        SessionEvent(
+            id=str(i),
+            seq_id=i,
+            session_id="session",
+            invocation_id=key,
+            event_type="user_message",
+            content={"text": str(i)},
+        )
+        for i, key in enumerate(["a", "a", "b"], 1)
+    ]
+    assert build_history_from_events(events) == [{"role": "user", "content": "1\n2\n3"}]
+    assert _langgraph_model_context(events, [], "next")["history"] == [
+        {"role": "user", "content": "1\n2"},
+        {"role": "user", "content": "3"},
     ]

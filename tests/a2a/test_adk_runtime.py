@@ -310,11 +310,13 @@ async def test_managed_capability_does_not_admit_unknown_or_native_adk_interacti
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("flow", ["none", "continue", "cancel", "timeout"])
+@pytest.mark.parametrize(
+    "flow", ["none", "continue", "cancel", "timeout", "cancel_approval", "cancel_input"]
+)
 async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
     import asyncio
 
-    needs_input = flow != "none"
+    needs_input = flow not in {"none", "cancel_approval"}
 
     from ksadk.a2a.adk import remote_agent
     from ksadk.a2a.invocation_service import A2AInvocationService
@@ -344,7 +346,7 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
 
     runner._prepare_run_events = prepare
     wire = Wire()
-    if flow == "timeout":
+    if flow in {"timeout", "cancel_input"}:
         async def record_cancel(prepared):
             wire.calls.append(("remote_cancel", prepared))
             return wire.task
@@ -419,7 +421,7 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
                 "run_id": started.run_id,
                 "interaction_id": record.interaction_id,
                 "token_ref": "fake-ref",
-                "action": "approve",
+                "action": "cancel" if flow == "cancel_approval" else "approve",
                 "response": {},
                 "expected_revision": record.revision,
             },
@@ -456,9 +458,6 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
             assert (await stack.store.load_run(started.run_id)).state == RunState.CANCELLED
             assert not await stack.store.list_pending_interactions(TENANT, "s1")
             assert sum(kind == "send" for kind, _ in wire.calls) == 1
-            from tests.studio_fixtures.test_r85_presentation import (
-                assert_managed_input_live_and_cursor_replay,
-            )
 
             assert_managed_input_live_and_cursor_replay(
                 await stack.events.read("s1", 0, 200), input_record.interaction_id
@@ -472,7 +471,7 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
                 "run_id": started.run_id,
                 "interaction_id": input_record.interaction_id,
                 "token_ref": "fake-ref",
-                "action": "submit",
+                "action": "cancel" if flow == "cancel_input" else "submit",
                 "response": "supplement",
                 "expected_revision": input_record.revision,
             },
@@ -482,6 +481,19 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
         )
         assert receipt.status == "accepted"
         assert (await worker.run_once(AGENT, lease)).outcome == "completed"
+        if flow == "cancel_input":
+            async def cancelled():
+                while (await stack.store.load_run(started.run_id)).state in {
+                    RunState.RUNNING, RunState.WAITING
+                }:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(cancelled(), 3)
+            assert (await stack.store.get(input_record.interaction_id)).status == "cancelled"
+            assert not await stack.store.list_pending_interactions(TENANT, "s1")
+            assert sum(kind == "send" for kind, _ in wire.calls) == 1
+            assert sum(kind == "remote_cancel" for kind, _ in wire.calls) == 1
+            return
         continuation_approval = await asyncio.wait_for(pending(), timeout=3)
         assert continuation_approval.kind == "approval"
         assert continuation_approval.interaction_id != record.interaction_id
@@ -516,6 +528,11 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
             await asyncio.sleep(0.01)
 
     run = await asyncio.wait_for(completed(), timeout=3)
+    if flow == "cancel_approval":
+        assert not wire.calls
+        assert (await stack.store.get(record.interaction_id)).status == "cancelled"
+        assert not await stack.store.list_pending_interactions(TENANT, "s1")
+        return
     assert run.state == RunState.COMPLETED
     assert sum(kind == "send" for kind, _ in wire.calls) == (2 if needs_input else 1)
     assert (await stack.store.get(record.interaction_id)).status == "resolved"
@@ -526,7 +543,6 @@ async def test_kernel_approval_resumes_real_managed_adk_runner(flow):
         assert MessageToDict(sends[-1].parts[0].data) == "supplement"
         assert not await stack.store.list_pending_interactions(TENANT, "s1")
 
-        from tests.studio_fixtures.test_r85_presentation import assert_managed_input_live_and_cursor_replay
 
         assert_managed_input_live_and_cursor_replay(
             await stack.events.read("s1", 0, 200), input_record.interaction_id
@@ -560,3 +576,39 @@ async def test_unmanaged_adk_adapter_uses_kernel_root_identity(backend):
     assert len({event.scope_id for event in roots}) == 1
     assert all(event.run_id == "run-1" for event in roots)
     assert handle.run_id != "run-1"
+
+
+def assert_managed_input_live_and_cursor_replay(envelopes, interaction_id):
+    from ksadk.conversations.projector import project_interaction_conversation_item
+    from ksadk.conversations.runtime_projection import RuntimeConversationProjection
+    from ksadk.events.canonical import parse_runtime_event
+
+    roots = {e.payload["scope_id"] for e in envelopes if e.family == "runtime"
+             and e.family_version == 2 and e.payload["event_type"].startswith("run.")}
+    assert len(roots) == 1
+    for profile in ("flat-v1", "agent-block-v1"):
+        def project(after=None):
+            projection = RuntimeConversationProjection("s1", profile=profile, kernel_interactions=True)
+            controls = []
+            for e in envelopes:
+                if e.family == "runtime" and e.family_version == 2:
+                    projection.apply(parse_runtime_event(e.payload))
+                elif e.family == "interaction":
+                    item = project_interaction_conversation_item(e)
+                    if item is not None and item.payload.get("interactionId") == interaction_id:
+                        scoped = projection.scope_ledger_item(item)
+                        if after is None or e.seq > after:
+                            controls.append((e.seq, scoped))
+            return controls
+
+        live = project()
+        controls = [item.model_dump(mode="json", by_alias=True) for _, item in live]
+        assert [item["lifecycle"] for item in controls] == ["pending", "completed"]
+        assert [item["payload"]["revision"] for item in controls] == [1, 2]
+        assert len({item["itemId"] for item in controls}) == 1
+        assert all(item["visibility"] == "public" for item in controls)
+        assert all(item["nativeRef"]["parentScopeId"] for item in controls)
+        if profile == "agent-block-v1":
+            assert controls[0]["parentItemId"] == controls[1]["parentItemId"]
+        cut = live[0][0]
+        assert project(after=cut) == live[1:]

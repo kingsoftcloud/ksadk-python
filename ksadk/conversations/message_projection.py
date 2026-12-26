@@ -39,6 +39,10 @@ def project_session_messages(
     可选区块。
     """
 
+    if session_id and any(e.get("EventType") == "run.completed" for e in events):
+        from ksadk.kernel.feedback import feedback_rows
+
+        events = feedback_rows(events, session_id)
     agui_invocations = _agui_invocation_ids(events)
     normalized = [
         _normalize_runtime_event(event, agui_invocations=agui_invocations) for event in events

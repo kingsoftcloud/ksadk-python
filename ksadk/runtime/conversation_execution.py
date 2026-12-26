@@ -22,8 +22,6 @@ from ksadk.conversations.runtime_preparation import build_run_input
 from ksadk.events.canonical import (
     ContextCompactionCompleted,
     ContextCompactionStarted,
-    ContinuationCreated,
-    ContinuationResumed,
     InteractionRequested,
     ItemCompleted,
     ItemSnapshotReplaced,
@@ -56,7 +54,7 @@ from ksadk.runtime.skill_eval_result import skill_eval_response_fields
 from ksadk.runtime.timing import normalize_timing
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, PlatformIdentityContext
 from ksadk.sessions import resolve_session_service
-from ksadk.tracing.identity import business_user_id, is_storage_only_turn
+from ksadk.tracing.identity import business_user_id
 
 _TERMINAL_EVENTS = frozenset(
     {
@@ -157,20 +155,12 @@ async def iter_runtime_conversation_events(
         "response_id": response_id,
         "prepared_turn": asdict(prepared),
     }
-    native_session_metadata = await _session_native_metadata(
-        runtime_type=launch_context.runtime_type,
-        session_id=prepared.session_id,
-        session_service_provider=provider,
-    )
     # build_run_input consumed the verified identity. Forward only its telemetry
     # projection, keeping private auth fields out of the persisted turn and runner.
     identity = PlatformIdentityContext.from_payload(
         (request_metadata or {}).get(TRUSTED_IDENTITY_METADATA_KEY)
     )
-    storage_only = _user_id_is_storage_only or is_storage_only_turn(
-        session_id, invocation_id, user_id
-    )
-    trace_user_id = "" if storage_only else None
+    trace_user_id = "" if _user_id_is_storage_only else None
     if not identity.is_empty:
         trace_user_id = business_user_id(identity)
     request = apply_runtime_start_request_defaults(
@@ -185,7 +175,6 @@ async def iter_runtime_conversation_events(
             metadata={
                 "invocation_id": prepared.invocation_id,
                 CONVERSATION_PREPROCESSING_METADATA_KEY: conversation_request,
-                **native_session_metadata,
             },
         ),
     )
@@ -213,7 +202,9 @@ async def iter_runtime_conversation_events(
             }
         )
     store = RuntimeEventStore(provider())
-    pipeline = CanonicalEventPipeline(store, session_id=prepared.session_id)
+    pipeline = CanonicalEventPipeline(
+        store, session_id=prepared.session_id, reducer=StreamReducer(retain_internal_state=False)
+    )
     terminal = False
     interrupted = False
     completed_assistant_text = ""
@@ -329,44 +320,6 @@ async def iter_runtime_conversation_events(
         finally:
             if terminal:
                 await executor.close(handle)
-
-
-async def _session_native_metadata(
-    *,
-    runtime_type: str,
-    session_id: str,
-    session_service_provider: Callable[[], Any],
-) -> dict[str, str]:
-    """Resolve a provider-native continuation from the canonical Session log.
-
-    The HTTP conversation path creates a fresh adapter transport for every
-    terminal turn. Codex therefore needs the prior native thread id on the
-    next ``StartRequest``; otherwise one AgentEngine Session becomes unrelated
-    one-turn Codex threads.
-    """
-
-    if str(runtime_type or "").strip().lower() != "codex":
-        return {}
-    events = await RuntimeEventStore(session_service_provider()).list(
-        session_id,
-        limit=512,
-    )
-    for event in reversed(events):
-        if not isinstance(event, (ContinuationCreated, ContinuationResumed)):
-            continue
-        if event.continuation_kind != "thread_resume":
-            continue
-        ref = getattr(event, "ref", None)
-        thread_id = (
-            str(ref.get("thread_id") or "").strip()
-            if isinstance(ref, Mapping)
-            else ""
-        )
-        if not thread_id:
-            thread_id = str(event.source.metadata.get("thread_id") or "").strip()
-        if thread_id:
-            return {"thread_id": thread_id}
-    return {}
 
 
 def _compaction_runtime_events(
@@ -524,9 +477,6 @@ def _resume_target(resume_input: Mapping[str, Any], runtime_ref: Mapping[str, An
             if key in runtime_ref
         }
         return target
-    if framework == "codex":
-        thread_id = str(runtime_ref.get("thread_id") or runtime_ref.get("resume_thread_id") or "")
-        return ResumeTarget(kind="thread_id", id=thread_id or run_id)
     invocation_id = str(runtime_ref.get("invocation_id") or run_id)
     return ResumeTarget(kind="invocation_id", id=invocation_id)
 
@@ -626,7 +576,7 @@ async def _project_runtime_conversation_semantic_events(
 ) -> AsyncIterator[dict[str, Any]]:
     """Project canonical RuntimeEvents into the transport-neutral serializer input."""
 
-    reducer = StreamReducer()
+    reducer = StreamReducer(retain_internal_state=False)
     emitted_text = ""
     reasoning_parts: dict[tuple[str, str, str], str] = {}
     approval: dict[str, Any] | None = None
@@ -642,19 +592,12 @@ async def _project_runtime_conversation_semantic_events(
         patch = reducer.apply(event)
         if not patch.applied:
             continue
-        projection = reducer.snapshot()
         if isinstance(event, (ItemStarted, ItemUpdated, ItemSnapshotReplaced, ItemCompleted)):
             # Flat compatibility transports expose one output text buffer,
             # while native snapshots replace only one identified item/part.
             # Fold through the canonical reducer before emitting suffixes/edits;
             # repeated snapshots must not replay text or erase an earlier item.
-            current = "".join(
-                part.text
-                for item in projection.items
-                if item.item_kind != "reasoning" and item.phase != "commentary"
-                for part in item.parts
-                if isinstance(part, TextContent)
-            )
+            current = reducer.flat_output_text()
             if current != emitted_text:
                 append = current.startswith(emitted_text)
                 yield {
@@ -683,11 +626,7 @@ async def _project_runtime_conversation_semantic_events(
                 semantic["compacted_until_seq_id"] = event.compacted_until_seq
             yield semantic
         elif isinstance(event, ItemUpdated) and isinstance(event.update, TextContent):
-            item = next(
-                item for item in projection.items
-                if item.scope_id == event.scope_id and item.item_id == event.item_id
-            )
-            if item.item_kind == "reasoning" or item.phase == "commentary":
+            if reducer.is_reasoning_item(event.scope_id, event.item_id):
                 key = (event.scope_id, event.item_id, event.update.part_id)
                 previous = reasoning_parts.get(key, "")
                 current = previous + event.update.text if event.op == "append" else event.update.text
@@ -829,7 +768,7 @@ async def _project_runtime_conversation_semantic_events(
             }
             yield {
                 "type": "completed",
-                "output_text": _selected_output_text(projection, event),
+                "output_text": _selected_output_text(reducer.snapshot(), event),
                 "session_id": execution_context.get("session_id", ""),
                 "usage": usage.model_dump() if usage is not None else None,
                 "metadata": completion_metadata,

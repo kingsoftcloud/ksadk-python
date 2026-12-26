@@ -1,10 +1,14 @@
 """Replay-safe authorization boundary for explicitly integrated LangGraph nodes."""
 
+import logging
 import os
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
+from ._concurrency import timed
 from .client import BrokerError, MCPToolOutcomeUnknown
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = "mcp.authorization/v1"
 MARKER = "x-ksadk-mcp-authorization"
@@ -17,19 +21,21 @@ _extension = ContextVar("mcp_oauth_extension", default=None)
 def create_mcp_agent(
     model,
     *,
-    mcp_servers,
+    mcp_servers=None,
     system_prompt="",
     read_only_tools=None,
     execution_policies=None,
     tools=(),
     max_tool_calls=12,
     checkpointer=None,
+    include_env_mcp=None,
 ):
-    """Build an opt-in LangGraph agent using named MCP connections.
+    """Build an opt-in LangGraph agent using named or platform-injected MCP connections.
 
-    mcp_servers is a list of connection names, or a name/description mapping.
-    This helper manages OAuth connections only; pass existing ordinary tools
-    through tools without changing their clients or authentication.
+    mcp_servers is a list of connection names, a name/description/options mapping,
+    or None to automatically load platform-injected ``KSADK_MCP_SERVERS`` (both
+    API Key HTTP/SSE and OAuth servers). Set ``include_env_mcp=True`` to merge
+    platform-injected servers with explicit ``mcp_servers``.
     Tools are discovered only when the model needs a connection. No execution
     approval is added by default. execution_policies optionally maps connection
     and tool names to developer-supplied ToolPolicy values. YAML tool_policies
@@ -51,6 +57,7 @@ def create_mcp_agent(
         tools=tools,
         max_tool_calls=max_tool_calls,
         checkpointer=checkpointer,
+        include_env_mcp=(mcp_servers is None) if include_env_mcp is None else bool(include_env_mcp),
     )
 
 
@@ -122,9 +129,12 @@ async def connect(credential):
     from .transport import http_client_factory
 
     authorization_error = None
+    stateful = False
 
     async def remember_authorization_error(response):
-        nonlocal authorization_error
+        nonlocal authorization_error, stateful
+        if "mcp-session-id" in response.headers:
+            stateful = True
         # MCP 2 replaces non-JSON-RPC HTTP errors with a generic MCPError.
         # Retain only the safe authorization category, never the token/body/URL.
         # A background GET/DELETE denial is not proof a business POST declined.
@@ -148,7 +158,20 @@ async def connect(credential):
                 credential["resource"], http_client=http_client,
             ) as (read, write):
                 async with ClientSession(read, write) as session:
-                    await session.initialize()
+                    with timed("initialize"):
+                        hello = await session.initialize()
+                    # Only stateless servers with fixed listings can share
+                    # concurrent discovery. Preserve per-session MCP validation.
+                    tools = getattr(getattr(hello, "capabilities", None), "tools", None)
+                    if (
+                        not stateful
+                        and tools is not None
+                        and not getattr(tools, "list_changed", getattr(tools, "listChanged", False))
+                        and callable(getattr(session, "_absorb_tool_listing", None))
+                    ):
+                        session._ksadk_catalog_protocol = getattr(
+                            hello, "protocol_version", None
+                        ) or getattr(hello, "protocolVersion", None)
                     yield session
         except Exception:
             if authorization_error is not None:
@@ -228,17 +251,61 @@ async def _authorized_credential(
     return await extension.client.credential(wait["wait_id"])
 
 
+async def _shared_page(reads, scope, session, cursor):
+    from copy import deepcopy
+
+    from ksadk._mcp_compat import list_tools_page
+
+    async def fetch():
+        return session, await list_tools_page(session, cursor)
+
+    owner, listing = await reads.read(("catalog", scope, cursor), fetch)
+    if owner is session:
+        return listing
+    # MCP 2.x derives output validators and parameter headers from each page.
+    # Older clients without this hook use normal discovery. Never hand a
+    # follower another session's mutable tool objects.
+    try:
+        return session._absorb_tool_listing(
+            deepcopy(listing), complete=cursor is None and not listing.next_cursor
+        )
+    except (AttributeError, TypeError):
+        return await list_tools_page(session, cursor)
+
+
 async def _catalog(session, credential):
     """Read all catalog pages and apply the immutable connection filter."""
     from ksadk._mcp_compat import list_tools_page
+    from ksadk.events.run_authority import current_run_event_authority
+
+    from .security import digest
 
     allowed = credential.get("allowed_tools", [])
+    reads = getattr(_extension.get(), "_reads", None)
+    protocol = getattr(session, "_ksadk_catalog_protocol", None)
+    scope = None
+    if (
+        reads is not None
+        and isinstance(protocol, str)
+        and credential.get("_direct")
+        and credential.get("access_token")
+        and credential.get("grant_version") is not None
+    ):
+        # A digest keeps credentials out of the key. Different grants, runs,
+        # scopes, policies and protocols must never borrow each other's tools.
+        run = current_run_event_authority()
+        if run is not None:
+            scope = digest([run.run_id, protocol, credential])
     tools, cursors = {}, set()
     cursor = None
     while True:
         # mcp 2.x 的 `list_tools` 不接受 `cursor` 关键字（改成
         # `params=PaginatedRequestParams(cursor=...)`），用兼容层统一。
-        page = await list_tools_page(session, cursor)
+        with timed("list_tools"):
+            if scope is None:
+                page = await list_tools_page(session, cursor)
+            else:
+                page = await _shared_page(reads, scope, session, cursor)
         for tool in page.tools:
             if not allowed or tool.name in allowed:
                 if tool.name in tools:
@@ -275,6 +342,13 @@ async def _tool_session(config_id, request_key, credential):
             if isinstance(exc, BaseExceptionGroup) and exc.subgroup(
                 (GraphInterrupt, MCPToolOutcomeUnknown)
             ):
+                # MCP task groups can wrap a replayed dispatch claim on exit.
+                # Keep its typed outcome without dropping concurrent failures.
+                cause = exc
+                while isinstance(cause, BaseExceptionGroup) and len(cause.exceptions) == 1:
+                    cause = cause.exceptions[0]
+                if isinstance(cause, MCPToolOutcomeUnknown):
+                    raise cause from None
                 raise
             if completed:
                 # Session teardown cannot invalidate an already recorded reply.
@@ -352,11 +426,28 @@ async def call_mcp_tool(
                     raise BrokerError("MCP_TOOL_UNAVAILABLE")
                 validate_input_schema(tool_input_schema(catalog[tool]), arguments)
                 call_digest = digest([credential["config_ref"], tool, arguments])
-                result = await extension.claim_dispatch(run_id, request_key, call_digest)
+                with timed("claim_dispatch"):
+                    result = await extension.claim_dispatch(run_id, request_key, call_digest)
                 if result is None:
                     dispatched = True
-                    result = (await session.call_tool(tool, arguments)).model_dump(mode="json", by_alias=True)
-                    await extension.finish_dispatch(run_id, request_key, call_digest, result)
+                    phase = "call_tool"
+                    try:
+                        with timed("call_tool"):
+                            reply = await session.call_tool(tool, arguments)
+                        phase = "serialize_reply"
+                        result = reply.model_dump(mode="json", by_alias=True)
+                        phase = "save_receipt"
+                        with timed("finish_dispatch"):
+                            await extension.finish_dispatch(run_id, request_key, call_digest, result)
+                    except Exception as error:
+                        # The exception text, payload, arguments and remote URL
+                        # may all contain credentials. Keep only protocol codes.
+                        code = getattr(getattr(error, "error", None), "code", None)
+                        logger.warning(
+                            "OAuth MCP dispatch failed phase=%s rpc=%s", phase,
+                            code if type(code) is int and -32768 <= code <= -32000 else "unknown",
+                        )
+                        raise
         except BrokerError as exc:
             if not dispatched:
                 raise

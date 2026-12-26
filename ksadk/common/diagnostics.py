@@ -47,3 +47,14 @@ def safe_exception_detail(error: Exception, *, limit: int = 2048) -> str:
     for pattern in (_URL, _AUTH, _PRIVATE_HEADER, _CREDENTIAL, _API_KEY):
         detail = pattern.sub("[REDACTED]", detail)
     return detail[:limit]
+
+
+def public_langgraph_failure(error: Exception) -> str:
+    """A2UI 校验异常的原文含组件输入，只在运行事件中替换为可展示的提示。"""
+    from pydantic import ValidationError
+
+    if isinstance(error, ValidationError) and error.title == (
+        "union[CreateSurfaceMessage,UpdateComponentsMessage,UpdateDataModelMessage,DeleteSurfaceMessage]"
+    ):
+        return "A2UI 卡片格式不正确，无法展示。"
+    return str(error) or type(error).__name__

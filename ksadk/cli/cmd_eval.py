@@ -73,14 +73,8 @@ class EvaluationCliError(click.ClickException):
     help="本地 Agent 项目目录",
 )
 @click.option("--a2a-url", type=str, help="远端 A2A Agent Card URL")
-@click.option(
-    "--codex-worktree",
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Codex 评测使用的 Git worktree",
-)
 @click.option("--entrypoint", type=str, help="本地 Agent 入口；缺省时由 target adapter 检测")
 @click.option("--credential-ref", type=str, help="A2A 鉴权引用；不会写入凭据值")
-@click.option("--codex-profile", type=str, help="Codex 受信评测 profile 名称")
 @click.option(
     "--evaluator",
     "evaluators",
@@ -131,10 +125,8 @@ def eval(
     dataset_project_id: str | None,
     agent_dir: Path | None,
     a2a_url: str | None,
-    codex_worktree: Path | None,
     entrypoint: str | None,
     credential_ref: str | None,
-    codex_profile: str | None,
     evaluators: tuple[str, ...],
     judge_model: str | None,
     judge_api_base: str | None,
@@ -153,10 +145,8 @@ def eval(
     target = _target_ref(
         agent_dir=agent_dir,
         a2a_url=a2a_url,
-        codex_worktree=codex_worktree,
         entrypoint=entrypoint,
         credential_ref=credential_ref,
-        codex_profile=codex_profile,
     )
     request = _build_request(
         evalset_file=evalset_file,
@@ -181,7 +171,9 @@ def eval(
     exit_code = _report_exit_code(report)
     _render_report(report, report_dir=request.report_dir)
     if exit_code:
-        raise click.exceptions.Exit(exit_code)
+        # The SDK entry points use standalone_mode=False. Click converts its
+        # own Exit into a return value there, losing the process exit status.
+        raise SystemExit(exit_code)
 
 
 def _build_request(
@@ -367,37 +359,26 @@ def _report_exit_code(report: EvalRunReport) -> int:
 def _target_ref(
     agent_dir: Path | None,
     a2a_url: str | None,
-    codex_worktree: Path | None,
     entrypoint: str | None,
     credential_ref: str | None,
-    codex_profile: str | None,
 ) -> TargetRef:
-    targets = [agent_dir is not None, bool(a2a_url), codex_worktree is not None]
+    targets = [agent_dir is not None, bool(a2a_url)]
     if sum(targets) != 1:
-        raise click.UsageError("--agent-dir、--a2a-url、--codex-worktree 必须且只能指定一个")
+        raise click.UsageError("--agent-dir、--a2a-url 必须且只能指定一个")
     if credential_ref and not a2a_url:
         raise click.UsageError("--credential-ref 只能与 --a2a-url 一起使用")
     if entrypoint and not agent_dir:
         raise click.UsageError("--entrypoint 只能与 --agent-dir 一起使用")
-    if codex_profile and not codex_worktree:
-        raise click.UsageError("--codex-profile 只能与 --codex-worktree 一起使用")
     if agent_dir:
         return TargetRef(
             kind=TargetKind.LOCAL_SOURCE,
             locator=str(agent_dir.resolve()),
             entrypoint=entrypoint,
         )
-    if a2a_url:
-        return TargetRef(
-            kind=TargetKind.A2A,
-            locator=a2a_url,
-            credential_ref=credential_ref,
-        )
-    assert codex_worktree is not None
     return TargetRef(
-        kind=TargetKind.CODEX_WORKTREE,
-        locator=str(codex_worktree.resolve()),
-        profile=codex_profile,
+        kind=TargetKind.A2A,
+        locator=a2a_url,
+        credential_ref=credential_ref,
     )
 
 

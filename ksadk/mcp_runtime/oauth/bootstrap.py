@@ -59,7 +59,7 @@ async def configure_runtime(runtime):
     try:
         # On restart discover existing waits without contacting the Broker.
         # A fresh runtime creates these tables on its first actual OAuth use.
-        async with extension.pool.acquire() as conn:
+        async with extension._connection() as conn:
             extension._schema_ready = bool(
                 await conn.fetchval("SELECT to_regclass('mcp_authorization_waits') IS NOT NULL")
             )

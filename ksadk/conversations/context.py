@@ -412,6 +412,7 @@ def project_model_messages(
     events: List[SessionEvent],
     *,
     assistant_role: str = "model",
+    preserve_user_turns: bool = False,
 ) -> List[Dict[str, str]]:
     """把 append-only transcript 投影成运行时 history。
 
@@ -446,6 +447,7 @@ def project_model_messages(
             placeholder_flags.append(False)
             identity_boundary_flags.append(False)
 
+    previous_user_turn = None
     for event in events:
         event_type, text, canonical_identity = _transcript_event_projection(event)
         if event.seq_id <= compacted_until and event_type != "context_checkpoint":
@@ -487,10 +489,18 @@ def project_model_messages(
         else:
             role = "user"
 
+        # A failed invocation can leave just the user input. LangGraph matches
+        # retained turns by invocation, even when the next question is identical.
+        user_turn = (
+            event.invocation_id if preserve_user_turns and event_type == "user_message" else None
+        )
+        new_turn = user_turn and previous_user_turn and user_turn != previous_user_turn
+        previous_user_turn = user_turn
         is_placeholder = event_type in _RUNTIME_PLACEHOLDER_EVENT_TYPES
         if (
             projected
             and projected[-1]["role"] == role
+            and not new_turn
             and not placeholder_flags[-1]
             and not identity_boundary_flags[-1]
             and not is_placeholder
@@ -505,10 +515,14 @@ def project_model_messages(
     return projected
 
 
-def build_history_from_events(events: List[SessionEvent]) -> List[Dict[str, str]]:
+def build_history_from_events(
+    events: List[SessionEvent], *, preserve_user_turns: bool = False
+) -> List[Dict[str, str]]:
     """本地 runner 使用的最终 history 视图。"""
     history: List[Dict[str, str]] = []
-    for message in project_model_messages(events, assistant_role="model"):
+    for message in project_model_messages(
+        events, assistant_role="model", preserve_user_turns=preserve_user_turns
+    ):
         role = str(message.get("role") or "")
         content = str(message.get("content") or "")
         if role in {"user", "model"} and content:

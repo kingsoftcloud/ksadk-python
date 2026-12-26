@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-def test_studio_import_does_not_require_optional_database_or_agent_frameworks():
+def test_public_import_does_not_require_optional_database_or_agent_frameworks():
     root = Path(__file__).resolve().parents[2]
     script = """
 import importlib.abc
@@ -20,8 +20,8 @@ class BlockOptional(importlib.abc.MetaPathFinder):
             raise ModuleNotFoundError('optional backend unexpectedly loaded', name=fullname)
 sys.meta_path.insert(0, BlockOptional())
 from ksadk.a2a.ids import require_a2a_resource_id
-from ksadk.studio.api import create_studio_app
-assert callable(create_studio_app)
+from ksadk.cli.cmd_studio import studio
+assert callable(studio)
 assert 'ksadk.a2a.context_store' not in sys.modules
 assert 'ksadk.a2a.langgraph' not in sys.modules
 """

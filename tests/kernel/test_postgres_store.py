@@ -1161,8 +1161,8 @@ async def test_history_item_inbox_chunks_verify_command_and_keep_private_fields_
         assert await pg_store.history_input_chunks(**{**options, **mismatch}, offset=0) == {}
 
 
-@pytest.mark.parametrize("agui", [False, True])
-async def test_public_run_alias_uses_persisted_admission(pg_store, agui):
+@pytest.mark.parametrize(("agui", "hosted"), [(False, False), (True, True), (False, True)])
+async def test_public_run_alias_uses_persisted_admission(pg_store, agui, hosted):
     import hashlib
     from ksadk.kernel.contracts import ControlSource
     from ksadk.kernel.execution_grants import execution_grant_run_id
@@ -1170,7 +1170,7 @@ async def test_public_run_alias_uses_persisted_admission(pg_store, agui):
     from tests.kernel.store_conformance import command
 
     wire = "persisted-wire-run"
-    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if agui else wire
+    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if hosted else wire
     start = command(key, "hello").model_copy(
         update={"source": ControlSource(kind="agui" if agui else "responses", ref=wire)}
     )
@@ -1193,3 +1193,49 @@ async def test_project_session_admission_is_scoped_to_the_deployment(pg_store):
     assert not await has_session_admission(config, "other-session")
     for field in ("agent_instance_id", "tenant_id", "session_namespace"):
         assert not await has_session_admission(replace(config, **{field: "other"}), SESSION)
+
+
+async def test_claim_returns_committed_row_without_readback(pg_store, monkeypatch):
+    receipt = await pg_store.accept_command(command("claimed", "once"), queue_limit=4)
+    lease = await pg_store.acquire_activation(lease_request("test"))
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("claim must return its own transaction's row")
+
+    load = pg_store.load_message
+    monkeypatch.setattr(pg_store, "load_message", unexpected)
+    for _ in range(2):
+        claimed = await pg_store.claim_message(str(receipt.message_id), lease.fencing_token)
+        actual = await load(claimed.message_id)
+        assert vars(claimed) == vars(actual)
+        assert claimed.status == InboxState.CLAIMED
+        assert claimed.claimed_fence == lease.fencing_token
+
+
+async def test_postgres_enqueue_checks_and_legacy_run_lookup(pg_store):
+    lease = await pg_store.acquire_activation(lease_request("current"))
+    ready = pg_store.can_start_enqueue
+    previous = pg_store.find_run_for_start
+    assert await ready(AGENT, SESSION, lease.activation_id)
+    assert not await ready(AGENT, SESSION, "other")
+    assert not await ready(AGENT, SESSION + "-other", lease.activation_id)
+    assert await previous("stable", AGENT, SESSION, "cmd") is None
+    async with pg_store._pool.acquire() as writer:
+        async def add(run_id):
+            await writer.execute(
+                "INSERT INTO kernel_runs (run_id, agent_instance_id, session_id, state, metadata)"
+                " VALUES ($1, $2, $3, 'running', jsonb_build_object('command_id', 'cmd'))",
+                run_id, AGENT, SESSION,
+            )
+        await add("legacy")
+        assert not await ready(AGENT, SESSION, lease.activation_id)
+        assert (await previous("stable", AGENT, SESSION, "cmd")).run_id == "legacy"
+        assert await previous("stable", AGENT, SESSION, "other") is None
+        await writer.execute("UPDATE kernel_runs SET state='completed' WHERE run_id='legacy'")
+        assert await ready(AGENT, SESSION, lease.activation_id)
+        await add("stable")
+        assert (await previous("stable", AGENT, SESSION, "cmd")).run_id == "stable"
+        with pytest.raises(InvalidCommandError, match="ambiguous"):
+            await previous("absent", AGENT, SESSION, "cmd")
+    await pg_store.release_activation(lease.activation_id, expected_fence=lease.fencing_token)
+    assert not await ready(AGENT, SESSION, lease.activation_id)

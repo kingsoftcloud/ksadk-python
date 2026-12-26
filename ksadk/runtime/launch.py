@@ -22,7 +22,6 @@ _RUNTIME_TYPE_ALIASES = {
 class RuntimeServices:
     """创建 RuntimeAdapter 时可替换的进程级依赖。"""
 
-    codex_client_factory: Callable[[], Any] | None = None
     runner_factory: Callable[[Any, str], Any] | None = None
     # Process-owned dependency; never serialized into user/runtime config.
     managed_a2a_bootstrap: Any | None = None

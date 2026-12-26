@@ -39,11 +39,15 @@ agentengine run -i
 agentengine web . --no-open
 ```
 
-## 0.8.10：能力与接入
+**源码开发环境**　当前开发分支要求 Python 3.12 及以上和 Pillow 13.x。项目若锁定了旧版 Pillow，请用独立环境验证升级。已部署的 Agent 可保留原 SDK 和镜像。Code 和容器构建仅在启用附件 OCR 时加入这组识别依赖。
 
-0.8.10 要求 Python 3.12+，内置 Web companion 升级至 `0.3.26`。实际发布状态以 GitHub Release 和 PyPI 为准，候选准备不触发发布。
+附件 OCR 在 Python 3.12 上沿用 `rapidocr-onnxruntime`。Python 3.13 及以上使用 `rapidocr` 和 `onnxruntime`。安装器会按目标 Python 版本选择依赖，已有 Agent 读取识别文本的方式保持不变。
 
-本版本新增 mem0 网关长期记忆后端和 Harness 记忆 provider 配置，补齐普通 Runtime 的记忆召回、轮次保存与流式收尾；恢复 RuntimeAdapter 项目的本地交互式 TUI，并统一 Sandbox 默认值说明。Web 0.3.26 配合 `timeline-v1` 按需读取思考内容，并保留不支持时间线时的旧历史回退。刷新或切换会话后可恢复长历史，审批续答时保留工具和远程 Agent 卡片的顺序，聊天记录隐藏 LangGraph 内部状态。既有聊天、长会话分页、Tunnel、AG-UI/A2UI、A2A、OAuth MCP 和 API Key MCP 接口继续保留。
+## 0.9.0 能力与升级
+
+请使用 Python 3.12 或以上版本。`ksadk` 与 `agentengine-sdk-python` 提供相同的 Python 模块，每个环境选择一个安装。实际发布状态以 GitHub Release 和 PyPI 为准。
+
+Studio 已独立交付，`studio` 命令显示下载地址。本地 ACP 可通过 `ksadk[acp]` 选装。LangGraph 新聊天的 `payload["input"]` 保持字符串，按顺序读取内容可用 `input_parts`，本轮文件可用 `current_attachments`。AG-UI 原生附件需要配套 Web 与服务端支持。切换版本前请排空运行和等待中的交互。
 
 | 能力 | 如何接入 |
 | --- | --- |
@@ -55,7 +59,7 @@ agentengine web . --no-open
 | A2A | 绑定 Space、注册 callee，再通过发现工具调用；注册与 Gateway 属于配套平台。 |
 | 会话与恢复 | 分别配置 Session 和框架 checkpoint；托管模式显式请求 Kernel 准入。 |
 
-详见[0.8.10 升级指南](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/upgrade-0-8-10/)、
+详见[0.9.0 升级指南](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/upgrade-0-9-0/)、
 [功能接入与配置](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/integration-0-8-7/)、
 [AG-UI/A2UI 示例](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/agui-a2ui/)、
 [OAuth MCP](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/mcp-oauth/) 和
@@ -71,15 +75,11 @@ Google ADK 和 LangGraph Agent 可通过同一个企业侧 Connector 调用内�
 KsADK 把“框架适配”收敛为稳定的运行时分层，同时保留各框架的原生执行语义：
 
 - **可信内核**：统一并发、取消、恢复、状态一致性和运行时安全边界。
-- **Harness 执行层**：负责装配、Activation、生命周期和共用能力注入；一次 Activation 只选择一个 Provider。
-- **可插拔 Provider**：Codex、KsADK Harness、DSH/Cordis 与 Subagent 在同一 Harness 契约下运行，Provider 保留原生线程、checkpoint 与事件语义。
-- **统一事件**：`RuntimeEvent(schema_version=2)` 是存储、回放、API、Studio 与托管界面的事件事实来源；v1 仅作为只读兼容投影。
-- **受控插件化**：DSH Bundle/Profile 使用固定工具链、不可变来源摘要和失败回滚；Codex 官方插件仍由 Codex App Server 管理。
-- **平台资源插件**：Studio 可绑定知识库、长期记忆与 Skill Center；Agent Revision 保存资源选择，Build 固化连接引用和插件摘要，Runtime 在 Activation 时按平台授权装配。
-- **消息渠道连接**：Studio 内置官方 Channel UI；本地和高代码 Agent 可通过 `ksadk.connector` 出站 WSS 接入独立 Channel 服务，不需要开放本地端口或安装 `agentengine-channel`。
-- **本地开发闭环**：Studio 覆盖创建、构建、调试、评测与本地 Scheduler Lite，并复用独立发布的 `@kingsoftcloud/ksadk-web` 会话组件。
+- **框架适配**　KsADK 用于开发、运行、调试和部署 Python 自定义 Agent。支持 Google ADK、LangGraph、LangChain 和 DeepAgents。Hermes 和 OpenClaw 保留构建部署入口。
+- **会话与工具**　Runtime 处理消息、工具调用和交互，Agent Kernel 管理并发与恢复。
+- **本地开发** · `ksadk studio` 显示 [AgentKit Studio 官网下载地址](https://kingsoftcloud.github.io/agentkit-studio/)，请手动安装并启动应用。调试当前项目可用 `ksadk web .`。
 
-从 [运行时架构](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/runtime-architecture/)、[AgentKit Local Studio](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/agentkit-local-studio/)、[Channel Connector](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/channel-connector/) 和[插件与自动化](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/plugins-and-automations/)开始阅读。版本说明与制品校验信息见 [GitHub Releases](https://github.com/kingsoftcloud/ksadk-python/releases)。
+从 [运行时架构](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/runtime-architecture/)、[AgentKit Local Studio](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/agentkit-local-studio/)、[Channel Connector](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/channel-connector/) 和[桌面插件迁移](https://kingsoftcloud.github.io/ksadk-python/cn/docs/framework/guides/plugins-and-automations/)开始阅读。版本说明与制品校验信息见 [GitHub Releases](https://github.com/kingsoftcloud/ksadk-python/releases)。
 
 ### RuntimeEvent schema v2 契约
 
@@ -103,7 +103,7 @@ KsADK 把“框架适配”收敛为稳定的运行时分层，同时保留各�
 
 <p align="center"><a href="https://raw.githubusercontent.com/kingsoftcloud/ksadk-python/main/docs-site/public/assets/ksadk-runtime-architecture.png"><img alt="KsADK 总体技术架构" src="https://raw.githubusercontent.com/kingsoftcloud/ksadk-python/main/docs-site/public/assets/ksadk-runtime-architecture.png" width="860" /></a></p>
 
-Agent Kernel 收口可信控制，Harness 管理装配与生命周期，可插拔 Provider 保留框架原生执行语义；RuntimeEvent v2 为 API、Studio 与托管界面提供统一事件事实链。
+KsADK 用于开发、运行、调试和部署 Python 自定义 Agent。支持 Google ADK、LangGraph、LangChain 和 DeepAgents。Hermes 和 OpenClaw 保留构建部署入口。
 
 ## 文档与样例
 

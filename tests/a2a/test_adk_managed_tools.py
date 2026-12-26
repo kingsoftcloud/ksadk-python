@@ -105,19 +105,14 @@ async def test_real_adk_function_tool_uses_kernel_approval_and_original_call(mon
         name="root", model=FixtureLlm(), tools=([handoff_tool(spec)] if fixed is True else [] if fixed == "composed" else [LangchainTool(tool) for tool in get_a2a_tools()])
     )
     if fixed == "composed":
-        from ksadk.studio.a2a_orchestration import compile_orchestration
-        from ksadk.studio.contracts import RemoteAgentBinding
-        from tests.studio_fixtures.test_a2a_orchestration import draft
-        definition = draft(handoff=True, framework="adk")
-        binding = RemoteAgentBinding.freeze(
-            local_name=spec.local_name, space_id=spec.space_id, target_agent_id=spec.target_agent_id,
-            expected_version_id=spec.expected_version_id, exposure=spec.exposure, policy_ref="policy://a2a/runtime")
-        definition.spec.bindings.remote_agents = [binding]
-        definition.spec.a2a_orchestration.nodes[1].binding_id = binding.binding_id
-        namespace = {}
-        exec(compile_orchestration(definition).source, namespace)
+        from google.adk.agents import SequentialAgent
+        from ksadk.a2a.adk_tools import adk_exposure_plan
+
         original = root
-        root = namespace["compose"]({"local": original})
+        local = original.clone()
+        local.tools = [handoff_tool(spec)]
+        root = SequentialAgent(name="handoff_sequence", sub_agents=[local])
+        assert [entry.spec for entry in adk_exposure_plan(root).entries] == [spec]
         assert original.tools == [] and original.parent_agent is None
     if action == "conflict":
         from ksadk.a2a.adk import remote_agent

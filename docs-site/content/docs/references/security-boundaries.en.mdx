@@ -73,10 +73,7 @@ preview document can exfiltrate local data or call private services.
 
 ## Static UI Boundary
 
-`ksadk-python` should include the reviewed static UI bundles required by
-`agentengine web` and Studio. Hosted/local Web UI source belongs in the
-independent `ksadk-web` repository; editable Studio React / TypeScript source
-does not enter the public repository or Python artifacts.
+Both Python distributions contain the SDK, the verified `ksadk/server/static` chat UI and a CLI link to the Studio download page. The build verifies the npm origin and content hashes against `scripts/web-assets/ksadk-web-source.json`. Studio installation and updates are independent.
 
 The Python wheel should not include:
 
@@ -95,9 +92,8 @@ assets. See [Web UI Repository](/en/docs/framework/guides/web-ui-source).
     `tests/test_runtime_common_packaging.py` during `make public-build-check`.
   - The wheel must contain `ksadk/server/static/index.html`, written by
     `make sync-ksadk-web-static`; a missing file fails the build directly.
-  - The wheel must also contain `ksadk/studio/static/index.html`, while the
-    public repository, sdist, and wheel reject editable Studio React /
-    TypeScript source.
+  - Wheels and sdists exclude the legacy `ksadk/studio` service, its assets and editable UI sources.
+
   - Real `.env` / `.env.local` does not enter Code / Container / MCP build
     contexts; only `.env.example` / `.env.sample` / `.env.template` are kept.
     Runtime env is passed into the deployment payload `env_vars` via

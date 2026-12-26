@@ -33,6 +33,63 @@ def preview(*names):
     )
 
 
+@pytest.mark.parametrize(
+    "detail",
+    [
+        {"type": "legacy_review", "tool_name": "read_example", "arguments": {"count": 1}},
+        {"kind": "legacy_review", "name": "read_example", "args": {"count": 1}},
+        {"type": "legacy_review", "tool_name": "read_example", "args": {"count": 1}},
+        {"kind": "legacy_review", "action_requests": [{"name": "read_example", "args": {"count": 1}}]},
+    ],
+)
+def test_legacy_review_displays_the_action_without_granting_a_native_contract(detail):
+    from ksadk.interaction.langgraph_approval import approval_contract
+
+    shown = approval_presentation(ApprovalRequest(kind="tool", detail=detail))
+    assert shown.title == "read_example"
+    assert json.loads(shown.description) == {"arguments": {"count": 1}}
+    assert approval_contract(detail) is None
+
+
+def test_legacy_review_batch_only_exposes_bounded_redacted_arguments_in_order():
+    detail = {
+        "type": "legacy_review",
+        "checkpoint_id": "private-marker",
+        "action_requests": [
+            {"name": "first", "args": {"token": "private-marker"}, "description": "private-marker"},
+            {"name": "second", "args": {"nested": {"apiKey": "private-marker"}, "enabled": False}},
+        ],
+    }
+    shown = approval_presentation(ApprovalRequest(kind="tool", detail=detail))
+    assert json.loads(shown.description)["arguments"]["actions"] == [
+        {"name": "first", "args": {"token": "[REDACTED]"}},
+        {"name": "second", "args": {"nested": {"apiKey": "[REDACTED]"}, "enabled": False}},
+    ]
+    assert "private-marker" not in str(shown)
+    detail["action_requests"] *= 17
+    shown = approval_presentation(ApprovalRequest(kind="tool", detail=detail))
+    assert json.loads(shown.description)["previewTruncated"] is True
+
+
+@pytest.mark.parametrize("marker", [{}, {"kind": "legacy_review", "review_configs": []}])
+def test_unpaired_actions_cannot_override_native_approval_previews(marker):
+    detail = {**marker, "action_requests": [{"name": "unexpected", "args": {"a": "private-marker"}}]}
+    shown = approval_presentation(ApprovalRequest(kind="tool", detail=detail))
+    assert shown.title == "tool"
+    assert "private-marker" not in str(shown)
+
+
+def test_invalid_legacy_batch_never_looks_like_a_complete_single_tool():
+    detail = {
+        "kind": "legacy_review",
+        "tool_name": "first",
+        "action_requests": [{"name": "first", "args": {}}, {"oops": "private-marker"}],
+    }
+    shown = approval_presentation(ApprovalRequest(kind="tool", detail=detail))
+    assert json.loads(shown.description) == {"arguments": {}, "previewTruncated": True}
+    assert shown.title == "tool"
+
+
 def test_langchain_review_is_distinguishable_and_redacted():
     first, second = preview("save_review"), preview("summarize")
     assert first.title == "save_review"

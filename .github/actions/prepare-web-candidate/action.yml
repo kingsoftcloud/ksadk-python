@@ -14,7 +14,7 @@ runs:
           echo 'Verified the manifest-pinned npm release and its provenance.' >> "$GITHUB_STEP_SUMMARY"
         else
           artifact=$(python3 scripts/reviewed_web_assets.py identity --field artifact)
-          tarball="$GITHUB_WORKSPACE/ksadk/studio/react-ui/vendor/$artifact"
+          tarball="$GITHUB_WORKSPACE/scripts/web-assets/$artifact"
           if [ "$RUNNER_OS" = Windows ]; then tarball="$(cygpath -u "$tarball")"; fi
           test -f "$tarball"
           echo "KSADK_WEB_TARBALL=$tarball" >> "$GITHUB_ENV"

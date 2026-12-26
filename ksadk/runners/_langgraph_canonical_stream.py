@@ -10,6 +10,7 @@ from langgraph.errors import is_invalid_resume
 from langgraph.stream import ProtocolEvent, StreamTransformer
 from langgraph.types import Command
 
+from ksadk.common.diagnostics import public_langgraph_failure
 from ksadk.events.runtime_event import RuntimeEvent
 from ksadk.runners._langgraph_answer_contract import (
     has_explicit_answer_field,
@@ -341,7 +342,7 @@ class _LangGraphCanonicalStreamMixin:
             usage_origin=usage_origin,
             prior_usage_origins=prior_usage_origins,
         )
-        reducer = StreamReducer()
+        reducer = StreamReducer(retain_internal_state=False)
         from ksadk.runners._langgraph_final_answer import AnswerWrites
 
         answer_writes = AnswerWrites()
@@ -542,7 +543,7 @@ class _LangGraphCanonicalStreamMixin:
                 status="failed",
                 error=ErrorInfo(
                     code=error_code,
-                    message=str(exc) or type(exc).__name__,
+                    message=public_langgraph_failure(exc),
                     source="langgraph",
                     scope_id=run_scope_id,
                 ),

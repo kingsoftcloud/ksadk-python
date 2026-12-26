@@ -26,11 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 REQUIRED_STATIC_FILES = (
     "ksadk/server/static/index.html",
-    "ksadk/studio/static/index.html",
 )
 REQUIRED_STATIC_PREFIXES = (
     "ksadk/server/static/assets/",
-    "ksadk/studio/static/assets/",
 )
 BUILD_PROVENANCE_PATH = "ksadk/_build_provenance.json"
 BUILD_PROVENANCE_SCHEMA_VERSION = 1
@@ -38,10 +36,9 @@ _COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 _DIGEST_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 FORBIDDEN_FRONTEND_SOURCE_PREFIXES = (
     "ksadk/server/web-ui/",
-    "ksadk/studio/react-ui/",
+    "ksadk/studio/",
 )
 RELEASE_CONTRACT_MANIFESTS = (
-    "contracts/plugin/v1/manifest.json",
     "contracts/conversation/v1/manifest.json",
     "contracts/scheduler/v1/manifest.json",
 )
@@ -50,52 +47,38 @@ COMPATIBILITY_TESTS = (
     "tests/compat/test_release_legacy_compat.py",
     "tests/packaging/test_release_preflight.py",
 )
-CREDENTIAL_FREE_NATIVE_TESTS = (
-    "tests/e2e/test_codex_plugin_bridge_e2e.py",
-    "tests/e2e/test_codex_provider_app_server_e2e.py",
-    "tests/e2e/test_codex_subagent_provider_e2e.py",
+CUSTOM_AGENT_TESTS = (
+    "tests/test_custom_agent_boundary.py",
+    "tests/test_deepagents_integration.py",
+    "tests/runners/test_langchain_hitl_langgraph.py",
+    "tests/runners/test_adapter_contract.py",
+    "tests/agui/test_langgraph_chat_input.py",
+    "tests/agui/test_local_approval_recovery.py",
 )
-MANAGED_DSH_TOOLCHAIN_TESTS = (
-    "tests/e2e/test_dsh_managed_toolchain_e2e.py",
-    "tests/plugins/test_dsh_node_provider_e2e.py",
-    "tests/plugins/test_dsh_capability_host_e2e.py",
-    "tests/plugins/test_dsh_upstream_plugin_e2e.py",
-)
-# 浏览器门禁脚本已随 `tests/studio/` 移除——Studio 独立成仓，浏览器 E2E
-# 在那边维护。这里保留空元组，让 `for browser_gate in BROWSER_GATES` 自然跳过。
-BROWSER_GATES: tuple[str, ...] = ()
-SOURCE_E2E_STATUS_KEYS = (
-    "compatibilityRegression",
-    "codexNative",
-    "managedDshToolchain",
-)
+SOURCE_E2E_STATUS_KEYS = ("compatibilityRegression", "customAgentRuntimes")
 RELEASE_E2E_STATUS_KEYS = (
     *SOURCE_E2E_STATUS_KEYS,
     "cleanWheelInstall",
     "cleanSdistInstall",
 )
-RELEASE_EVIDENCE_SCHEMA_VERSION = 3
+RELEASE_EVIDENCE_SCHEMA_VERSION = 4
 
 CLEAN_INSTALL_SMOKE = """
 from pathlib import Path
 
 import ksadk
 from ksadk.cli import main
-from ksadk.cli.cmd_plugin import plugin
 from ksadk.cli.cmd_studio import studio
 
 assert callable(main)
-assert plugin.name == "plugin"
 assert callable(studio)
 
 package_root = Path(ksadk.__file__).resolve().parent
 required_files = (
     package_root / "server" / "static" / "index.html",
-    package_root / "studio" / "static" / "index.html",
 )
 required_asset_dirs = (
     package_root / "server" / "static" / "assets",
-    package_root / "studio" / "static" / "assets",
 )
 for path in required_files:
     assert path.is_file(), f"missing installed static file: {path}"
@@ -105,7 +88,7 @@ for path in required_asset_dirs:
     )
 for path in (
     package_root / "server" / "web-ui",
-    package_root / "studio" / "react-ui",
+    *(package_root / name for name in ("studio", "plugins", "codex", "harness", "resource_runtime", "project")),
 ):
     assert not path.exists(), f"frontend source leaked into install: {path}"
 assert not any(package_root.rglob("node_modules")), "node_modules leaked into install"
@@ -468,12 +451,8 @@ def _run_clean_install_smoke(
             cwd=cwd,
             environment=environment,
         )
-    runner([str(agentengine), "plugin", "--help"], cwd=cwd, environment=environment)
-    runner(
-        [str(agentengine), "plugin", "toolchain", "--help"],
-        cwd=cwd,
-        environment=environment,
-    )
+    for command in ("studio", "init", "web", "deploy"):
+        runner([str(agentengine), command, "--help"], cwd=cwd, environment=environment)
 
 
 def _create_clean_venv(
@@ -697,64 +676,11 @@ def write_release_evidence_report(path: Path, report: Mapping[str, object]) -> N
     )
 
 
-def run_release_test_gates(*, skip_browser_gates: bool = False) -> dict[str, str]:
+def run_release_test_gates() -> dict[str, str]:
     """Run every source-level release gate with its required host enabled."""
 
     _run([sys.executable, "-m", "pytest", "-q", *COMPATIBILITY_TESTS])
-    _run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            *CREDENTIAL_FREE_NATIVE_TESTS,
-        ],
-        environment={
-            "KSADK_CODEX_PLUGIN_E2E": "1",
-            "KSADK_CODEX_PROVIDER_E2E": "1",
-            "KSADK_CODEX_SUBAGENT_E2E": "1",
-        },
-    )
-    # The managed DSH toolchain E2E suite drives the real ``dsh`` CLI via a
-    # pinned npm toolchain, including a real upstream Cordis plugin (T5) and
-    # the single full-Core Web UI and MCP process. These are blocking release gates
-    # for the plugin ecosystem work; a failure here must stop the release.
-    _run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            *MANAGED_DSH_TOOLCHAIN_TESTS,
-        ],
-        environment={
-            "KSADK_DSH_TOOLCHAIN_E2E": "1",
-            "KSADK_DSH_UPSTREAM_E2E": "1",
-        },
-    )
-    # Studio browser verification belongs to its separate repository. Never
-    # manufacture a passed browser result by iterating an empty gate list.
-    if skip_browser_gates or not BROWSER_GATES:
-        return {name: "passed" for name in SOURCE_E2E_STATUS_KEYS}
-    # Provider registration is required before StudioService construction.
-    # Native tests install isolated toolchains of their own; browser processes
-    # share a separate disposable installation, never the user's profiles.
-    with tempfile.TemporaryDirectory(prefix="ksadk-browser-toolchain-") as toolchain_home:
-        python_path = os.pathsep.join(
-            value for value in (str(ROOT), os.environ.get("PYTHONPATH", "")) if value
-        )
-        browser_environment = {
-            "PYTHONPATH": python_path,
-            "AGENTENGINE_PLUGIN_TOOLCHAIN_HOME": toolchain_home,
-            "KSADK_STUDIO_CHANNEL_DEFAULT": "0",
-            "KSADK_STUDIO_TEAMS_DEFAULT": "0",
-        }
-        _run(
-            [sys.executable, "-m", "ksadk.cli", "plugin", "toolchain", "install"],
-            environment=browser_environment,
-        )
-        for browser_gate in BROWSER_GATES:
-            _run([sys.executable, browser_gate], environment=browser_environment)
+    _run([sys.executable, "-m", "pytest", "-q", *CUSTOM_AGENT_TESTS])
     return {name: "passed" for name in SOURCE_E2E_STATUS_KEYS}
 
 
@@ -772,12 +698,6 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help="skip source E2E gates; evidence is generated as incomplete",
     )
     parser.add_argument(
-        "--skip-browser-gates",
-        action="store_true",
-        help="skip browser E2E gates (scheduler/conversation); use for "
-        "source-sync where browser infrastructure is unavailable",
-    )
-    parser.add_argument(
         "--evidence-output",
         type=Path,
         default=None,
@@ -792,9 +712,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     source_gate_statuses = {name: "not_run" for name in SOURCE_E2E_STATUS_KEYS}
     if not args.skip_tests:
-        source_gate_statuses = run_release_test_gates(
-            skip_browser_gates=args.skip_browser_gates
-        )
+        source_gate_statuses = run_release_test_gates()
     public_export = is_public_export(ROOT)
     validate_generated_static_tracking_policy(ROOT, public_export=public_export)
     source_commit = _current_source_commit()

@@ -70,7 +70,7 @@ async def test_loop_projection_keeps_raw_checkpoints(tmp_path, monkeypatch, kind
         elif backend == "postgres":
             if not os.getenv("KSADK_TEST_FRAMEWORK_DSN"):
                 pytest.skip("real PostgreSQL DSN required")
-            from ksadk.harness.engine.postgres_checkpointer import create_bounded_postgres_saver
+            from ksadk.runtime.postgres_checkpointer import create_bounded_postgres_saver
 
             saver, pool = await create_bounded_postgres_saver(
                 os.environ["KSADK_TEST_FRAMEWORK_DSN"]

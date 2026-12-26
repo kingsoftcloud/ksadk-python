@@ -130,7 +130,7 @@ async def saver_for(kind, path):
         dsn = os.getenv("KSADK_TEST_FRAMEWORK_DSN")
         if not dsn:
             pytest.skip("isolated PostgreSQL requires KSADK_TEST_FRAMEWORK_DSN")
-        from ksadk.harness.engine.postgres_checkpointer import create_bounded_postgres_saver
+        from ksadk.runtime.postgres_checkpointer import create_bounded_postgres_saver
 
         saver, pool = await create_bounded_postgres_saver(dsn)
         try:

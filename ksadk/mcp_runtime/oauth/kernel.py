@@ -5,9 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import NAMESPACE_URL, uuid5
 
+from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
+
+from ._concurrency import ConcurrentReads, timed
 from .client import BrokerError, MCPToolOutcomeUnknown
 from .langgraph import MARKER, prepare_connection, require_wait_checkpoint
 from .security import digest, verify
@@ -64,7 +68,11 @@ class MCPAuthorizationExtension:
         self._next_poll = {}
         self._schema_ready = False
         self._activation_lock = asyncio.Lock()
+        self._reads = ConcurrentReads()
         self._negotiated = False
+
+    def _connection(self, *, write=False):
+        return budgeted_pool_connection(self.pool, session_db_budget(), write=write)
 
     async def _tool_binding(self, run_id, config_id):
         from ksadk.runtime_context import get_current_identity_context
@@ -81,7 +89,11 @@ class MCPAuthorizationExtension:
                 self._negotiated = True
         from .langgraph import current_declaration
 
-        run = await self.store.load_run(run_id)
+        subject = digest(identity(context.to_payload()))
+        with timed("load_binding"):
+            run = await self._reads.read(
+                ("binding", run_id, subject), lambda: self.store.load_run(run_id)
+            )
         if not run or not run.metadata.get("authorization_ref") or not run.metadata.get("command_id"):
             raise BrokerError("TASK_BINDING_MISMATCH")
         binding = {
@@ -91,7 +103,7 @@ class MCPAuthorizationExtension:
         declaration = current_declaration(config_id)
         if declaration is not None:
             binding["declaration"] = declaration
-        return {**binding, "subject_digest": digest(identity(context.to_payload()))}
+        return {**binding, "subject_digest": subject}
 
     async def ensure_authorization(self, run_id, config_id, request_key):
         require_wait_checkpoint(hosted=True)
@@ -106,15 +118,26 @@ class MCPAuthorizationExtension:
         binding = await self._tool_binding(run_id, config_id)
         query = dict(task_id=run_id, config_id=config_id, request_key=request_key,
                      rejected_grant_version=rejected_grant_version, **binding)
-        status = await self.client.call("LookupMcpCredential", **query)
+
+        async def lookup():
+            with timed("lookup_credential"):
+                return await self.client.call("LookupMcpCredential", **query)
+
+        # A request key can refer to its own suspended/cancelled wait. Neither
+        # that decision nor a provider rejection can be shared across calls.
+        if rejected_grant_version is not None:
+            status = await lookup()
+        else:
+            status = await self._reads.read(("lookup", digest(query)), lookup)
         if status.get("status") == "refresh_required":
-            await self.client.prepare(run_id, config_id, **binding)
-            return await self.client.call("LookupMcpCredential", **query)
-        return status
+            with timed("prepare"):
+                await self.client.prepare(run_id, config_id, **binding)
+            return await lookup()
+        return deepcopy(status)
 
     async def claim_dispatch(self, run_id, request_key, call_digest):
         """Only the inserter may send. A crash after sending cannot elect a second sender."""
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with self._connection(write=True) as conn, conn.transaction():
             claimed = await conn.fetchrow(
                 "INSERT INTO mcp_tool_dispatches (run_id, request_key, call_digest) "
                 "VALUES ($1,$2,$3) "
@@ -141,7 +164,7 @@ class MCPAuthorizationExtension:
             return json.loads(row["result"]) if isinstance(row["result"], str) else row["result"]
 
     async def release_declined_dispatch(self, run_id, request_key, call_digest):
-        async with self.pool.acquire() as conn:
+        async with self._connection(write=True) as conn, conn.transaction():
             await conn.execute(
                 "DELETE FROM mcp_tool_dispatches WHERE run_id=$1 AND request_key=$2 "
                 "AND call_digest=$3 AND result IS NULL",
@@ -151,7 +174,7 @@ class MCPAuthorizationExtension:
             )
 
     async def finish_dispatch(self, run_id, request_key, call_digest, result):
-        async with self.pool.acquire() as conn:
+        async with self._connection(write=True) as conn, conn.transaction():
             await conn.execute(
                 "UPDATE mcp_tool_dispatches SET result=$4::jsonb "
                 "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 AND result IS NULL",
@@ -162,7 +185,7 @@ class MCPAuthorizationExtension:
             )
 
     async def ensure_schema(self):
-        async with self.pool.acquire() as conn:
+        async with self._connection(write=True) as conn:
             async with conn.transaction():
                 # IF NOT EXISTS alone races on PostgreSQL catalog creation across Pods.
                 await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", _SCHEMA_MIGRATION_LOCK)
@@ -170,7 +193,7 @@ class MCPAuthorizationExtension:
         self._schema_ready = True
 
     async def row(self, wait_id):
-        async with self.pool.acquire() as conn:
+        async with self._connection() as conn:
             return decode(
                 await conn.fetchrow(
                     "SELECT * FROM mcp_authorization_waits WHERE wait_id=$1", wait_id
@@ -180,7 +203,7 @@ class MCPAuthorizationExtension:
     async def pending(self, run_id):
         if not self._schema_ready:
             return []
-        async with self.pool.acquire() as conn:
+        async with self._connection() as conn:
             return [
                 decode(r)
                 for r in await conn.fetch(
@@ -193,7 +216,7 @@ class MCPAuthorizationExtension:
     async def cancellation_targets(self, run_id):
         if not self._schema_ready:
             return []
-        async with self.pool.acquire() as conn:
+        async with self._connection() as conn:
             return [
                 decode(r)["native_target"]
                 for r in await conn.fetch(
@@ -206,7 +229,7 @@ class MCPAuthorizationExtension:
     async def pending_session_ids(self, instance_id):
         if not self._schema_ready:
             return set()
-        async with self.pool.acquire() as conn:
+        async with self._connection() as conn:
             return {
                 row["session_id"]
                 for row in await conn.fetch(
@@ -263,7 +286,7 @@ class MCPAuthorizationExtension:
 
     async def publish(self, worker, run, snapshot, guard):
         # A takeover sees both the public fact and its revision, or neither.
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with self._connection(write=True) as conn, conn.transaction():
             await self.store._assert_fence(
                 conn, run.agent_instance_id, run.session_id, guard.fencing_token
             )
@@ -337,7 +360,7 @@ class MCPAuthorizationExtension:
             snapshot = await self.client.get(wait_id)
             if snapshot["run_id"] != run.run_id or snapshot["wait_id"] != wait_id:
                 raise BrokerError("WAIT_BINDING_MISMATCH")
-            async with self.pool.acquire() as conn, conn.transaction():
+            async with self._connection(write=True) as conn, conn.transaction():
                 await self.store._assert_fence(
                     conn, run.agent_instance_id, run.session_id, guard.fencing_token
                 )
@@ -410,7 +433,7 @@ class MCPAuthorizationExtension:
             row[k] != command.get(k) for k in ("run_id", "session_id", "instance_id")
         ):
             raise BrokerError("WAIT_BINDING_MISMATCH")
-        async with self.pool.acquire() as conn:
+        async with self._connection(write=True) as conn, conn.transaction():
             await conn.execute(
                 "INSERT INTO mcp_authorization_completions(id,wait_id,command) "
                 "VALUES($1,$2,$3::jsonb) ON CONFLICT DO NOTHING",
@@ -471,7 +494,7 @@ class MCPAuthorizationExtension:
         guard = ActivationWriteGuard(
             activation_id=activation.activation_id, fencing_token=activation.fencing_token
         )
-        async with self.pool.acquire() as conn:
+        async with self._connection() as conn:
             consumed = [
                 decode(r)
                 for r in await conn.fetch(
@@ -522,7 +545,7 @@ class MCPAuthorizationExtension:
                 await self.publish(worker, run, snapshot, guard)
             if row["status"] != "pending" and snapshot["status"] not in {"cancelled", "expired"}:
                 continue
-            async with self.pool.acquire() as conn:
+            async with self._connection() as conn:
                 entry = decode(
                     await conn.fetchrow(
                         "SELECT * FROM mcp_authorization_completions WHERE wait_id=$1 AND "
@@ -598,7 +621,7 @@ class MCPAuthorizationExtension:
                 native_target=row["native_target"],
             )
             attempt = entry["id"]
-            async with self.pool.acquire() as conn, conn.transaction():
+            async with self._connection(write=True) as conn, conn.transaction():
                 await self.store._assert_fence(
                     conn, run.agent_instance_id, run.session_id, guard.fencing_token
                 )
@@ -641,7 +664,7 @@ class MCPAuthorizationExtension:
             except Exception:
                 # A provider can fail after accepting the native resume. Fence this
                 # attempt before notifying the Broker; replay could run a tool twice.
-                async with self.pool.acquire() as conn, conn.transaction():
+                async with self._connection(write=True) as conn, conn.transaction():
                     await self.store._assert_fence(conn, row["instance_id"], row["session_id"], guard.fencing_token)
                     changed = await conn.fetchval(
                         "UPDATE mcp_authorization_waits SET status='unknown' "
@@ -657,13 +680,13 @@ class MCPAuthorizationExtension:
         return False
 
     async def _done(self, key):
-        async with self.pool.acquire() as conn:
+        async with self._connection(write=True) as conn, conn.transaction():
             await conn.execute(
                 "UPDATE mcp_authorization_completions SET done=TRUE WHERE id=$1", key
             )
 
     async def _state(self, row, status, fence):
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with self._connection(write=True) as conn, conn.transaction():
             await self.store._assert_fence(conn, row["instance_id"], row["session_id"], fence)
             await conn.execute(
                 "UPDATE mcp_authorization_waits SET status=$2 WHERE wait_id=$1",
@@ -681,7 +704,7 @@ class MCPAuthorizationExtension:
         if not run.metadata.get("mcp_authorization"):
             return
         for outcome in event._outcomes:
-            async with self.pool.acquire() as conn:
+            async with self._connection() as conn:
                 row = decode(
                     await conn.fetchrow(
                         "SELECT * FROM mcp_authorization_waits WHERE interaction_id=$1",

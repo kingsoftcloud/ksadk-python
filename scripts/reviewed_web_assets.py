@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = Path("ksadk/studio/react-ui/vendor/ksadk-web-source.json")
+MANIFEST = Path("scripts/web-assets/ksadk-web-source.json")
 MARKER = "ui-source.json"
 PACKAGE_NAME = "@kingsoftcloud/ksadk-web"
 
@@ -211,7 +211,9 @@ def verify(root: Path, wheel: Path | None = None, artifact: Path | None = None) 
                 raise ValueError("wheel exceeds the unpacked size limit")
             for item in members:
                 name = item.filename
-                if name.startswith(("ksadk/server/static/", "ksadk/studio/static/")):
+                if name.startswith("ksadk/studio/"):
+                    raise ValueError("retired Studio payload in wheel")
+                if name.startswith("ksadk/server/static/"):
                     path = PurePosixPath(name)
                     if path.is_absolute() or ".." in path.parts:
                         raise ValueError("unsafe wheel member")
@@ -225,14 +227,14 @@ def verify(root: Path, wheel: Path | None = None, artifact: Path | None = None) 
 
 def verify_trees(root: Path, value: dict) -> dict:
     return {role: verify_static(root / path, role, value) for role, path in (
-        ("hosted", "ksadk/server/static"), ("studio", "ksadk/studio/static"),
+        ("hosted", "ksadk/server/static"),
     )}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=[
-        "identity", "check-archive", "sync", "stamp-studio", "verify",
+        "identity", "check-archive", "sync", "verify",
     ])
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--artifact", type=Path,
@@ -255,8 +257,6 @@ def main() -> int:
             print(json.dumps(identity(value)))
         elif args.action == "sync":
             sync(args.root, args.artifact)
-        elif args.action == "stamp-studio":
-            stamp(args.root, args.root / "ksadk/studio/static", "studio", value)
         else:
             print(json.dumps(verify(args.root, args.wheel, args.artifact), indent=2))
     except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as error:

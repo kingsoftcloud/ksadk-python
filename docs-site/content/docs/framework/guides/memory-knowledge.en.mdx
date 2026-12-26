@@ -223,7 +223,6 @@ service.save_event_strings(
 entries = service.search_entries(user_id="example-user", query="explanation preferences")
 ```
 
-Custom HarnessSpec instances can use `memory_policy=MemoryPolicy(enabled=True, scopes=("user",), provider_ref="mem0")`, importing `MemoryPolicy` from `ksadk.harness.spec`. Credentials remain environment inputs. A disabled policy creates no provider; unknown providers or missing required mem0 connection settings fail explicitly.
 
 Supported ordinary Runtime recall/save operations offload synchronous backend I/O to a thread. Responses drains the event stream for up to 10 seconds after its terminal event so persistence and handle cleanup can finish. Automatic saves are best-effort; a completed chat is not proof that remote extraction finished or a memory is searchable. Inspect memory tool results for errors.
 

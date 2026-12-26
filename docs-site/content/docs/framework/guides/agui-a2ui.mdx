@@ -11,6 +11,10 @@ AG-UI 是流式交互 transport，A2UI 是组件与用户 action 的表示；两
 
 启用 Kernel 且声明 AgentBlock 展示能力的运行时，其 A2A 调用卡片可在 AG-UI 实时对话中显示，刷新后也可从历史恢复。SDK 内置页面自动协商展示能力，将文字、思考、工具和远程卡片交给同一个事件投影处理；不需要新增环境变量。普通 AG-UI 客户端和无 Kernel Agent 继续使用原有展示方式。
 
+## 图片和文档输入
+
+LangGraph 的附件轮沿用 RunAgent 的业务钩子字段。见[附件与多模态输入](/cn/docs/framework/guides/attachments-multimodal/)中的内联片段示例、大小限制和上传引用边界。
+
 ## 最小可运行表单
 
 安装 `ksadk[langgraph,agui]`。入口 `agent.py` 使用原生 LangGraph 和显式业务 Schema，
@@ -113,7 +117,7 @@ generate_ui = build_ksadk_a2ui_tool({
 | AG-UI | `ag-ui-protocol==1.0.0`；协商协议 `1.0` | 安装 `agui` extra，读取 bootstrap，再选择 `/agentengine/agui` 等声明入口。 |
 | LangGraph bridge | `ag-ui-langgraph==0.0.47`、`copilotkit==0.1.96` | 由 SDK 装配，不直接依赖 bridge 的私有 graph 属性。 |
 | A2UI toolkit | `ag-ui-a2ui-toolkit==0.0.4` | 使用 SDK compatibility helper，保持模型调用在活动事件循环。 |
-| Web companion | `@kingsoftcloud/ksadk-web@0.3.26` | 核对实际前端资源；托管共享 UI 需另行部署兼容版本。 |
+| Web companion | `@kingsoftcloud/ksadk-web@0.3.28` | 核对实际前端资源；托管共享 UI 需另行部署兼容版本。 |
 
 原有 Responses 客户端仍可保留；自建客户端应按 bootstrap 协商，不能假定所有 Agent 都启用
 AG-UI。提交交互使用服务端返回的 `RunId`、`InteractionId`、`ExpectedRevision` 和幂等键；
@@ -141,6 +145,25 @@ uv run --extra langgraph --extra agui python -m scripts.demo_session_recovery \
 交互等待期间，带 `interaction_id` 的 `run.interrupted` 由对应审批接管。处理重复回执时
 保持原请求身份和幂等键。审批拒绝后可继续生成回复，取消则以运行的取消事件为准。
 此示例只验证浏览器重连。跨进程恢复仍需单独验证会话存储和框架 checkpoint。
+
+### 升级时有待处理的 LangGraph 审批
+
+从 0.8.10 升级时，请保留会话库、检查点和原业务图。使用原卡片提交，
+SDK 会对照原运行、任务和中断序号核验旧编号。同一节点连续提问时，上一张卡片不能回答下一次提问。
+若校验失败，请先核对工具执行记录和当前等待项，避免重复操作。
+计划降级时请先完成在途审批。旧版可能无法接管新版创建的等待项。
+
+### 本地表单已提交后服务重启
+
+如果工具可能已经执行，请先核对工具回执和会话进度。重复提交可能造成重复写入。
+本地 LangGraph 在保留会话和检查点的情况下，可通过启动信息里的
+`Capabilities.CancelSubmittedInteraction` 单独声明已受理交互的停止能力。
+页面仅对当前会话中唯一的已受理交互使用原运行 ID 调用 `CancelRun`，沿用当前会话鉴权。
+
+明确停止后，SDK 仅在能够核对原任务、提交记录和同一次恢复的检查点时清理中断的后续步骤。
+已经完成的操作不会回滚。出现新的等待或无法确认归属时，SDK 会保留检查点。
+收到取消请求的回执后，还需核对最终运行状态再发起新的操作。
+旧版没有声明该能力时继续使用原有停止流程。
 
 ### KsADK 事件与兼容字段
 
@@ -204,4 +227,4 @@ OAuth 等待不通过普通 `resume` 表单提交。连接中断后，用相同 
 
 重启 Pod 本身可能中断连接。运行中任务跨 Pod 恢复仍要求已经配置持久化 session、Kernel 和框架 checkpoint；这个变量不增加或替代持久化能力。恢复默认时删除变量并重新启动 Agent、刷新页面。
 
-自建客户端还需处理思考内容的权威替换快照；字段与作用域见 [AG-UI API](/cn/docs/references/agent-web-api#思考内容的权威快照)。内置 Web 0.3.26 已支持，不应把完整快照重复追加为思考增量。
+自建客户端还需处理思考内容的权威替换快照；字段与作用域见 [AG-UI API](/cn/docs/references/agent-web-api#思考内容的权威快照)。内置 Web 0.3.28 已支持，不应把完整快照重复追加为思考增量。

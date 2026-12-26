@@ -1,5 +1,6 @@
 """Timeline pages preserve visible order without transferring reasoning deltas."""
 
+import json
 import os
 import uuid
 
@@ -8,6 +9,7 @@ import pytest
 
 from ksadk.server.composition import configure_runtime_app
 from ksadk.server.factory import RuntimeAppConfig, create_runtime_app
+from ksadk.sessions._postgres_timeline import DETAIL_TYPES, reasoning_events_sql
 from ksadk.sessions.base import SessionEvent, SessionEventQuery
 from ksadk.sessions.postgres_service import PostgresSessionService, _TimedConnection
 
@@ -172,6 +174,24 @@ async def test_timeline_pages_and_deferred_reasoning():
         hidden_payload["item_id"] = "private-reasoning"
         hidden_payload["source"]["metadata"] = {"conversation_visibility": "internal"}
         hidden = await service.append_event(sid, hidden_frame)
+
+        # A stale cardinality estimate can put the anchor on the inner side
+        # of a nested loop. Count scans, not milliseconds or specific indexes.
+        async with service._connection() as conn:
+            plan = await conn.fetchval(
+                "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) "
+                + reasoning_events_sql("ksadk_events"),
+                service.namespace, sid, reason.seq_id, 0, hidden.seq_id, list(DETAIL_TYPES), 64,
+            )
+        root = json.loads(plan)[0]["Plan"]
+        assert root["Actual Rows"] == 64
+        nodes = [root]
+        while nodes:
+            node = nodes.pop()
+            if node.get("Relation Name") == "ksadk_events":
+                assert node["Actual Loops"] <= 1
+            nodes.extend(node.get("Plans", ()))
+
         endpoint = "/agentengine/api/v1/ListSessionMessages"
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -343,6 +363,61 @@ async def test_reasoning_can_start_empty_and_replace_earlier_parts(wrapped):
                 **request, "HistoryEpoch": history["HistoryEpoch"], "SnapshotSeqId": history["SnapshotSeqId"],
             })).json()["Data"]
             assert any(i.get("ReasoningRef") == {"SeqId": anchor} for i in pinned["Items"])
+    finally:
+        await service.delete_session(sid)
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reasoning_tail_keeps_imported_fragments_and_snapshot_boundary():
+    """Later runs can reuse item ids. Imports need not preserve the invocation column."""
+    service = PostgresSessionService(
+        dsn=os.environ["KSADK_TEST_POSTGRES_DSN"],
+        namespace=f"reason_tail_{uuid.uuid4().hex}",
+    )
+    sid = "session"
+
+    async def add(kind, run, invocation, metadata, text, *, wrapped=False, hidden=False):
+        part = {"content_type": "text", "part_id": "part", "text": text}
+        payload = {
+            "item_kind": "reasoning", "run_id": run, "scope_id": "root",
+            "item_id": "shared", "event_type": kind,
+            "source": {"metadata": {"visibility": "hidden" if hidden else "public"}},
+        }
+        if kind == "item.updated":
+            payload.update(op="append", update=part)
+        else:
+            payload["initial" if kind == "item.started" else "snapshot"] = {"parts": [part]}
+        content = {"session_event": {"payload": payload}} if wrapped else {"runtime_event": payload}
+        event = await service.append_event(sid, SessionEvent(
+            event_type=kind, invocation_id=invocation, metadata=metadata, content=content,
+        ))
+        return event.seq_id
+
+    def envelope(run):
+        return {"ksadk_session_event_envelope": True, "family": "runtime",
+                "family_version": 2, "run_id": run}
+
+    canonical = {"ksadk_canonical_runtime_event": True}
+    try:
+        await service.create_session("agent", "user", sid)
+        first = await add("item.started", "a", "a", canonical, "opening")
+        second = await add("item.updated", "a", "a", envelope("a"), "delta")
+        await add("item.completed", "b", "b", envelope("b"), "unrelated", wrapped=True)
+        await add("item.completed", "c", "c", canonical, "unrelated")
+        await add("item.updated", "a", "a", canonical, "hidden", hidden=True)
+        legacy = await add("item.updated", "a", None, {}, "late", wrapped=True)
+        final = await add("item.completed", "a", "import", {}, "replacement")
+        latest = await add("item.completed", "d", "d", envelope("d"), "unrelated")
+
+        async def page(after, snapshot):
+            return await service.get_history_reasoning_events(sid, first, after, snapshot, 10)
+
+        assert [r[0] for r in await page(0, legacy)] == [first, second, legacy]
+        tail = await page(second, latest)
+        assert [r[0] for r in tail] == [legacy, final]
+        assert tail[-1][3]["parts"][0]["text"] == "replacement"
+        assert await page(final, latest) == []
     finally:
         await service.delete_session(sid)
         await service.aclose()

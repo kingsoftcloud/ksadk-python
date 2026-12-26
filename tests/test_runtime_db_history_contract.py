@@ -1027,3 +1027,33 @@ async def test_shared_db_budget_bounds_acquire_sql_operation_and_cleanup():
     with pytest.raises(TimeoutError):
         async with budgeted_pool_connection(Pool(Lease(exit_delay=.1)), budget):
             pass
+
+
+@pytest.mark.asyncio
+async def test_server_expires_abandoned_write_transaction_and_keeps_shorter_limits(pg_dsn):
+    from ksadk.sessions.db_budget import TimedDatabaseConnection
+
+    writer = await asyncpg.connect(pg_dsn)
+    other = await asyncpg.connect(pg_dsn)
+    try:
+        await writer.execute("SET statement_timeout = '750ms'")
+        budget = DatabaseBudget(write_sql_seconds=2, write_operation_seconds=0.3)
+        conn = TimedDatabaseConnection(writer, budget, write=True)
+        async with conn.transaction():
+            assert await writer.fetchval("SHOW statement_timeout") == "750ms"
+            assert await writer.fetchval("SHOW idle_in_transaction_session_timeout") == "300ms"
+        assert await writer.fetchval("SHOW idle_in_transaction_session_timeout") == "0"
+        key = uuid.uuid4().int % (2**62)
+        # Simulate an abandoned writer. No client rollback until another
+        # connection has proved PostgreSQL itself released the transaction.
+        terminated = asyncio.Event()
+        writer.add_termination_listener(lambda _: terminated.set())
+        with pytest.raises(asyncpg.InterfaceError):
+            async with conn.transaction():
+                await writer.execute("SELECT pg_advisory_xact_lock($1)", key)
+                assert not await other.fetchval("SELECT pg_try_advisory_xact_lock($1)", key)
+                await asyncio.wait_for(other.execute("SELECT pg_advisory_xact_lock($1)", key), 3)
+                await asyncio.wait_for(terminated.wait(), 3)
+    finally:
+        await writer.close()
+        await other.close()

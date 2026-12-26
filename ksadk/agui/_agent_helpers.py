@@ -9,8 +9,9 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any, Mapping
 
-from ag_ui.core import Interrupt, RunAgentInput
+from ag_ui.core import Interrupt, RunAgentInput, UserMessage
 
+from ksadk.agui._input import user_content
 from ksadk.agui.a2ui_projection import project_a2ui_operations
 from ksadk.events.canonical import (
     ContentSnapshot,
@@ -160,16 +161,20 @@ def json_safe(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
 
-def latest_user_input(input: RunAgentInput) -> Any:
+def latest_user_input(input: RunAgentInput, *, hosted: bool = False) -> Any:
     for message in reversed(input.messages):
-        if getattr(message, "role", None) == "user":
-            return getattr(message, "content", "")
+        if isinstance(message, UserMessage):
+            return user_content(message, hosted=hosted)
     return ""
 
 
 def input_text(value: Any) -> str:
     if isinstance(value, str):
         return value.strip()
+    if isinstance(value, list):
+        return "".join(
+            str(part.get("text") or "") for part in value if isinstance(part, Mapping)
+        ).strip()
     if isinstance(value, Mapping):
         return str(value.get("text") or value.get("content") or "").strip()
     return str(value or "").strip()

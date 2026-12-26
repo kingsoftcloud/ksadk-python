@@ -60,7 +60,6 @@ async def _kernel_submit(
         "map_responses_request": "response_id",
         "map_agui_request": "run_id",
         "map_a2a_task": "task_id",
-        "map_studio_request": "run_id",
     }[mapper]
     command = getattr(ingress, mapper)(
         trusted=trusted,

@@ -6,6 +6,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -47,10 +48,14 @@ def guess_mime_type(display_name: str) -> str:
 
 def parse_file_id(file_uri: str) -> str:
     normalized = str(file_uri or "").strip()
-    if normalized.startswith(UPLOAD_URI_SCHEME):
-        return normalized.removeprefix(UPLOAD_URI_SCHEME).strip("/")
-    if normalized.startswith(HOSTED_UPLOAD_URI_SCHEME):
-        return normalized.removeprefix(HOSTED_UPLOAD_URI_SCHEME).strip("/")
+    for scheme in (UPLOAD_URI_SCHEME, HOSTED_UPLOAD_URI_SCHEME):
+        if normalized.startswith(scheme):
+            key = normalized.removeprefix(scheme)
+            if key.casefold().endswith(UPLOAD_METADATA_SUFFIX) or not re.fullmatch(
+                r"[\w-]+(?:\.[\w-]+)*", key
+            ):
+                return ""
+            return key
     return ""
 
 
@@ -74,7 +79,7 @@ def _download_hosted_attachment(file_uri: str) -> AttachmentBytes | None:
 
         content = AgentEngineClient().download_attachment_content(file_uri)
     except Exception as exc:
-        logger.warning("Hosted attachment download failed: %s", exc)
+        logger.warning("Hosted attachment download failed (%s)", type(exc).__name__)
         return None
     file_id = parse_file_id(file_uri)
     display_name = sanitize_name(content.display_name, fallback=file_id or "uploaded_file")
@@ -165,8 +170,10 @@ class AttachmentStorageService:
             )
             metadata["backend"] = "ks3"
         except Exception as exc:
-            logger.warning("KS3 attachment upload failed, using local fallback: %s", exc)
-            metadata["fallback_reason"] = str(exc)
+            logger.warning(
+                "KS3 attachment upload failed, using local fallback (%s)", type(exc).__name__
+            )
+            metadata["fallback_reason"] = type(exc).__name__
 
         self._write_metadata(file_id, metadata)
         return f"{UPLOAD_URI_SCHEME}{file_id}", local_path
@@ -198,7 +205,16 @@ class AttachmentStorageService:
                 local_path=local_path,
             )
         metadata = self._read_metadata(file_id)
+        if not metadata and self._metadata_path(file_id).exists():
+            # Unreadable metadata must not turn a managed file into a legacy upload.
+            return None
         if metadata:
+            # A local reference cannot authorize a previously cached hosted file.
+            if metadata.get("backend") == "hosted" or (
+                metadata.get("owner_scope_ref")
+                and metadata["owner_scope_ref"] != self.owner_scope_ref
+            ):
+                return None
             if metadata.get("backend") == "ks3":
                 try:
                     raw = self._run_async_sync(
@@ -214,10 +230,12 @@ class AttachmentStorageService:
                         local_path=self._restore_local_cache(file_id, metadata, raw),
                     )
                 except Exception as exc:
-                    logger.warning("KS3 attachment read failed, trying local cache: %s", exc)
+                    logger.warning(
+                        "KS3 attachment read failed, trying local cache (%s)", type(exc).__name__
+                    )
 
             local_path = Path(str(metadata.get("local_path") or ""))
-            if local_path.is_file():
+            if self._local_file(local_path):
                 try:
                     raw = local_path.read_bytes()
                 except OSError:
@@ -256,12 +274,30 @@ class AttachmentStorageService:
         metadata = self._read_metadata(file_id)
         return self._restore_local_cache(file_id, metadata, loaded.data) if metadata else None
 
+    def _local_file(self, path: Path) -> bool:
+        return (
+            not path.is_symlink()
+            and path.is_file()
+            and path.resolve().parent == self.root_dir.resolve()
+            and not path.name.casefold().endswith(UPLOAD_METADATA_SUFFIX)
+        )
+
     def resolve_legacy_local_path(self, file_id: str) -> Path | None:
+        # Older uploads stored either the full ID or ID + the original suffix.
+        # A partial ID must never bind to a different file or a sidecar.
         direct = self.root_dir / file_id
-        if direct.is_file():
+        # The same filename can be generated from an ID with or without
+        # its suffix. Only the ID owning the metadata may access that file.
+        if self._local_file(direct) and (
+            direct.stem == file_id or not self._metadata_path(direct.stem).exists()
+        ):
             return direct.resolve()
-        for candidate in sorted(self.root_dir.glob(f"{file_id}*")):
-            if candidate.is_file() and not candidate.name.endswith(UPLOAD_METADATA_SUFFIX):
+        for candidate in sorted(self.root_dir.glob(f"{file_id}.*")):
+            if (
+                candidate.stem == file_id
+                and self._local_file(candidate)
+                and not self._metadata_path(candidate.name).exists()
+            ):
                 return candidate.resolve()
         return None
 
@@ -358,11 +394,17 @@ class AttachmentStorageService:
 
     def _restore_local_cache(self, file_id: str, metadata: dict[str, Any], data: bytes) -> Path:
         local_path = Path(str(metadata.get("local_path") or ""))
-        if not local_path:
+        if (
+            not metadata.get("local_path")
+            or local_path.is_symlink()
+            or local_path.resolve().parent != self.root_dir.resolve()
+        ):
             local_path = self._local_path(
                 file_id=file_id,
                 display_name=str(metadata.get("display_name") or file_id),
             )
+        if local_path.is_symlink() or local_path.resolve().parent != self.root_dir.resolve():
+            raise ValueError("Invalid attachment cache destination")
         local_path.parent.mkdir(parents=True, exist_ok=True)
         local_path.write_bytes(data)
         return local_path

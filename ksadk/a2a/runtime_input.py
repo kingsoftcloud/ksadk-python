@@ -61,12 +61,15 @@ class ManagedA2AInputWaiter:
                     else {"submitted", "rejected"})
         if (
             receipt.interaction_id != self.interaction_id
-            or receipt.status != "resolved"
-            or receipt.outcome not in outcomes
+            or not (
+                (receipt.status == "resolved" and receipt.outcome in outcomes)
+                or (receipt.status == "cancelled" and receipt.outcome == "cancelled")
+            )
         ):
             raise ValueError("A2A_INPUT_RECEIPT_INVALID")
         if not self._future.done():
-            self._future.set_result((receipt.outcome, response))
+            answer = None if receipt.status == "cancelled" else response
+            self._future.set_result((receipt.outcome, answer))
 
     async def wait(self):
         return await self._future
@@ -130,8 +133,8 @@ async def invoke_with_input(service, request, *, trigger_ref):
             waiter.close()
         is_approval = pending.interaction_kind == "approval"
         if outcome != ("approved" if is_approval else "submitted"):
-            if is_approval:
-                # Rejection never sends a supplemental message. Retire the
+            if is_approval or outcome == "cancelled":
+                # Rejection or cancellation never sends a supplemental message. Retire the
                 # remote wait through the normal authorized cancellation path;
                 # that path records unknown outcomes without inventing success.
                 await service.cancel(snapshot.handle)

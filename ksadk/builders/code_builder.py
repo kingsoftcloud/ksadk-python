@@ -30,6 +30,12 @@ import click
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 
+from ksadk.builders._code_provenance import (
+    _sha256_file as _sha256_file,
+    _bundled_content_fingerprint,
+    _git_provenance,
+    BUILD_INFO_SCHEMA,
+)
 from ksadk.builders.base import BaseBuilder, BuildResult
 from ksadk.builders.framework_requirements import (
     FASTAPI_REQUIREMENT,
@@ -41,7 +47,6 @@ from ksadk.builders.requirements_utils import (
     parse_requirements_text,
 )
 
-BUILD_INFO_SCHEMA = "ksadk-build-info/v1"
 BUILD_INFO_ARCNAME = "ksadk/BUILD-INFO.json"
 DEPLOYMENT_CONTRACT_ARCNAME = "ksadk/DEPLOYMENT-CONTRACT.json"
 HOSTED_CODE_COMMAND = [
@@ -75,62 +80,6 @@ def _bundled_kernel_contract_digest(files) -> str | None:
         except (OSError, SyntaxError, ValueError, TypeError):
             return None
     return None
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _bundled_content_fingerprint(files: List[Any]) -> str:
-    """对 (relative, file_path) 列表计算确定性内容指纹。
-
-    指纹只依赖相对路径与逐文件 sha256，同一来源目录重复打包结果一致，
-    可用于在线上快速判断 zip 里的源码快照是否与某次构建/提交一致。
-    """
-
-    digest = hashlib.sha256()
-    digest.update(f"fingerprint:{BUILD_INFO_SCHEMA}\n".encode("utf-8"))
-    for relative, file_path in sorted(files, key=lambda item: item[0]):
-        digest.update(relative.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(_sha256_file(file_path).encode("ascii"))
-        digest.update(b"\n")
-    return digest.hexdigest()
-
-
-def _git_provenance(start: Path) -> Optional[dict]:
-    """返回 start 所在 git 仓库的提交信息;非 git 目录返回 None。"""
-
-    def _git(*args: str) -> Optional[str]:
-        try:
-            proc = subprocess.run(
-                ["git", "-C", str(start), *args],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except Exception:
-            return None
-        if proc.returncode != 0:
-            return None
-        return proc.stdout.strip()
-
-    toplevel = _git("rev-parse", "--show-toplevel")
-    if not toplevel:
-        return None
-    commit = _git("rev-parse", "HEAD")
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
-    status = _git("status", "--porcelain")
-    return {
-        "repo_root": toplevel,
-        "commit": commit,
-        "branch": branch or None,
-        "dirty": bool(status),
-    }
 
 
 def _package_provenance(package_name: str, package_root: Path) -> dict:
@@ -365,7 +314,12 @@ class CodeBuilder(BaseBuilder):
         "pypdf>=6.0.0",
         "beautifulsoup4>=4.12.0",
     )
-    BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS = ("rapidocr-onnxruntime>=1.2.0",)
+    BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS = (
+        "rapidocr-onnxruntime>=1.2.0; python_version < '3.13'",
+        "rapidocr>=3.10.1,<4; python_version >= '3.13'",
+        "onnxruntime>=1.20.1,<2; python_version >= '3.13'",
+        "pillow>=13.0.0,<14.0.0",
+    )
     BUNDLED_AGUI_RUNTIME_REQUIREMENTS = (
         "ag-ui-protocol==1.0.0",
         "ag-ui-langgraph[fastapi]==0.0.47",
@@ -426,14 +380,6 @@ class CodeBuilder(BaseBuilder):
 
         if detection_result.type.value == "unknown":
             return BuildResult(success=False, error_message="未检测到支持的框架")
-        if detection_result.type.value == "codex":
-            return BuildResult(
-                success=False,
-                error_message=(
-                    "Codex 是 ManagedRuntime，不能构建宿主机 Code zip；"
-                    "请使用 `ksadk build .` 的 managed 模式，或显式构建 Container"
-                ),
-            )
 
         click.echo(f"📦 框架: {click.style(detection_result.type.value, fg='green')}")
         click.echo(f"🤖 Agent: {click.style(detection_result.name, fg='blue')}")

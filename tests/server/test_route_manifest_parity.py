@@ -145,11 +145,8 @@ def test_mainline_receipt_routes_are_additive_and_authenticated_contracts() -> N
     ]
 
 
-def test_harness_view_routes_are_additive_without_changing_legacy_routes() -> None:
-    assert [route for route in _route_manifest() if route[1] in _VIEW_PATHS] == [
-        ["GET", "/_ksadk/harness/v1/views/{sha256}", "get_view"],
-        ["HEAD", "/_ksadk/harness/v1/views/{sha256}", "get_view"],
-    ]
+def test_retired_workbench_routes_are_absent() -> None:
+    assert not any(route[1] in _VIEW_PATHS for route in _route_manifest())
     assert not _VIEW_PATHS.intersection(app.openapi()["paths"])
 
 

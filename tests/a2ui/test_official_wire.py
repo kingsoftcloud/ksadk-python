@@ -106,3 +106,18 @@ def test_canonical_tool_results_project_each_surface_once_and_preserve_native_sc
     assert all(event.scope_id == "native-child" and event.parent_scope_id == "native-root"
                for event in events)
     assert _a2ui_surface_event(adapter, handle, result) == ()
+
+
+def test_public_langgraph_failure_keeps_a2ui_validation_input_private():
+    from pydantic import ValidationError
+    from ksadk.common.diagnostics import public_langgraph_failure
+
+    state = A2uiWireState()
+    with pytest.raises(ValidationError) as failure:
+        state.accept([create(), components(["private-field-value"])])
+    assert not state.history
+    assert "private-field-value" in str(failure.value)
+    assert public_langgraph_failure(failure.value) == "A2UI 卡片格式不正确，无法展示。"
+    assert public_langgraph_failure(ValueError("ordinary failure")) == "ordinary failure"
+    assert public_langgraph_failure(ValueError()) == "ValueError"
+    state.accept([create(), components([{"id": "root", "component": "Text", "text": "OK"}])])

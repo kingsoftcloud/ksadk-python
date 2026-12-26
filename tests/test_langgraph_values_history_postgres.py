@@ -235,3 +235,94 @@ async def test_kernel_subscription_progresses_past_a_full_page_of_legacy_rows(pg
 
     assert [(event.seq, event.event_id) for event in rows] == [(fact.seq, fact.event_id)]
     assert fact.seq == 81
+
+
+@pytest.mark.asyncio
+async def test_oversize_subscription_reassembles_bytes_outside_the_page_connection(pg, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    log = PostgresKernelEventLog(pg._pool, namespace=pg.namespace)
+    fact = state_fact(0)
+    text = '华东📦' * 320_000
+    fact = fact.model_copy(update={'snapshot': ContentSnapshot(parts=(
+        DataContent(part_id='state', data={'messages': [text]}),
+    ))})
+    stored = await log.append(runtime_event_envelope('session', fact))
+    following = await log.append(runtime_event_envelope('session', state_fact(30)))
+    original = log._connection
+    sizes = []
+    borrowed = False
+    reject = False
+
+    class Measured:
+        def __init__(self, connection):
+            self.connection = connection
+
+        async def fetch(self, *args):
+            rows = await self.connection.fetch(*args)
+            for row in rows:
+                assert len((row['content_json'] or '').encode()) <= 512 * 1024
+            return rows
+
+        async def fetchval(self, *args):
+            part = await self.connection.fetchval(*args)
+            assert isinstance(part, bytes) and 0 < len(part) <= 512 * 1024
+            sizes.append(len(part))
+            return None if reject else part
+
+    @asynccontextmanager
+    async def tracked():
+        nonlocal borrowed
+        assert not borrowed
+        async with original() as conn:
+            borrowed = True
+            try:
+                yield Measured(conn)
+            finally:
+                borrowed = False
+
+    monkeypatch.setattr(log, '_connection', tracked)
+    page = await log.read_subscription_page('session', 0)
+    assert len(sizes) > 1 and not borrowed
+    assert page == [stored]
+    assert await log.read_subscription_page('session', stored.seq) == [following]
+    reject = True
+    with pytest.raises(RuntimeError, match='subscription event changed'):
+        await log.read_subscription_page('session', 0)
+    assert not borrowed
+    reject = False
+    assert await log.read_subscription_page('session', 0) == [stored]
+
+
+@pytest.mark.asyncio
+async def test_kernel_interruption_replay_only_compacts_private_closed_graph_data(pg):
+    from ksadk.events.canonical_store import RuntimeEventStore
+
+    log = PostgresKernelEventLog(pg._pool, namespace=pg.namespace)
+    source = PostgresFencedSessionEventStore(SimpleNamespace(_events=log))
+    for metadata, protocol in (
+        ({'visibility': 'internal', 'channel': 'values'}, None),
+        ({'conversation_visibility': 'hidden', 'channel': 'updates'}, None),
+        ({'visibility': 'internal', 'channel': 'values'}, 'a2ui'),
+        ({'visibility': 'internal', 'channel': 'values', 'protocol': 'custom'}, None),
+        ({'visibility': 'internal', 'conversation_visibility': 'public', 'channel': 'updates'}, None),
+        ({'visibility': 'internal', 'channel': 'custom'}, None),
+        ({'channel': 'values'}, None),
+    ):
+        fact = state_fact(120_000).model_copy(update={
+            'source': SourceRef(framework='langgraph', protocol=protocol, metadata=metadata),
+        })
+        await log.append(runtime_event_envelope('session', fact))
+
+    raw = RuntimeEventStore(source, session_id='session')
+    before = await raw.list('session', run_id='one-run')
+    recovery = RuntimeEventStore(source, session_id='session', _for_settlement=True)
+    reduced = await recovery.list('session', run_id='one-run')
+    assert len(before) == len(reduced) == 7
+    assert before[2:] == reduced[2:]
+    for event, compact in zip(before[:2], reduced[:2]):
+        assert event.snapshot.parts[0].data
+        assert compact.snapshot.parts[0].data is None
+        assert compact.snapshot.parts[0].part_id == event.snapshot.parts[0].part_id
+        assert compact.model_copy(update={'snapshot': event.snapshot}) == event
+    assert await raw.list('session', run_id='one-run') == before

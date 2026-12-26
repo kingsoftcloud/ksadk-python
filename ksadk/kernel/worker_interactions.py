@@ -28,11 +28,34 @@ logger = logging.getLogger(__name__)
 
 
 class WorkerInteractionMixin(NativeConfirmationMixin):
-    async def _publish_wait_ready(self, execution, run, guard):
+    async def _publish_wait_ready(self, execution, run, guard, *, managed_id=None):
         """Wire flush marker, not another interaction or terminal Run fact."""
         if self._session_events is None:
             return
         from ksadk.kernel.store import control_event
+
+        if managed_id is not None:
+            from uuid import NAMESPACE_URL, uuid5
+
+            record = await self._store.get(
+                managed_id, tenant_id=str(run.metadata.get("tenant_id") or ""),
+                agent_instance_id=run.agent_instance_id, session_id=run.session_id,
+                run_id=run.run_id,
+            )
+            if record is None or record.provider_id != "managed-a2a" or record.status != "pending":
+                return
+            # Reattaching the same waiter after a crash must not publish
+            # another barrier. The ledger's timestamp also survives replay.
+            marker = control_event(
+                session_id=run.session_id, run_id=run.run_id,
+                event_type="control.interaction_wait_ready",
+                payload={"interaction_ids": [managed_id]},
+            ).model_copy(update={
+                "event_id": uuid5(NAMESPACE_URL, f"ksadk:a2a-wait:{run.run_id}:{managed_id}"),
+                "timestamp": record.created_at,
+            })
+            await self._session_events.append(marker, guard=guard)
+            return
 
         ids = [
             item.interaction_id
@@ -166,9 +189,19 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
             waiter = execution.managed_interaction_waiters.get(record.interaction_id)
             if waiter is None or not waiter.accepts(persisted):
                 raise InvalidCommandError("managed interaction recovery has no matching waiter")
-            if persisted.status != "resolved":
-                raise InvalidCommandError("managed interaction was cancelled or expired")
-            await self._deliver_committed_managed_interaction(persisted, waiter)
+            if persisted.status == "cancelled":
+                # A crash after cancel committed must not reopen the prompt or
+                # send a reply. The waiter already checked the scoped target.
+                from ksadk.interaction.contracts import InteractionReceipt
+
+                waiter.deliver(InteractionReceipt(
+                    interaction_id=persisted.interaction_id, revision=persisted.revision,
+                    status="cancelled", outcome="cancelled",
+                ))
+            elif persisted.status == "resolved":
+                await self._deliver_committed_managed_interaction(persisted, waiter)
+            else:
+                raise InvalidCommandError("managed interaction has expired")
             execution.managed_interaction_waiters.pop(record.interaction_id, None)
             delivered = True
         # A preceding reply can have resumed the durable run while this
@@ -255,6 +288,13 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
             SourceRef,
         )
 
+        from ksadk.kernel.feedback import FeedbackTarget
+
+        feedback = FeedbackTarget(
+            run.run_id,
+            run.metadata.get("hosted_agui_feedback") is True
+            or run.metadata.get("hosted_responses_feedback") is True,
+        )
         runtime_store = None
         recovery_reconciler = None
         if self._session_events is not None:
@@ -265,9 +305,10 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
             if execution.recovering:
                 from ksadk.kernel.recovery_projection import RecoveryEventReconciler
 
-                recovery_reconciler = RecoveryEventReconciler(
-                    await runtime_store.list(run.session_id, run_id=run.run_id)
-                )
+                history = await runtime_store.list(run.session_id, run_id=run.run_id)
+                for persisted in history:
+                    feedback.observe(persisted)
+                recovery_reconciler = RecoveryEventReconciler(history)
         current_run = run
         terminal_state: RunState | None = None
         last_source: SourceRef | None = None
@@ -316,7 +357,16 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                 current_run = await self._record_interaction_request(
                     execution, current_run, event, guard
                 )
-                wait_announced = False
+                # A managed A2A call blocks its stream on this very answer.
+                # Native LangGraph interrupts still flush after adapter cleanup.
+                wait_announced = (
+                    current_run.state is RunState.WAITING
+                    and event.interaction_id in execution.managed_interaction_waiters
+                )
+                if wait_announced:
+                    await self._publish_wait_ready(
+                        execution, current_run, guard, managed_id=event.interaction_id
+                    )
                 # The ledger's interaction/v1 SessionEvent is the single fact
                 # for this request.  Do not append a second runtime/v2 copy.
                 continue
@@ -362,7 +412,8 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                 recovery_reconciler.accept(event) if recovery_reconciler is not None else (event,)
             )
             for candidate in events_to_append:
-                await runtime_store.append(candidate, guard=guard)
+                persisted = await runtime_store.append(feedback.prepare(candidate), guard=guard)
+                feedback.observe(persisted)
             remember = getattr(execution.adapter, "remember_managed_checkpoint", None)
             if callable(remember):
                 remember(execution.handle, event)
@@ -382,7 +433,8 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
 
         if recovery_reconciler is not None and runtime_store is not None:
             for candidate in recovery_reconciler.flush():
-                await runtime_store.append(candidate, guard=guard)
+                persisted = await runtime_store.append(feedback.prepare(candidate), guard=guard)
+                feedback.observe(persisted)
 
         # ``submit_interaction`` may resolve a live provider while this task is
         # blocked in the framework stream.  It transitions the durable run
@@ -419,8 +471,13 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                     framework="ksadk",
                     native_run_id=execution.runtime_run_id,
                 )
+                # Progress and child events cannot attest to a completed run.
+                if "trace_ref" in source.metadata:
+                    metadata = dict(source.metadata)
+                    metadata.pop("trace_ref")
+                    source = source.model_copy(update={"metadata": metadata})
                 await runtime_store.append(
-                    RunCompleted(
+                    feedback.prepare(RunCompleted(
                         schema_version=2,
                         event_id=f"{current_run.run_id}:kernel-completed",
                         seq=0,
@@ -430,7 +487,7 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                         source=source,
                         status="completed",
                         output_refs=(),
-                    ),
+                    )),
                     guard=guard,
                 )
         if terminal_state is not None:

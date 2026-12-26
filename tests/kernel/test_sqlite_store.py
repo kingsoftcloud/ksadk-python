@@ -200,8 +200,8 @@ async def test_accept_command_rolls_back_inbox_when_event_append_fails(tmp_path)
     await store.close()
 
 
-@pytest.mark.parametrize("agui", [False, True])
-async def test_public_run_alias_uses_persisted_admission(store, agui):
+@pytest.mark.parametrize(("agui", "hosted"), [(False, False), (True, True), (False, True)])
+async def test_public_run_alias_uses_persisted_admission(store, agui, hosted):
     import hashlib
     from ksadk.kernel.contracts import ControlSource
     from ksadk.kernel.execution_grants import execution_grant_run_id
@@ -209,7 +209,7 @@ async def test_public_run_alias_uses_persisted_admission(store, agui):
     from tests.kernel.store_conformance import command
 
     wire = "persisted-wire-run"
-    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if agui else wire
+    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if hosted else wire
     start = command(key, "hello").model_copy(
         update={"source": ControlSource(kind="agui" if agui else "responses", ref=wire)}
     )

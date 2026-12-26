@@ -502,6 +502,9 @@ async def _project_session_message_page(request, service, invocation_identity, e
 
 async def _project_readable_session_message_page(request, service, invocation_identity, epoch, is_live, snapshot_seq):
     from ksadk.conversations.message_projection import project_session_messages
+    from ksadk.kernel.bootstrap import get_agent_kernel_runtime
+    from ksadk.kernel.history_projection import complete_history_input_boundary, project_inbox_inputs
+    from .history_feedback import annotate_feedback
     from ksadk.server.history_page_cache import bounded_pg_read
     snapshot_upper = min(
         value for value in (request.BeforeSeqId, snapshot_seq + 1) if value is not None
@@ -533,8 +536,7 @@ async def _project_readable_session_message_page(request, service, invocation_id
         events_to_project: list[SessionEvent],
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         serialized = [_event_to_action_payload(event) for event in events_to_project]
-        from ksadk.kernel.bootstrap import get_agent_kernel_runtime
-        from ksadk.kernel.history_projection import project_inbox_inputs
+        await annotate_feedback(serialized, service, request.SessionId, snapshot_seq)
 
         message_events = await project_inbox_inputs(
             serialized, runtime=get_agent_kernel_runtime(), session_id=request.SessionId,
@@ -551,8 +553,6 @@ async def _project_readable_session_message_page(request, service, invocation_id
         )
 
     if request.AfterSeqId is None:
-        from ksadk.kernel.bootstrap import get_agent_kernel_runtime
-        from ksadk.kernel.history_projection import complete_history_input_boundary
         events = await complete_history_input_boundary(
             events, service=service, runtime=get_agent_kernel_runtime(),
             session_id=request.SessionId, budget=budget, request_cache=projection_cache,

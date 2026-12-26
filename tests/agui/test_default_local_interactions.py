@@ -124,6 +124,7 @@ async def test_default_app_enables_native_input_lazily_and_preserves_other_route
         )
         assert cold.status_code == 200
         assert cold.json()["Data"]["Capabilities"]["InteractionV1"] is False
+        assert cold.json()["Data"]["Capabilities"].get("CancelSubmittedInteraction", False) is False
         assert cold.json()["Data"]["HostedChat"]["Transports"][0]["Capabilities"]["Interrupt"]
         assert not before and not tools and bootstrap.get_agent_kernel_runtime() is None
         record = await ask(s)
@@ -142,6 +143,7 @@ async def test_default_app_enables_native_input_lazily_and_preserves_other_route
             "/agentengine/api/v1/GetAgentUiBootstrap", json={"AgentId": "agent"}
         )
         assert warm.json()["Data"]["Capabilities"]["InteractionV1"] is True
+        assert warm.json()["Data"]["Capabilities"].get("CancelSubmittedInteraction", False) is True
         blocked = await s.client.post(
             "/v1/responses",
             json={

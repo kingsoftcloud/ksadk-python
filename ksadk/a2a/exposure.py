@@ -70,7 +70,7 @@ def _resolve_exposure(spec: RemoteAgentSpec, framework: str) -> ResolvedExposure
         return "native"
     if spec.exposure == "native":
         raise ValueError("A2A_NATIVE_UNSUPPORTED")
-    return "expert_tool" if framework == "codex" else "dynamic_tool"
+    return "dynamic_tool"
 
 
 def compile_exposure_plan(

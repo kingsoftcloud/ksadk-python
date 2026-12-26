@@ -30,16 +30,18 @@ def _query(trusted, session_id):
     )
 
 
-async def require_idle_local_session(launch, session_id):
+async def require_idle_local_session(launch, session_id, *, legacy_resume=False):
     runtime = get_agent_kernel_runtime()
-    if not (
+    automatic = (
         runtime is not None
         and getattr(runtime.config, "local_interactions", False)
         and runtime.config.launch_context is launch
-    ):
+    )
+    if not automatic and not (legacy_resume and ingress.kernel_route_active()):
         return
     trusted = _context(launch, session_id, "compatibility-start", ("get_status",))
-    status = await runtime.kernel.status(_query(trusted, session_id), permit=trusted.permit)
+    kernel = runtime.kernel if automatic else ingress.get_agent_kernel()
+    status = await kernel.status(_query(trusted, session_id), permit=trusted.permit)
     if status.active_run_id is not None:
         raise HTTPException(
             409, detail="Submit or cancel the pending interaction before a new turn"

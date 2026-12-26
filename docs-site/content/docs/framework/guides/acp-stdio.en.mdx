@@ -1,0 +1,118 @@
+---
+title: "Local ACP stdio agent"
+description: "Run a selected local LangGraph project from an ACP client"
+---
+
+KsADK can act as an [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/initialization) agent. A local client starts the process and exchanges ACP v1 messages over standard input and output. This optional entry point opens no network listener. Use a source tree or build that includes it.
+
+## Start the agent
+
+Create an isolated environment in a trusted SDK checkout. The example targets Python 3.12 through 3.15 on macOS or Linux.
+
+```bash
+uv sync --extra acp
+uv run --no-sync python -P -m ksadk.acp --help
+```
+
+In the client's custom stdio agent configuration, use the absolute path to Python in this environment as the command. Pass the following arguments individually, substituting absolute directories. Review the project and its dependencies first. Imports and tools run with the local account's permissions.
+
+```text
+-P
+-m
+ksadk.acp
+/path/to/trusted-agent
+--workspace
+/path/to/workspace
+```
+
+The client's `session/new.cwd` must match the selected workspace. It defaults to the project directory when you omit `--workspace`. The startup project determines which code runs and the process working directory. Checking the workspace limits the client's session directory selection. Project code retains its own filesystem and network access.
+
+## Model-free example
+
+Save this `agent.py` in the project directory and send a text prompt from the client. This example uses a fixed sample without file writes or model calls.
+
+```python title="agent.py"
+from langchain_core.messages import AIMessage
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.types import interrupt
+
+
+def begin(state):
+    get_stream_writer()("Checking the sample…")
+    return {}
+
+
+def summarize(state):
+    result = interrupt({
+        "action_requests": [{"name": "summarize_rows", "args": {"rows": 12}}],
+        "review_configs": [{
+            "action_name": "summarize_rows",
+            "allowed_decisions": ["approve", "reject"],
+        }],
+    })
+    approved = result["decisions"][0]["type"] == "approve"
+    reply = "12 sample rows." if approved else "Skipped the summary."
+    return {"messages": [AIMessage(content=reply)]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("begin", begin)
+builder.add_node("summarize", summarize)
+builder.add_edge(START, "begin")
+builder.add_edge("begin", "summarize")
+builder.add_edge("summarize", END)
+root_agent = builder.compile()
+```
+
+Allow once to see `12 sample rows.` or reject once to see `Skipped the summary.`. Applications must honor rejections. Dismissing the permission request or sending `session/cancel` stops the turn. Side effects that already occurred remain in place.
+
+## Continue a conversation after restarting
+
+By default, sessions last for the current process. To continue a conversation after a restart, choose a dedicated local directory when launching the agent.
+
+```bash
+python -P -m ksadk.acp /path/to/trusted-agent --workspace /path/to/workspace \
+  --state-dir /path/to/private/acp-state
+```
+
+Use an absolute path with an existing parent. On first use, the agent creates a directory with mode `0700` or accepts an empty directory accessible only to the current account. This requires the SDK's automatic local SQLite checkpointer. Checkpoints may contain unencrypted prompts, replies and tool data. Keep them on a trusted local disk outside the project, shared folders and synced directories. Choose a fresh directory for incompatible graph state changes.
+
+1. Keep the `sessionId` returned by `session/new` and the client transcript.
+2. After a successful turn, send `session/close` on the original connection and wait for success, or exit the process. Use the same project, workspace and state directory on the new connection. Check for `agentCapabilities.sessionCapabilities.resume` in the handshake.
+3. Send [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup) with the original `sessionId`, the same `cwd` and an empty `mcpServers` array. The successful result is `{}`. Keep the existing transcript in the client. The next `session/prompt` uses the restored native context.
+
+Only one process can own a session at a time. An active owner causes error `-32600`. Unknown sessions, missing checkpoints and unfinished, cancelled or failed turns return `-32002` on resume. This includes a process lost while waiting for consent. Check any external effects before repeating an action. Each approval requires a fresh decision.
+
+### Reopen in a client with no transcript
+
+To replay earlier messages, enable recording from the first launch in a new private directory.
+
+```bash
+python -P -m ksadk.acp /path/to/project \
+  --state-dir /path/to/private/acp-with-history --save-history
+```
+
+Reconnect with the same project, workspace, directory and flags. Check that `agentCapabilities.loadSession` is `true`, then call `session/load` with the same parameters as `session/resume`. Start with an empty view and consume the ordered `session/update` notifications. Wait for a successful response `{}` before prompting. Discard partial replay on failure. Clients with a complete transcript can still use `session/resume` to avoid duplicate messages.
+
+This directory also stores plaintext user messages, public replies, permission previews, decisions and tool status updates shown to the client. It grows with the conversation. Fragments of an interrupted turn can remain on disk even when recovery is refused. Keep the directory private and out of version control. A directory containing only native checkpoints lacks these records. Use a new directory when changing the history setting.
+
+## Capabilities and limits
+
+| Method | Behavior |
+| --- | --- |
+| `initialize`, `session/new` | One handshake per process. Multiple isolated sessions are available for a local LangGraph project with native checkpoints. |
+| `session/resume` | Advertised and supported only with `--state-dir`. No prior messages are replayed. |
+| `session/load` | Requires both `--state-dir` and `--save-history`. Verifies the entire transcript and native checkpoint before replay. Never reissues permission requests, reuses consent or executes tools. |
+| `session/close` | Cancels outstanding work and releases the specified session. Other sessions remain available. Repeated closes return `{}`. Saved checkpoints are retained. If the stop cannot be confirmed, the request fails. Check the actual tool outcome before retrying. |
+| `session/prompt`, `session/update` | Text prompts only. One active prompt per session. Public model tokens stream with a stable `messageId`. Replaceable progress uses the completed snapshot. If a model fails after sending text, the agent marks the partial reply with `[Response interrupted.]`. A recovery answer gets a new ID. |
+| `session/request_permission` | Only complete, reviewable LangChain HITL requests offering approval and rejection are supported. One decision covers all actions in a request. Each request requires a fresh choice. A permission result indicates that the framework consumed the decision. |
+| `session/cancel` | Interrupts the current session and waits for the native terminal event. An unconfirmed stop returns an error to avoid continuing with uncertain state. |
+
+The agent holds back subgraph deltas. If the root graph selects a public child answer, the client receives that text once when the root completes. Internal model messages and answers inherited from a checkpoint without a new write stay out of the final reply.
+
+Approvals and tool executions have separate records. Only public executions on the root LangGraph `tools` channel report a tool name and status. Execution arguments, output and exception details stay local. The example above returns text directly, so it produces only a permission record. If the run ends without a tool result, the client sees `failed` with `outcome unconfirmed`. Check for side effects before retrying.
+
+Client-supplied MCP servers, file operations, terminals, multimedia, structured forms, hosted execution and `session/list` are unsupported. Unknown approvals cannot pass automatically. Check that your client can show action names and arguments. Redact project logs before writing them to standard error. Standard output carries protocol messages only.
+
+Runtime commands and pending approvals use temporary process storage. With `--state-dir` alone, the agent retains native graph checkpoints, ownership and completion markers. Projects remain responsible for their own data. A forced termination can leave temporary data behind.

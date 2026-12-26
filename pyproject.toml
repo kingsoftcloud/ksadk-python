@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ksadk"
-version = "0.8.10"
+version = "0.9.0"
 description = "KsADK Agent Runtime Platform - unified runtime, debugging, deployment and observability for AI agents"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -33,7 +33,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0,<3.0.0",
     "jsonschema>=4.0.0,<5.0.0",
-    # Teams cross-language canonical payload/signature encoding (RFC 8785).
+    # Canonical A2UI catalog payloads (RFC 8785).
     "rfc8785==0.1.4",
     "questionary>=2.0.0",
     # TUI 交互界面（prompt_toolkit 全屏布局 + rich 单次渲染依赖）
@@ -63,7 +63,7 @@ dependencies = [
     "kingsoftcloud-sdk-python>=1.5.8.94",
     "cryptography>=44.0.0",
     "websockets>=12.0,<16.0",
-    # Studio 的默认浏览器工具在干净安装中也必须能导入驱动。
+    # SDK 的浏览器工具在干净安装中也必须能导入驱动。
     # 浏览器可执行文件仍由本机 Chrome 或显式安装的 Chromium 提供。
     "playwright>=1.50.0",
     "qrcode>=7.4.0",
@@ -79,14 +79,15 @@ dependencies = [
     # ========= 附件处理（默认安装，hosted/local 统一能力） =========
     "pypdf>=6.0.0",
     "beautifulsoup4>=4.12.0",
-    "rapidocr-onnxruntime>=1.2.0",
-    "pillow>=11.0.0,<13.0.0",
+    "rapidocr-onnxruntime>=1.2.0; python_version < '3.13'",
+    "rapidocr>=3.10.1,<4; python_version >= '3.13'",
+    "onnxruntime>=1.20.1,<2; python_version >= '3.13'",
+    "pillow>=13.0.0,<14.0.0",
     # ========= 核心框架依赖 (默认安装) =========
-    # Studio 是基础产品入口；即使只使用 Codex/DSH Provider，启动时也会
-    # 枚举已有 ADK Agent。因此 google-adk 不能再只存在于可选 extra。
+    # 本地运行、框架检测和 ADK Runner 仍需默认安装。
     "google-adk>=1.34.0,<3.0.0",
-    # 非 Studio 默认 registry 仍提供 ManagedHarnessRuntimeAdapter，依赖 LangGraph。
-    # Studio Native 不导入此框架；兼容入口的本地持久化仍需 SQLite saver。
+    # LangChain 和 DeepAgents 使用 LangGraph 执行适配器。
+    # 本地持久化仍需 SQLite saver。
     "langgraph==1.2.15",
     "langgraph-checkpoint-sqlite>=2.0.0",
     # ========= 可观测性 (默认安装) =========
@@ -101,6 +102,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Opt-in local Agent Client Protocol stdio agent. No HTTP or WebSocket extras.
+acp = [
+    "agent-client-protocol==1.1.0; python_version < '3.16'",
+]
 # Google ADK 扩展 (基础安装已包含 google-adk；本 extra 增加生成/修复依赖)
 adk = [
     "litellm>=1.0.0; platform_system != 'Windows' or python_version < '3.13'",
@@ -166,11 +171,6 @@ kb = []
 skills = [
     "e2b>=2.15.3,<2.25.0",
 ]
-# Codex Runtime (goal-09): OpenAI 官方 openai-codex SDK,自带 pin 版 CLI 二进制。
-# 可选 extra,不进默认依赖(二进制几十 MB);缺依赖时 CodexRuntime 显式报错。
-codex = [
-    "openai-codex==0.154.0",
-]
 # Official AG-UI transport. Optional until Hosted UI selects it from bootstrap.
 agui = [
     "ag-ui-protocol==1.0.0",
@@ -199,7 +199,7 @@ dev = [
 ]
 # 全部依赖
 all = [
-    "ksadk[a2a,adk,agui,codex,langchain,langgraph,deepagents,kb,skills,tracing,judge,dev]",
+    "ksadk[a2a,acp,adk,agui,langchain,langgraph,deepagents,kb,skills,tracing,judge,dev]",
 ]
 
 [project.scripts]
@@ -214,10 +214,10 @@ Documentation = "https://kingsoftcloud.github.io/ksadk-python/"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["ksadk*", "ksadk_runtime_common*"]
-exclude = ["ksadk.server.web-ui*", "ksadk.studio.react-ui*"]
+exclude = ["ksadk.server.web-ui*", "ksadk.studio*"]
 
 [tool.setuptools.package-data]
-ksadk = ["_build_provenance.json", "a2ui/assets/*.json", "server/static/**/*", "studio/static/**/*", "kernel/sql/*.sql", "plugins/providers/bundles/**/*", "mcp_runtime/oauth/contract.json"]
+ksadk = ["_build_provenance.json", "a2ui/assets/*.json", "server/static/**/*", "kernel/sql/*.sql", "mcp_runtime/oauth/contract.json"]
 ksadk_runtime_common = ["schemas/*.json"]
 
 [tool.black]

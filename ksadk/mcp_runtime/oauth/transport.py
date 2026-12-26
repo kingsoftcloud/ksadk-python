@@ -2,8 +2,10 @@
 
 import asyncio
 import ipaddress
+import os
 import socket
 import ssl
+from contextlib import asynccontextmanager
 
 # ## 为什么是双库导入
 #
@@ -18,6 +20,10 @@ import ssl
 # `httpx2` / `httpcore2` 与旧版签名逐字兼容（`connect_tcp`、
 # `AsyncConnectionPool.__init__` 实测一致），所以只需换导入。
 from ksadk._mcp_compat import httpx_module
+
+from ._concurrency import ConcurrentReads, timed
+
+_tls_reads = ConcurrentReads()
 
 httpx = httpx_module()
 if httpx.__name__ == "httpx2":
@@ -62,7 +68,7 @@ class MCPNetworkBackend(httpcore.AsyncNetworkBackend):
 
 
 class MCPTransport(httpx.AsyncHTTPTransport):
-    def __init__(self, resource, *, allow_loopback=False):
+    def __init__(self, resource, *, allow_loopback=False, _tls=None):
         self.resource = httpx.URL(resource)
         local = allow_loopback and self.resource.host in {"localhost", "127.0.0.1", "::1"}
         if (
@@ -71,11 +77,16 @@ class MCPTransport(httpx.AsyncHTTPTransport):
             or self.resource.fragment
         ):
             raise httpx.ConnectError("MCP_UNTRUSTED_ENDPOINT")
-        super().__init__(trust_env=False, retries=0)
+        # HTTPX would otherwise load another CA bundle for the pool replaced below.
+        tls = _tls if _tls is not None else ssl.create_default_context()
+        super().__init__(verify=tls, trust_env=False, retries=0)
         self._pool = httpcore.AsyncConnectionPool(
-            ssl_context=ssl.create_default_context(),
+            ssl_context=tls,
             max_connections=4,
-            max_keepalive_connections=0,
+            # This pool is created and closed inside a single authorized
+            # session. Keep spare sockets for sequential POSTs alongside SSE.
+            max_keepalive_connections=2,
+            keepalive_expiry=5.0,
             retries=0,
             network_backend=MCPNetworkBackend(allow_loopback=local),
         )
@@ -83,7 +94,8 @@ class MCPTransport(httpx.AsyncHTTPTransport):
     async def handle_async_request(self, request):
         if request.url != self.resource:
             raise httpx.ConnectError("MCP_ENDPOINT_CHANGED")
-        response = await super().handle_async_request(request)
+        with timed("mcp_http_headers"):
+            response = await super().handle_async_request(request)
         if 300 <= response.status_code < 400:
             await response.aclose()
             raise httpx.ConnectError("MCP_REDIRECT_NOT_ALLOWED")
@@ -96,14 +108,22 @@ def http_client_factory(credential):
     # Only the authenticated Broker may enable loopback in the local lab.
     allow_loopback = credential.get("allow_loopback") is True
 
-    def factory(headers=None, timeout=None, auth=None):
-        return httpx.AsyncClient(
+    @asynccontextmanager
+    async def factory(headers=None, timeout=None, auth=None):
+        # CA loading can block the entire event loop. Share only overlapping
+        # loads of the same system trust store, never a client or an auth header.
+        trust = (os.getenv("SSL_CERT_FILE"), os.getenv("SSL_CERT_DIR"))
+        with timed("tls_context"):
+            tls = await _tls_reads.read(trust, lambda: asyncio.to_thread(ssl.create_default_context))
+        transport = MCPTransport(resource, allow_loopback=allow_loopback, _tls=tls)
+        async with httpx.AsyncClient(
             headers=headers,
             timeout=timeout,
             auth=auth,
             follow_redirects=False,
             trust_env=False,
-            transport=MCPTransport(resource, allow_loopback=allow_loopback),
-        )
+            transport=transport,
+        ) as client:
+            yield client
 
     return factory

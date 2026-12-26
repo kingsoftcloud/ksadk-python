@@ -15,7 +15,7 @@ def test_reviewed_web_manifest_survives_public_git_import(tmp_path):
     """A local-only ignored manifest cannot reproduce a public checkout."""
     root = SCRIPT_PATH.parents[1]
     (tmp_path / ".gitignore").write_bytes((root / ".gitignore").read_bytes())
-    vendor = tmp_path / "ksadk/studio/react-ui/vendor"
+    vendor = tmp_path / "scripts/web-assets"
     vendor.mkdir(parents=True)
     manifest = vendor / "ksadk-web-source.json"
     manifest.write_text('{}\n')
@@ -25,8 +25,8 @@ def test_reviewed_web_manifest_survives_public_git_import(tmp_path):
     tracked = set(subprocess.check_output(
         ["git", "ls-files", "-z"], cwd=tmp_path, text=True,
     ).split("\0"))
-    assert "ksadk/studio/react-ui/vendor/ksadk-web-source.json" in tracked
-    assert "ksadk/studio/react-ui/vendor/unreviewed-archive.tgz" not in tracked
+    assert "scripts/web-assets/ksadk-web-source.json" in tracked
+    assert "scripts/web-assets/unreviewed-archive.tgz" not in tracked
 
 
 def _load_module():
@@ -57,7 +57,6 @@ def test_export_plan_includes_public_preflight_contract_files():
         "ksadk/memory/scope_ids.py",
         "tests/memory/test_agent_user_scope_id.py",
         "tests/memory/test_memory_namespace_compat.py",
-        "contracts/plugin/v1/manifest.json",
         "contracts/conversation/v1/manifest.json",
         "contracts/scheduler/v1/manifest.json",
         ".github/BRANCH_PROTECTION.md",
@@ -74,18 +73,11 @@ def test_export_plan_includes_public_preflight_contract_files():
         "tests/test_public_secret_audit.py",
         "tests/packaging/test_reviewed_web_assets.py",
         "tests/compat/test_release_legacy_compat.py",
-        "tests/e2e/fixtures/codex-marketplace/.agents/plugins/marketplace.json",
-        "tests/e2e/fixtures/codex-marketplace/plugins/ksadk-bridge-e2e/skills/bridge-check/SKILL.md",
-        "tests/e2e/test_dsh_managed_toolchain_e2e.py",
-        "tests/fixtures/dsh-node-agent-provider/provider-host.mjs",
-        "tests/plugins/test_dsh_node_provider_e2e.py",
         "tests/events/fixtures/runtime_projection_golden.json",
         "tests/packaging/test_release_preflight.py",
         "tests/test_config_env_registry.py",
         "tests/runners/test_adapter_contract.py",
-        "ksadk/studio/react-ui/package.json",
-        "ksadk/studio/react-ui/package-lock.json",
-        "ksadk/studio/react-ui/vendor/ksadk-web-source.json",
+        "scripts/web-assets/ksadk-web-source.json",
     }
 
     assert required_paths <= set(plan.export_paths)
@@ -93,13 +85,14 @@ def test_export_plan_includes_public_preflight_contract_files():
 
 def test_export_plan_keeps_build_inputs_and_excludes_generated_assets():
     module = _load_module()
-    assert module.is_excluded("ksadk/studio/react-ui/src/App.tsx") is False
-    assert module.is_excluded("ksadk/studio/react-ui/package-lock.json") is False
+    assert module.is_excluded("ksadk/studio/api.py") is True
+    assert module.is_excluded("ksadk/studio/react-ui/package-lock.json") is True
     for path in ("ksadk/studio/static/index.html", "ksadk/server/static/assets/app.js",
                  "ksadk/studio/react-ui/node_modules/react/index.js"):
         assert module.is_excluded(path) is True
     plan = module.build_export_plan(Path(__file__).resolve().parents[1])
-    assert not any(p.startswith(("ksadk/server/static/", "ksadk/studio/static/"))
+    assert "ksadk/cli/cmd_studio.py" in plan.export_paths
+    assert not any(p.startswith(("ksadk/server/static/", "ksadk/studio/", "tests/studio_fixtures/"))
                    for p in plan.export_paths)
 
 
@@ -142,16 +135,11 @@ def test_export_contains_ci_tests_and_their_local_imports():
     assert not missing_imports, f"test imports excluded: {sorted(missing_imports)}"
 
 
-def test_export_keeps_native_recovery_and_shared_test_fixtures():
+def test_export_keeps_postgres_and_shared_test_fixtures():
     module = _load_module()
     exported = set(module.build_export_plan(SCRIPT_PATH.parents[1]).export_paths)
     required = {
-        "tests/harness/native/test_partial_summary_process.py",
-        "tests/harness/native/test_summary_recovery_process.py",
-        "tests/harness/native/test_compaction_reserve_process_recovery.py",
-        "tests/harness/native/partial_summary_process_fixture.py",
-        "tests/harness/native/summary_recovery_process_fixture.py",
-        "tests/harness/native/compaction_reserve_process_fixture.py",
+        "tests/server/postgres_fixtures.py",
         "tests/a2a/fixtures/remote_agent/v1/a2a_stream_tool_terminal.jsonl",
         "tests/fixtures/adk_two_llm_outputs.json",
     }
@@ -210,10 +198,6 @@ def test_public_export_keeps_new_protocol_regressions_and_local_fixtures():
         "tests/test_mcp_oauth_declarations.py",
         "tests/test_mcp_oauth_documented_graph.py",
         "tests/fixtures/local_oauth_provider.py",
-        "tests/codex/fake_app_server.py",
-        "tests/codex/test_managed_process_recovery.py",
-        "tests/codex/managed_recovery_process.py",
-        "tests/codex/test_managed_checkpoint_real.py",
         "tests/events/adapters/test_adk.py",
         "tests/a2a/test_control_plane.py",
         "tests/a2a/test_workload_token_public_compat.py",

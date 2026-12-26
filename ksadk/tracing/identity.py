@@ -79,27 +79,6 @@ def runtime_user_id(
     return invocation_user_id(invocation) if invocation is not None else ""
 
 
-# A Studio PluginHost call crosses a provider interface that only accepts the
-# storage user. Keep the marker out of public request metadata and limit it to
-# the originating turn, even if the plugin starts another agent.
-_storage_only_turn: ContextVar[tuple[str, str, str] | None] = ContextVar(
-    "ksadk_storage_only_turn", default=None
-)
-
-
-@contextmanager
-def storage_only_turn(session_id: str, invocation_id: str, owner: str) -> Iterator[None]:
-    token = _storage_only_turn.set((session_id, invocation_id, owner))
-    try:
-        yield
-    finally:
-        _storage_only_turn.reset(token)
-
-
-def is_storage_only_turn(session_id: str | None, invocation_id: str | None, owner: str) -> bool:
-    return _storage_only_turn.get() == (session_id, invocation_id, owner)
-
-
 # A bare RuntimeAdapter start has no platform context. Keep the trace projection
 # separate so adding observability cannot change native session bindings or auth.
 _runtime_identity: ContextVar[tuple[PlatformInvocationContext | None, TraceIdentity] | None] = (

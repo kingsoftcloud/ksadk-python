@@ -24,6 +24,7 @@ __all__ = [
     "httpx_module",
     "mcp_version",
     "read_timeout_seconds",
+    "sse_transport",
     "streamable_http",
     "field",
     "list_tools_page",
@@ -281,6 +282,48 @@ def streamable_http(
         )
 
     return _normalize(streamable_http_client(url, http_client=client))  # type: ignore[arg-type]
+
+
+def sse_transport(
+    url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    http_client: object | None = None,
+    httpx_client_factory: object | None = None,
+    timeout: float | None = None,
+    sse_read_timeout: float | None = None,
+):
+    """兼容 mcp 1.x / 2.x 的旧式 SSE (GET /sse + POST /message) 传输，统一返回 ``(read, write)``。"""
+    if not url:
+        raise ValueError("url 不能为空")
+
+    import inspect
+
+    from mcp.client.sse import sse_client
+
+    params = inspect.signature(sse_client).parameters
+    kwargs: dict[str, object] = {}
+    if "http_client" in params:
+        client = http_client
+        if client is None and httpx_client_factory is not None:
+            client = httpx_client_factory(headers=headers, timeout=timeout)  # type: ignore[operator]
+        if client is None:
+            client = httpx_module().AsyncClient(
+                headers=headers or {},
+                **({"timeout": timeout} if timeout is not None else {}),
+            )
+        kwargs["http_client"] = client
+    else:
+        if "headers" in params and headers:
+            kwargs["headers"] = headers
+        if "httpx_client_factory" in params and httpx_client_factory is not None:
+            kwargs["httpx_client_factory"] = httpx_client_factory
+        if "timeout" in params and timeout is not None:
+            kwargs["timeout"] = timeout
+        if "sse_read_timeout" in params and sse_read_timeout is not None:
+            kwargs["sse_read_timeout"] = sse_read_timeout
+
+    return _normalize(sse_client(url, **kwargs))  # type: ignore[arg-type]
 
 
 @contextlib.asynccontextmanager

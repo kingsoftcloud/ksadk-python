@@ -399,6 +399,10 @@ class AGUIProjectionMixin:
                 thread_id=wire.thread_id,
                 run_id=wire.run_id,
                 outcome=RunFinishedSuccessOutcome(),
+                **({
+                    "metadata": {"response_id": wire.feedback_response_id},
+                    "Metadata": {"response_id": wire.feedback_response_id},
+                } if wire.feedback_response_id and wire.text_content.strip() else {}),
             )
 
     @staticmethod

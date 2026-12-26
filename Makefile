@@ -1,7 +1,7 @@
 # AgentEngine Makefile
 # 用于同步 KsADK Web static 和管理项目
 
-.PHONY: public-release-version-gate public-preflight-publish help install clean clean-cache clean-dist clean-static clean-offline dev test publish publish-test public-status public-init-worktree public-worktree-status public-sync-check public-secret-audit public-audit public-version-gate docs-site-build docs-site-dev public-test public-build-check public-build-alias-check release-preflight release-candidate-gate public-preflight public-publish-check public-release-approval-check public-publish-gate public-release-tag public-review public-sync-ksadk-web-static open-source-audit-dist open-source-audit-alias-dist openclaw-build openclaw-push openclaw-size hermes-build hermes-push hermes-size sync-ksadk-web-static verify-ksadk-web-static verify-ksadk-web-wheel-static build-studio-static sync-hosted-ui build-frontend build-webui sync-static webui build-wheel build-all clean-frontend print-build-provenance kernel-canary-build kernel-canary-push kernel-canary-deploy kernel-canary-matrix kernel-canary-status kernel-canary-delete
+.PHONY: public-release-version-gate public-preflight-publish help install clean clean-cache clean-dist clean-static clean-offline dev test publish publish-test public-status public-init-worktree public-worktree-status public-sync-check public-secret-audit public-audit public-version-gate docs-site-build docs-site-dev public-test public-build-check public-build-alias-check release-preflight release-candidate-gate public-preflight public-publish-check public-release-approval-check public-publish-gate public-release-tag public-review public-sync-ksadk-web-static open-source-audit-dist open-source-audit-alias-dist openclaw-build openclaw-push openclaw-size hermes-build hermes-push hermes-size sync-ksadk-web-static verify-ksadk-web-static verify-ksadk-web-wheel-static sync-hosted-ui build-frontend build-webui sync-static webui build-wheel build-all clean-frontend print-build-provenance kernel-canary-build kernel-canary-push kernel-canary-deploy kernel-canary-matrix kernel-canary-status kernel-canary-delete
 
 KERNEL_CANARY_NAMESPACE ?= agent-kernel
 # Kernel runtime drills must run beside real Agent workloads in the preprod
@@ -29,8 +29,7 @@ help:
 	@echo "  \033[1;32mWeb UI 构建:\033[0m"
 	@echo "    make sync-ksadk-web-static"
 	@echo "                         从 @kingsoftcloud/ksadk-web npm 包同步 static"
-	@echo "    make build-frontend 准备 ksadk-web 与 React Studio static"
-	@echo "    make build-studio-static 编译 React Studio static"
+	@echo "    make build-frontend 准备并校验 ksadk-web 聊天页面"
 	@echo "    make kernel-canary-push   构建并推送当前合同 PG canary 镜像"
 	@echo "    make kernel-canary-deploy 使用外部云 PostgreSQL 部署隔离验证 runtime"
 	@echo "    make kernel-canary-matrix 执行托管 PG/Pod kill/fencing/rollback 并自动清理"
@@ -53,8 +52,8 @@ help:
 	@echo "    make public-version-gate  版本号门禁(防降版/重复发版,对比 PyPI 已发版本)"
 	@echo "    make public-init-worktree 初始化/校验 .worktrees/public-main"
 	@echo "    make public-preflight     GitHub/PyPI/Release 前必须通过的本地门禁"
-	@echo "    make release-preflight  Release 兼容/原生宿主/浏览器/制品门禁"
-	@echo "    make release-candidate-gate  绑定 npm/镜像/预发 E2E 的最终门禁"
+	@echo "    make release-preflight  检查兼容性、自定义 Agent 和制品安装"
+	@echo "    make release-candidate-gate  仅用于含 Studio 的跨仓联合交付"
 	@echo "    make public-publish-gate  PyPI/GitHub Release 写操作前的审批门禁"
 	@echo "    make public-release-tag V=x.y.z  创建公开 release 留痕 tag"
 	@echo "    make public-review        公开候选审核入口"
@@ -181,20 +180,6 @@ kernel-canary-status:
 kernel-canary-delete:
 	$(KERNEL_CANARY_KUBECTL) delete namespace $(KERNEL_CANARY_NAMESPACE) --ignore-not-found --wait=true --timeout=180s
 
-studio-react-install-browser:
-	uv run playwright install chromium
-
-studio-react-test: build-studio-static
-	@set -e; if [ -f "ksadk/studio/react-ui/package.json" ]; then \
-		npm --prefix ksadk/studio/react-ui test; \
-		npm --prefix ksadk/studio/react-ui run test:ui; \
-		(cd ksadk/studio/react-ui && npx tsc --noEmit); \
-		npm --prefix ksadk/studio/react-ui run build; \
-	else \
-		echo "React Studio source is not part of this public candidate; testing reviewed compiled assets"; \
-		test -f "ksadk/studio/static/index.html"; \
-	fi
-
 # MCP 兼容性：在临时 venv 里跑 mcp 1.26 / 2.3 双版本
 test-mcp-compat:
 	@for v in 1.26.0 2.3.0; do \
@@ -279,7 +264,7 @@ subprocess.run(['sed', '-i', '', f's/^version = \".*\"/version = \"{new_v}\"/', 
 check-build-deps:
 	@python -c "import build" 2>/dev/null || (echo "📦 安装构建依赖..." && pip install build twine)
 
-build: check-build-deps sync-ksadk-web-static build-studio-static
+build: check-build-deps sync-ksadk-web-static
 	@$(MAKE) --no-print-directory verify-ksadk-web-static
 	@echo "📦 构建 Python 包 v$(VERSION)..."
 	@python scripts/write_build_provenance.py
@@ -294,7 +279,7 @@ build: check-build-deps sync-ksadk-web-static build-studio-static
 	@ls -la dist/
 
 # 仅构建 Python 包（跳过 npm 同步，使用现有静态文件）
-build-only: check-build-deps build-studio-static
+build-only: check-build-deps
 	@$(MAKE) --no-print-directory verify-ksadk-web-static
 	@echo "📦 构建 Python 包 v$(VERSION)（使用已同步 Web static）..."
 	@if [ ! -f "ksadk/server/static/index.html" ]; then \
@@ -389,14 +374,14 @@ PUBLIC_DOCS_URL ?= https://kingsoftcloud.github.io/ksadk-python/
 PUBLIC_PYPI_PROJECT ?= ksadk
 PUBLIC_ALIAS_PYPI_PROJECT ?= agentengine-sdk-python
 PUBLIC_RELEASE_TAG ?= v$(V)
-PUBLIC_TEST_TARGETS ?= tests/test_check_release_version.py tests/test_public_release_positioning.py tests/test_docs_site_output_audit.py tests/test_config_env_registry.py tests/test_managed_runtime_builder.py tests/test_managed_runtime_resolution.py tests/cli/test_cmd_create_codex.py tests/runners/test_adapter_contract.py tests/test_deploy_env_forward.py tests/server/test_historical_agent_approval_and_blocks.py
+PUBLIC_TEST_TARGETS ?= tests/test_check_release_version.py tests/test_public_release_positioning.py tests/test_docs_site_output_audit.py tests/test_config_env_registry.py tests/test_custom_agent_boundary.py tests/test_deepagents_integration.py tests/runners/test_langchain_hitl_langgraph.py tests/runners/test_adapter_contract.py tests/test_deploy_env_forward.py tests/server/test_historical_agent_approval_and_blocks.py
 PUBLIC_TEST_TARGETS += tests/a2a/test_public_imports.py
 PUBLIC_TEST_TARGETS += tests/test_cloud_headers.py
 PUBLIC_TEST_TARGETS += tests/test_code_builder_build_info.py tests/test_mcp_code_package.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_console_cli.py tests/test_mcp_console_client.py tests/test_client_mcp_payloads.py
 PUBLIC_TEST_TARGETS += tests/test_runtime_common_memory_backend.py
 PUBLIC_TEST_TARGETS += tests/cli/test_a2a_register_hosted.py
-PUBLIC_TEST_TARGETS += tests/cli/test_web_tracing.py tests/runtime/test_harness_service_runtime.py
+PUBLIC_TEST_TARGETS += tests/cli/test_web_tracing.py
 PUBLIC_TEST_TARGETS += tests/server/test_runtime_tracing_bootstrap.py tests/test_mcp_detector_entry.py tests/test_tracing_session_identity.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_tunnel.py tests/test_langgraph_tunnel.py
 PUBLIC_TEST_TARGETS += tests/test_tunnel_peers.py tests/test_tunnel_scaling.py tests/test_tunnel_peer_keys.py
@@ -410,14 +395,18 @@ PUBLIC_TEST_TARGETS += tests/a2ui/test_official_wire.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_public_run_cancellation.py
 PUBLIC_TEST_TARGETS += tests/agui/test_interaction_rejection_subscription.py
 PUBLIC_TEST_TARGETS += tests/agui/test_local_approval_recovery.py
+PUBLIC_TEST_TARGETS += tests/cli/test_cmd_studio.py tests/acp tests/agui/test_attachment_input.py tests/agui/test_langgraph_chat_input.py
 PUBLIC_TEST_TARGETS += tests/agui/test_terminal_outcomes.py
+PUBLIC_TEST_TARGETS += tests/agui/test_hosted_admission.py tests/kernel/test_agui_feedback.py
 PUBLIC_TEST_TARGETS += tests/agui/test_text_snapshot_projection.py
-PUBLIC_TEST_TARGETS += tests/conversations/test_plan_projection.py
+PUBLIC_TEST_TARGETS += tests/conversations/test_plan_projection.py tests/conversations/test_attachment_ownership.py
 PUBLIC_TEST_TARGETS += tests/interaction/test_provider_dispatch.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_approval_continuation.py
 PUBLIC_TEST_TARGETS += tests/kernel/test_contracts.py
+PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_child_checkpoint_resume.py
 PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_explicit_answer_contract.py
-PUBLIC_TEST_TARGETS += tests/test_shared_web_resume.py
+PUBLIC_TEST_TARGETS += tests/server/test_approval_terminal_resume.py tests/test_runtime_resume_receipt_idempotency.py
+PUBLIC_TEST_TARGETS += tests/test_runtime_resume_side_effect_ledger.py tests/test_runtime_persistence_resume_idempotency.py
 PUBLIC_TEST_TARGETS += tests/agui/test_protocol_contract.py
 PUBLIC_TEST_TARGETS += tests/agui/test_agent_block_projection.py
 PUBLIC_TEST_TARGETS += tests/agui/test_reasoning_snapshot_projection.py
@@ -430,7 +419,7 @@ PUBLIC_TEST_TARGETS += tests/runners/test_langgraph_model_context.py::test_text_
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_catalog.py tests/test_mcp_oauth_extension.py tests/test_mcp_oauth_transport.py
 PUBLIC_TEST_TARGETS += tests/test_mcp_oauth_documented_graph.py
 PUBLIC_TEST_TARGETS += tests/a2a/test_workload_token_public_compat.py
-PUBLIC_TEST_TARGETS += tests/a2a/test_langgraph_trigger_backpressure.py tests/a2a/test_langgraph_tool_runtime.py tests/codex/test_a2a_runtime.py
+PUBLIC_TEST_TARGETS += tests/a2a/test_langgraph_trigger_backpressure.py tests/a2a/test_langgraph_tool_runtime.py
 PUBLIC_TEST_TARGETS += tests/runners/test_adk_a2a_stream_review.py
 PUBLIC_TEST_TARGETS += tests/events/adapters/test_adk.py
 PUBLIC_TEST_TARGETS += tests/agui/test_foreground_local_interactions.py
@@ -546,21 +535,21 @@ docs-site-dev:
 		echo "⚠️  docs-site 不存在，无法启动 Fumadocs dev server"; \
 	fi
 
-public-test: sync-ksadk-web-static build-studio-static
+public-test: sync-ksadk-web-static
 	@echo "==> test"
-	@# The compatibility gates exercise Managed engines and Codex A2A transport.
-	@# Native cold-install tests separately reject all agent-framework imports.
-	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a --extra codex
+	@# Exercise custom Agent runtimes and A2A transport.
+	@# Cold installs must work without the standalone desktop app.
+	@uv sync --extra dev --extra adk --extra tracing --extra langgraph --extra skills --extra agui --extra a2a --extra acp --extra deepagents
 	@uv run --no-sync pytest $(PUBLIC_TEST_TARGETS)
 
 public-sync-ksadk-web-static: sync-ksadk-web-static
 
-public-build-check: clean-dist sync-ksadk-web-static build-studio-static
+public-build-check: clean-dist sync-ksadk-web-static
 	@echo "==> build and twine check"
 	@uv run python scripts/write_build_provenance.py
 	@uv build
 	@$(MAKE) verify-ksadk-web-wheel-static
-	@uv run pytest tests/test_runtime_common_packaging.py tests/packaging/test_teams_distribution.py -q
+	@uv run --extra dev pytest tests/test_runtime_common_packaging.py tests/packaging/test_custom_agent_distribution.py -q
 	@uv run --extra dev python -m twine check dist/*
 	@$(MAKE) open-source-audit-dist
 
@@ -596,7 +585,7 @@ public-version-gate:
 	uv run python scripts/check_release_version.py --mode "$(PUBLIC_PREFLIGHT_MODE)"
 
 release-preflight: public-build-check
-	@echo "==> Release compatibility, native host, browser, and artifact preflight"
+	@echo "==> Release compatibility, custom Agent and artifact preflight"
 	@uv run --extra all python scripts/release_preflight.py --dist-dir dist $(RELEASE_PREFLIGHT_FLAGS)
 
 RELEASE_FINAL_COMMIT ?= $(shell git rev-parse HEAD)
@@ -620,7 +609,7 @@ public-preflight: public-version-gate public-audit sync-ksadk-web-static public-
 
 # Lightweight preflight for the PyPI publish workflow.  The publish job runs
 # independently of documentation deployment in pages.yml. The heavy
-# Release native/browser E2E gates are already enforced by the
+# Release custom Agent E2E gates are already enforced by the
 # pull-request release-check workflow before merge.  Re-running the release gate here
 # doubles the work and stalls on the shared CI runner.  So the publish
 # preflight mirrors the 0.8.2 shape: version + audit + ksadk-web sync + test
@@ -641,15 +630,8 @@ public-publish-check:
 	fi
 
 public-release-approval-check:
-	@echo "==> release approval record check"
-	@if [ -z "$${KSADK_APPROVED_SOURCE_COMMIT:-}" ]; then \
-		echo "❌ KSADK_APPROVED_SOURCE_COMMIT is required before external release writes"; \
-		echo "   Set it to the reviewed source commit recorded in docs/maintainer-approval-record.md"; \
-		exit 1; \
-	fi
-	@uv run python scripts/check_approval_record.py \
-		--approval-record "$${KSADK_RELEASE_APPROVAL_RECORD:-docs/maintainer-approval-record.md}" \
-		--expected-current-commit "$$KSADK_APPROVED_SOURCE_COMMIT"
+	@test -n "$$RUNNER_TEMP" || { echo "GitHub runner required for release verification"; exit 1; }
+	@python3 scripts/resolve_release_approval.py --output-dir "$$RUNNER_TEMP/ksadk-release-approval"
 
 public-publish-gate: public-release-approval-check
 	@echo "✅ public publish gate passed"
@@ -782,9 +764,7 @@ openclaw-build openclaw-push openclaw-size hermes-build hermes-push hermes-size:
 # ============================================================
 
 STATIC_DIR := ksadk/server/static
-STUDIO_REACT_DIR := ksadk/studio/react-ui
-STUDIO_STATIC_DIR := ksadk/studio/static
-# One reviewed source manifest pins the library and both application bundles.
+# One reviewed source manifest pins the library and the embedded chat bundle.
 ifndef KSADK_WEB_VERSION
 KSADK_WEB_VERSION := $(shell python3 scripts/reviewed_web_assets.py identity --field package_version)
 endif
@@ -799,7 +779,7 @@ KSADK_WEB_REGISTRY ?= https://registry.npmjs.org
 KSADK_WEB_NPM := npm --registry="$(KSADK_WEB_REGISTRY)"
 
 # Default builds keep the reviewed source checks. An explicit local npm tarball
-# selects a development build for both applications without changing that pin.
+# selects a development build for embedded chat without changing that pin.
 sync-ksadk-web-static:
 	@python3 scripts/reviewed_web_assets.py sync --expected-version "$(KSADK_WEB_VERSION)" $(if $(KSADK_WEB_TARBALL),--artifact "$(KSADK_WEB_TARBALL)")
 
@@ -809,32 +789,10 @@ verify-ksadk-web-static:
 verify-ksadk-web-wheel-static:
 	@python3 scripts/reviewed_web_assets.py verify --expected-version "$(KSADK_WEB_VERSION)" --wheel "$$(ls dist/ksadk-*.whl)"
 
-build-studio-static:
-	@python3 scripts/reviewed_web_assets.py check-archive --expected-version "$(KSADK_WEB_VERSION)" $(if $(KSADK_WEB_TARBALL),--artifact "$(KSADK_WEB_TARBALL)") >/dev/null
-	@if [ -f "$(STUDIO_REACT_DIR)/package.json" ]; then \
-		set -eu; \
-		echo "Build React Studio static assets from $(STUDIO_REACT_DIR)"; \
-		$(KSADK_WEB_NPM) --prefix "$(STUDIO_REACT_DIR)" ci; \
-		if [ -n "$(KSADK_WEB_TARBALL)" ]; then \
-			WEB_TARBALL_PATH="$(KSADK_WEB_TARBALL)"; \
-			case "$$WEB_TARBALL_PATH" in /*) ;; *) WEB_TARBALL_PATH="$(CURDIR)/$$WEB_TARBALL_PATH" ;; esac; \
-			test -f "$$WEB_TARBALL_PATH" || { echo "ERROR: KSADK_WEB_TARBALL does not exist: $$WEB_TARBALL_PATH" >&2; exit 1; }; \
-			export KSADK_WEB_TARBALL="$$WEB_TARBALL_PATH"; \
-			echo "Install Studio dependencies with the local KsADK Web tarball: $$WEB_TARBALL_PATH"; \
-			$(KSADK_WEB_NPM) --prefix "$(STUDIO_REACT_DIR)" install --no-save --ignore-scripts "$$WEB_TARBALL_PATH"; \
-		fi; \
-		npm --prefix "$(STUDIO_REACT_DIR)" run build; \
-		python3 scripts/reviewed_web_assets.py stamp-studio; \
-	else \
-		echo "React Studio source is intentionally absent; using reviewed compiled assets from $(STUDIO_STATIC_DIR)"; \
-	fi
-	@test -f "$(STUDIO_STATIC_DIR)/index.html" || (echo "ERROR: Studio static index.html missing after build" && exit 1)
-	@test -n "$$(find "$(STUDIO_STATIC_DIR)/assets" -type f -print -quit 2>/dev/null)" || (echo "ERROR: Studio compiled assets are missing" && exit 1)
-
 sync-hosted-ui: sync-ksadk-web-static
 	@echo "sync-hosted-ui is deprecated; static assets now come from $(KSADK_WEB_PACKAGE)."
 
-build-frontend: sync-ksadk-web-static build-studio-static
+build-frontend: sync-ksadk-web-static
 	@$(MAKE) --no-print-directory verify-ksadk-web-static
 	@echo "Frontend static assets prepared for packaging"
 
@@ -849,7 +807,7 @@ build-all: build-wheel
 	@echo "Build complete. Wheel is in dist/"
 
 clean-frontend:
-	rm -rf $(STATIC_DIR) $(STUDIO_STATIC_DIR)
+	rm -rf $(STATIC_DIR)
 
 # ============================================================
 # 清理
@@ -871,7 +829,7 @@ clean-cache:
 
 clean-static:
 	@echo "🧹 清理静态文件..."
-	rm -rf $(STATIC_DIR)/* $(STUDIO_STATIC_DIR)
+	rm -rf $(STATIC_DIR)/*
 	@echo "✅ 清理完成"
 
 clean-offline:

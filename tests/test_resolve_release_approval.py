@@ -12,11 +12,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CURRENT_VERSION = tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']['version']
-CURRENT_PR_NUMBER = 132
+CURRENT_PR_NUMBER = 140
 HEAD, MERGE, RUNTIME, TREE = (letter * 40 for letter in 'abcd')
-ROLES = ['Maintainer', 'Security reviewer', 'Release owner']
 CHECKS = ['test', 'scan', 'artifacts']
-LIMITATIONS = ['hosted-ui-cancel-notice', 'studio-npm-audit-20261202']
 
 
 @pytest.fixture
@@ -29,19 +27,15 @@ def module(monkeypatch):
 
 
 def policy():
-    return dict(schema_version=1, repository='kingsoftcloud/ksadk-python', version=CURRENT_VERSION,
+    return dict(schema_version=2, repository='kingsoftcloud/ksadk-python', version=CURRENT_VERSION,
                 pull_request=127, runtime_source=RUNTIME,
-                required_checks=CHECKS.copy(), required_limitations=LIMITATIONS.copy())
+                required_checks=CHECKS.copy())
 
 
-def comment(actor='reviewer', roles=None, decision='Approved', **changes):
-    body = dict(version=CURRENT_VERSION, head_sha=HEAD, roles=roles or ROLES.copy(),
-                decision=decision, accepted_limitations=LIMITATIONS.copy())
-    body.update(changes)
-    return dict(id=1, user=dict(login=actor, type='User'),
-                updated_at='2026-12-02T01:00:00Z',
-                html_url='https://github.com/kingsoftcloud/ksadk-python/pull/127#issuecomment-1',
-                body='<!-- ksadk-release-signoff:v1 -->\n```json\n'+json.dumps(body)+'\n```')
+def review(actor='reviewer', state='APPROVED', commit_id=HEAD, kind='User'):
+    return dict(id=1, user=dict(login=actor, type=kind), state=state, commit_id=commit_id,
+                submitted_at='2026-12-02T01:00:00Z', html_url='https://example.test/review/1',
+                body='private review text')
 
 
 class API:
@@ -51,7 +45,7 @@ class API:
         self.pr = dict(merged=True, state='closed', merge_commit_sha=MERGE,
                        base=dict(ref='main', repo=repo), head=dict(sha=HEAD, repo=repo),
                        user=dict(login='author'))
-        self.comments = [comment()]
+        self.reviews = [review()]
         self.checks = [dict(name=name, status='completed', conclusion='success',
                             app=dict(slug='github-actions'), html_url='https://example.test/check')
                        for name in CHECKS]
@@ -74,31 +68,26 @@ class API:
 
     def pages(self, path, key=None):
         self.paths.append(path)
-        return copy.deepcopy(self.checks if key else self.comments)
+        if path == f'/pulls/{self.number}/reviews' and key is None:
+            return copy.deepcopy(self.reviews)
+        if path == f'/commits/{HEAD}/check-runs?filter=latest' and key == 'check_runs':
+            return copy.deepcopy(self.checks)
+        raise AssertionError(path)
 
 
-def test_merged_release_resolves_real_roles_and_preserves_original_validator(module, tmp_path):
+@pytest.mark.parametrize('permission', ['write', 'maintain', 'admin'])
+def test_native_approval_alone_is_sufficient_and_bodies_are_not_archived(module, permission):
     api = API()
+    api.permission = permission
     evidence = module.resolve(policy(), MERGE, api)
-    assert evidence['head_sha'] == HEAD and evidence['release_sha'] == MERGE
-    assert all(v['actor'] == 'reviewer' for v in evidence['signoffs'].values())
-    text = (ROOT / 'docs/maintainer-approval-record.md').read_text()
-    generated = tmp_path / 'approval.md'
-    generated.write_text(module.effective_record(text, evidence))
-    checks = module.validate_approval_record(generated, version=CURRENT_VERSION, expected_current_commit=MERGE)
-    assert checks and all(c.ok for c in checks)
-    assert '## Historical 0.8.8 Record' in generated.read_text()
-    assert 'Pending | Pending | Pending' in text  # Never edit the checked-in record.
-    assert 'comment_url' in json.dumps(evidence)
-    assert 'body_sha256' in json.dumps(evidence)
-
-
-def test_separate_role_holders_are_supported(module):
-    api = API()
-    api.comments = [comment('maintainer', ROLES[:1]), comment('security', ROLES[1:])]
-    result = module.resolve(policy(), MERGE, api)
-    assert result['signoffs']['Maintainer']['actor'] == 'maintainer'
-    assert result['signoffs']['Security reviewer']['actor'] == 'security'
+    assert evidence['approval']['reviewer'] == 'reviewer'
+    assert evidence['approval']['commit_id'] == HEAD
+    assert evidence['release_sha'] == MERGE
+    assert evidence['tree_sha'] == TREE
+    assert evidence['runtime_source'] == RUNTIME
+    assert {run['name'] for run in evidence['checks']} == set(CHECKS)
+    assert 'private review text' not in json.dumps(evidence)
+    assert not any('/issues/' in path for path in api.paths)
 
 
 @pytest.mark.parametrize('change,reason', [
@@ -159,99 +148,49 @@ def test_checks_cannot_be_missing_running_or_spoofed(module, kind):
         module.resolve(policy(), MERGE, api)
 
 
-@pytest.mark.parametrize('kind', ['none', 'author', 'bot', 'read', 'triage', 'old-head', 'old-version'])
-def test_only_current_real_non_author_write_signoffs_count(module, kind):
+@pytest.mark.parametrize('reviews', [
+    [], [review('AUTHOR')], [review(kind='Bot')], [dict(review(), user=None)],
+    [review(commit_id='e' * 40)], [review(state='COMMENTED')], [review(state='PENDING')],
+    [review(state='DISMISSED')], [review(), review('Reviewer', 'CHANGES_REQUESTED')],
+    [review(), review('reviewer', 'DISMISSED')], [review(), review(commit_id='e' * 40)],
+])
+def test_missing_or_stale_review_blocks_publication(module, reviews):
     api = API()
-    if kind == 'none':
-        api.comments.clear()
-    elif kind == 'author':
-        api.comments = [comment('Author')]
-    elif kind == 'bot':
-        api.comments[0]['user']['type'] = 'Bot'
-    elif kind in {'read', 'triage'}:
-        api.permission = kind
-    elif kind == 'old-head':
-        api.comments = [comment(head_sha='e'*40)]
-    else:
-        api.comments = [comment(version='0.8.8')]
-    with pytest.raises(ValueError, match='Missing real sign-off'):
+    api.reviews = reviews
+    with pytest.raises(ValueError, match='independent GitHub approval'):
         module.resolve(policy(), MERGE, api)
 
 
-@pytest.mark.parametrize('accepted', [[], LIMITATIONS[:1], None, 'accepted'])
-def test_security_and_ui_dispositions_are_explicit(module, accepted):
+@pytest.mark.parametrize('permission', ['none', 'read', 'triage'])
+def test_only_reviewers_with_write_access_can_approve(module, permission):
     api = API()
-    api.comments = [comment(accepted_limitations=accepted)]
-    with pytest.raises(ValueError, match='limitations|disposition'):
+    api.permission = permission
+    with pytest.raises(ValueError, match='independent GitHub approval'):
         module.resolve(policy(), MERGE, api)
 
 
-@pytest.mark.parametrize('decision', ['Rejected', 'Withdrawn'])
-def test_later_withdrawal_or_rejection_overrides_previous_approval(module, decision):
+def test_latest_review_decision_ignores_plain_comments_and_is_reread(module):
     api = API()
-    later = comment(decision=decision)
-    later.update(id=2, updated_at='2026-12-02T02:00:00Z')
-    api.comments.append(later)
-    with pytest.raises(ValueError, match='rejected or withdrawn'):
+    api.reviews = [review(state='CHANGES_REQUESTED'), review(), review(state='COMMENTED')]
+    assert module.resolve(policy(), MERGE, api)['approval']['reviewer'] == 'reviewer'
+    api.reviews.clear()
+    with pytest.raises(ValueError, match='independent GitHub approval'):
         module.resolve(policy(), MERGE, api)
 
 
-def test_edited_old_comment_cannot_hide_a_newer_withdrawal(module):
-    api = API()
-    api.comments = [comment(decision='Withdrawn'), comment()]
-    api.comments[0]['updated_at'] = '2026-12-02T03:00:00Z'
-    api.comments[1]['id'] = 2
-    with pytest.raises(ValueError, match='withdrawn'):
-        module.resolve(policy(), MERGE, api)
-
-
-def test_reviewer_can_explicitly_reapprove_after_own_withdrawal(module):
-    api = API()
-    api.comments.insert(0, comment(decision='Withdrawn'))
-    api.comments[1].update(id=2, updated_at='2026-12-02T04:00:00Z')
-    assert module.resolve(policy(), MERGE, api)['signoffs']['Maintainer']['decision'] == 'Approved'
-
-
-def test_one_reviewers_rejection_cannot_be_overruled_by_another_approval(module):
-    api = API()
-    api.comments.append(comment('security-reviewer', decision='Rejected'))
-    with pytest.raises(ValueError, match='rejected'):
-        module.resolve(policy(), MERGE, api)
-
-
-@pytest.mark.parametrize('body', ['<!-- ksadk-release-signoff:v1 -->\nnot json',
-                                 '<!-- ksadk-release-signoff:v1 -->\n```json\n{bad}\n```'])
-def test_malformed_trusted_signoff_fails_closed(module, body):
-    api = API()
-    api.comments[0]['body'] = body
-    with pytest.raises(ValueError):
-        module.resolve(policy(), MERGE, api)
-
-
-@pytest.mark.parametrize('roles', [['Unknown'], ['Maintainer', 'Maintainer'], 'Maintainer'])
-def test_role_typo_cannot_pass(module, roles):
-    api = API()
-    api.comments = [comment(roles=roles)]
-    with pytest.raises(ValueError, match='roles'):
-        module.resolve(policy(), MERGE, api)
-
-
-def test_deleted_approval_does_not_survive_a_new_resolution(module):
-    api = API()
-    assert module.resolve(policy(), MERGE, api)
-    api.comments.clear()
-    with pytest.raises(ValueError, match='Missing real sign-off'):
-        module.resolve(policy(), MERGE, api)
-
-
-def test_pagination_reads_all_comments_and_checks(module):
+@pytest.mark.parametrize('path,key', [('/pulls/127/reviews', None),
+                                      (f'/commits/{HEAD}/check-runs?filter=latest', 'check_runs')])
+def test_pagination_reads_all_reviews_and_checks(module, path, key):
     api = module.GitHub('test-only-fake-token')
     calls = []
-    def get(path):
-        calls.append(path)
-        return list(range(100)) if 'page=1' in path.split('per_page=100&')[-1] else [100]
+
+    def get(url):
+        calls.append(url)
+        rows = list(range(100)) if url.endswith('&page=1') else [100]
+        return {key: rows} if key else rows
+
     api.get = get
-    assert len(api.pages('/issues/127/comments')) == 101
+    assert api.pages(path, key) == list(range(101))
     assert len(calls) == 2
 
 
@@ -259,28 +198,29 @@ def test_incomplete_pagination_never_returns_partial_approval(module):
     api = module.GitHub('test-only-fake-token')
     api.get = lambda path: [0]*100
     with pytest.raises(ValueError, match='incomplete evidence'):
-        api.pages('/issues/127/comments')
+        api.pages('/pulls/127/reviews')
 
 
-def test_checked_in_policy_has_all_final_ci_checks_and_known_limits(module):
+def test_checked_in_policy_has_all_final_ci_checks(module):
     text = (ROOT / 'docs/maintainer-approval-record.md').read_text()
     selected = module.read_policy(text, CURRENT_VERSION)
     assert selected['pull_request'] == CURRENT_PR_NUMBER
-    assert len(selected['required_checks']) == 29
-    # The generic fixtures above still exercise multiple required decisions.
-    # The current candidate retires the verified 0.3.21 cancellation notice and
-    # requires the freshly reviewed audit, rather than accepting an older one.
-    assert set(selected['required_limitations']) == {'studio-npm-audit-20261211'}
+    assert len(selected['required_checks']) == 25
+    assert {'scan', 'analyze', 'CodeQL', 'artifacts', 'test', 'test-acp-stdio'} <= set(
+        selected['required_checks']
+    )
+    assert 'required_limitations' not in selected
     assert 'PostgreSQL 9.6.21 persistence gates' in selected['required_checks']
     assert 'PostgreSQL persistence gates' in selected['required_checks']
     with pytest.raises(ValueError, match='version mismatch'):
         module.read_policy(text, '0.8.8')
-    assert module.read_policy('# Legacy file\n', '0.8.8') is None
+    with pytest.raises(ValueError, match='exactly one GitHub release policy'):
+        module.read_policy('# Legacy file', CURRENT_VERSION)
     with pytest.raises(ValueError, match='JSON block'):
-        module.read_policy('## GitHub Sign-Off Policy\nmalformed', '0.8.9')
+        module.read_policy('## GitHub Release Policy\nmalformed', CURRENT_VERSION)
 
 
-def test_cli_never_falls_back_to_legacy_source_after_failed_comment_resolution(module, monkeypatch, tmp_path):
+def test_cli_never_falls_back_to_legacy_source_for_open_pr(module, monkeypatch, tmp_path):
     api = API(number=CURRENT_PR_NUMBER)
     api.pr['merged'] = False
     monkeypatch.setattr(module, 'GitHub', lambda token: api)
@@ -295,23 +235,29 @@ def test_cli_never_falls_back_to_legacy_source_after_failed_comment_resolution(m
     assert not env.exists() and not (tmp_path/'output').exists()
 
 
-def test_cli_outputs_only_verified_record_and_source(module, monkeypatch, tmp_path):
-    api = API()
+@pytest.mark.parametrize('event,ref', [
+    ('release', f'refs/tags/v{CURRENT_VERSION}'),
+    ('workflow_dispatch', f'refs/tags/v{CURRENT_VERSION}'),
+    ('workflow_dispatch', 'refs/heads/main'),
+])
+def test_cli_archives_native_approval_without_manual_inputs(module, monkeypatch, tmp_path, event, ref):
+    api = API(number=CURRENT_PR_NUMBER)
+    text = (ROOT / 'docs/maintainer-approval-record.md').read_text()
+    required = module.read_policy(text, CURRENT_VERSION)['required_checks']
+    api.checks = [dict(api.checks[0], name=name) for name in required]
     monkeypatch.setattr(module, 'GitHub', lambda token: api)
-    monkeypatch.setattr(module, 'read_policy', lambda text, version: policy())
     monkeypatch.setattr(module.subprocess, 'check_output', lambda *a, **kw: MERGE)
     monkeypatch.setenv('GITHUB_REPOSITORY', module.REPOSITORY)
-    monkeypatch.setenv('GITHUB_EVENT_NAME', 'workflow_dispatch')
-    monkeypatch.setenv('GITHUB_REF', 'refs/heads/main')
-    monkeypatch.setenv('KSADK_APPROVED_SOURCE_COMMIT', 'e'*40)
-    env = tmp_path / 'github-env'
-    monkeypatch.setenv('GITHUB_ENV', str(env))
-    assert module.main(['--output-dir', str(tmp_path/'output')]) == 0
-    assert f'KSADK_APPROVED_SOURCE_COMMIT={MERGE}' in env.read_text()
-    assert 'KSADK_RELEASE_APPROVAL_RECORD=' in env.read_text()
-    saved = json.loads((tmp_path/'output/github-evidence.json').read_text())
+    monkeypatch.setenv('GITHUB_EVENT_NAME', event)
+    monkeypatch.setenv('GITHUB_REF', ref)
+    monkeypatch.delenv('GITHUB_ENV', raising=False)
+    assert module.main(['--output-dir', str(tmp_path)]) == 0
+    evidence = tmp_path / 'github-evidence.json'
+    assert list(tmp_path.iterdir()) == [evidence]
+    saved = json.loads(evidence.read_text())
     assert saved['release_sha'] == MERGE
-    assert saved['signoffs']['Security reviewer']['actor'] == 'reviewer'
+    assert saved['approval']['reviewer'] == 'reviewer'
+    assert len(saved['checks']) == len(required)
 
 
 @pytest.mark.parametrize('event,ref', [('pull_request', 'refs/heads/main'),
@@ -330,11 +276,12 @@ def test_cli_rejects_wrong_tag_branch_and_event(module, monkeypatch, tmp_path, e
 def test_candidate_api_check_does_not_generate_or_approve_anything(module, monkeypatch, tmp_path):
     api = API(number=CURRENT_PR_NUMBER)
     api.pr['merged'] = False
-    api.comments.clear()
+    api.reviews.clear()
     monkeypatch.setattr(module, 'GitHub', lambda token: api)
     monkeypatch.setenv('GITHUB_REPOSITORY', module.REPOSITORY)
     assert module.main(['--check-api-access', '--output-dir', str(tmp_path/'output')]) == 0
     assert not (tmp_path/'output').exists()
+    assert f'/pulls/{CURRENT_PR_NUMBER}/reviews' in api.paths
     assert '/collaborators/author/permission' in api.paths
 
 
@@ -345,12 +292,13 @@ def test_trusted_workflow_revalidates_before_both_uploads_and_keeps_environment(
     assert job['permissions'] == dict(contents='read', **{'pull-requests':'read', 'checks':'read', 'id-token':'write'})
     steps = job['steps']
     names = [s.get('name', '') for s in steps]
-    assert names.index('Build alias distribution') < names.index('Revalidate real PR release sign-offs')
-    assert names.index('Revalidate real PR release sign-offs') < names.index('Verify release approval gate')
-    assert names.index('Verify release approval gate') < names.index('Archive verified release approval evidence')
-    assert names.index('Archive verified release approval evidence') < names.index('Publish to PyPI')
+    gates = [i for i, step in enumerate(steps) if step.get('run') == 'make public-publish-gate']
+    assert len(gates) == 2
+    assert all(steps[i]['env']['GITHUB_TOKEN'] == '${{ github.token }}' and 'if' not in steps[i] for i in gates)
+    assert gates[0] < names.index('Sync KsADK Web static assets')
+    assert names.index('Build alias distribution') < gates[1] < names.index('Archive verified release evidence')
+    assert names.index('Archive verified release evidence') < names.index('Publish to PyPI')
     assert names.index('Publish to PyPI') < names.index('Publish alias package to PyPI')
-    assert sum('resolve_release_approval.py' in s.get('run','') for s in steps) == 2
     assert 'push' not in workflow.get('on', workflow.get(True))
     assert 'password:' not in (ROOT/'.github/workflows/publish-pypi.yml').read_text()
     release_check = yaml.safe_load((ROOT/'.github/workflows/release-check.yml').read_text())

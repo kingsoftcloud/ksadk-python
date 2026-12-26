@@ -31,18 +31,12 @@ def candidate(tmp_path):
     (vendor / actual["artifact"]).write_bytes(
         artifact.read_bytes())
     assets.sync(root)
-    studio = root / "ksadk/studio/static"
-    studio.mkdir(parents=True)
-    (studio / "index.html").write_text('<script src="/static/assets/test.js"></script>')
-    (studio / "assets").mkdir()
-    (studio / "assets/test.js").write_text("reviewed studio")
-    assets.stamp(root, studio, "studio", actual)
     return root
 
 
 def wheel(root, target):
     with zipfile.ZipFile(target, "w") as archive:
-        for prefix in ["ksadk/server/static", "ksadk/studio/static"]:
+        for prefix in ["ksadk/server/static"]:
             for path in (root / prefix).rglob("*"):
                 if path.is_file():
                     archive.write(path, path.relative_to(root).as_posix())
@@ -126,12 +120,12 @@ def test_default_archive_and_both_wheel_applications_share_identity(candidate, t
     direct = assets.verify(candidate)
     packed = assets.verify(candidate, wheel(candidate, tmp_path / "candidate.whl"))
     assert packed == direct
-    assert packed["hosted"]["source_commit"] == packed["studio"]["source_commit"]
-    assert packed["hosted"]["artifact_sha256"] == packed["studio"]["artifact_sha256"]
+    assert packed["hosted"]["source_commit"] == "a" * 40
+    assert packed["hosted"]["artifact_sha256"] == assets.selected_source(candidate)["artifact_sha256"]
 
 
 @pytest.mark.parametrize("role,directory", [
-    ("hosted", "ksadk/server/static"), ("studio", "ksadk/studio/static"),
+    ("hosted", "ksadk/server/static"),
 ])
 def test_changed_payload_rejected_in_directory_and_wheel(candidate, tmp_path, role, directory):
     (candidate / directory / "index.html").write_text("old application")
@@ -142,16 +136,16 @@ def test_changed_payload_rejected_in_directory_and_wheel(candidate, tmp_path, ro
 
 
 def test_same_version_other_source_rejected(candidate):
-    marker = candidate / "ksadk/studio/static" / assets.MARKER
+    marker = candidate / "ksadk/server/static" / assets.MARKER
     value = json.loads(marker.read_text())
     value["source_commit"] = "0" * 40
     marker.write_text(json.dumps(value))
-    with pytest.raises(ValueError, match="studio source differs"):
+    with pytest.raises(ValueError, match="hosted source differs"):
         assets.verify(candidate)
 
 
 def test_missing_static_assets_explain_the_build_prerequisite(candidate):
-    (candidate / "ksadk/studio/static" / assets.MARKER).unlink()
+    (candidate / "ksadk/server/static" / assets.MARKER).unlink()
     with pytest.raises(ValueError, match="run make build-frontend before packaging"):
         assets.verify(candidate)
 
@@ -187,15 +181,14 @@ def test_explicit_local_pack_needs_no_default_manifest_or_source_candidate(tmp_p
     assert marker["registry_release"] is False
 
 
-def test_local_identity_survives_both_apps_and_wheel_checks(candidate, tmp_path):
+def test_local_identity_survives_web_and_wheel_checks(candidate, tmp_path):
     artifact = local_npm_archive(tmp_path)
     assets.sync(candidate, artifact)
     value = assets.selected_source(candidate, artifact)
-    assets.stamp(candidate, candidate / "ksadk/studio/static", "studio", value)
     direct = assets.verify(candidate, artifact=artifact)
     packed = assets.verify(candidate, wheel(candidate, tmp_path / "local.whl"), artifact)
     assert packed == direct
-    assert packed["hosted"]["artifact_sha256"] == packed["studio"]["artifact_sha256"]
+    assert packed["hosted"]["artifact_sha256"] == value["artifact_sha256"]
     # A local marker must not silently opt a later default build out of its pin.
     with pytest.raises(ValueError, match="hosted source differs"):
         assets.verify(candidate)
@@ -276,3 +269,11 @@ def test_ci_uses_the_manifest_archive_and_export_includes_its_verifier():
         assert version in workflow
     policy = runpy.run_path(str(ROOT / "scripts/prepare_ksadk_python_export.py"))
     assert policy["is_included_by_policy"]("scripts/reviewed_web_assets.py")
+
+
+def test_wheel_cannot_reintroduce_retired_studio(candidate, tmp_path):
+    path = wheel(candidate, tmp_path / "bad.whl")
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr("ksadk/studio/api.py", "")
+    with pytest.raises(ValueError, match="retired Studio"):
+        assets.verify(candidate, path)

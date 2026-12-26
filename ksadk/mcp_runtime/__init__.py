@@ -3,9 +3,11 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Coroutine, Sequence, cast
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 
@@ -30,27 +32,37 @@ class MCPServerConfig:
     oauth_config_id: str | None = None
     oauth: dict | None = field(default=None, repr=False)
     tool_policies: dict = field(default_factory=dict)
+    transport: str = "streamable-http"
+    custom_headers: dict[str, str] = field(default_factory=dict, repr=False)
+    server_id: str | None = None
+    declaration_name: str | None = None
+    description: str | None = None
 
     def __post_init__(self):
+        normalized_transport = _normalize_transport(self.transport)
+        if normalized_transport != self.transport:
+            object.__setattr__(self, "transport", normalized_transport)
         if self.auth_mode == "oauth":
             if self.api_key or not (self.oauth_config_id or self.oauth):
                 raise ValueError("OAuth requires a declaration or oauth_config_id, without api_key")
             if self.oauth:
                 from .oauth.declarations import McpServerDeclaration
 
-                McpServerDeclaration.model_validate({"name": self.name, "url": self.url,
+                decl_name = self.declaration_name or self.name
+                McpServerDeclaration.model_validate({"name": decl_name, "url": self.url,
                     "auth_mode": "oauth", "oauth": self.oauth,
                     "tool_filter": list(self.tool_filter), "tool_policies": self.tool_policies})
 
     @property
     def dedupe_key(self) -> str:
-        return f"{self.url}|{self.tool_name_prefix or ''}"
+        return f"{self.url}|{self.transport}|{self.tool_name_prefix or ''}"
 
     @property
     def headers(self) -> dict[str, str] | None:
-        if not self.api_key:
-            return None
-        return {"Authorization": f"Bearer {self.api_key}"}
+        merged = {str(k): str(v) for k, v in (self.custom_headers or {}).items() if str(k).strip()}
+        if self.api_key and not any(k.lower() == "authorization" for k in merged):
+            merged["Authorization"] = f"Bearer {self.api_key}"
+        return merged or None
 
 
 def mcp_tools_enabled() -> bool:
@@ -79,10 +91,15 @@ def build_connection_params(
     config: MCPServerConfig,
     *,
     httpx_client_factory: CheckableMcpHttpClientFactory | None = None,
-) -> StreamableHTTPConnectionParams:
+) -> Any:
     if config.auth_mode == "oauth":
         raise ValueError("OAuth MCP requires the explicit LangGraph call_mcp_tool helper")
-    from ._adk import _RedactedStreamableHTTPConnectionParams
+    from ._adk import _RedactedSseConnectionParams, _RedactedStreamableHTTPConnectionParams
+
+    if config.transport == "sse":
+        if _RedactedSseConnectionParams is None:
+            raise RuntimeError("Installed google-adk does not provide SseConnectionParams")
+        return _RedactedSseConnectionParams(url=config.url, headers=config.headers)
 
     kwargs: dict[str, Any] = {"url": config.url, "headers": config.headers}
     kwargs["httpx_client_factory"] = httpx_client_factory or _default_httpx_client_factory(
@@ -185,15 +202,40 @@ def _mcp_toolset_tools_sync(toolset: Any) -> list[Any]:
     return []
 
 
+def _normalize_transport(value: Any) -> str:
+    raw = str(value or "").strip().lower().replace("_", "-")
+    if raw == "sse":
+        return "sse"
+    if raw in {"", "http", "streamable-http"}:
+        return "streamable-http"
+    raise ValueError(f"Unsupported MCP transport: {value!r}")
+
+
+def _parse_headers(value: Any, field_name: str) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{field_name} must be an object")
+    parsed: dict[str, str] = {}
+    for k, v in value.items():
+        if not isinstance(k, str) or not k.strip() or not isinstance(v, str):
+            raise ValueError(f"{field_name} entries must map non-empty string keys to string values")
+        parsed[k.strip()] = v
+    return parsed
+
+
 def _parse_server_config(item: Any, index: int) -> MCPServerConfig:
     if not isinstance(item, dict):
         raise ValueError(f"KSADK_MCP_SERVERS[{index}] must be an object")
 
     name = _require_non_empty_string(item.get("name"), f"KSADK_MCP_SERVERS[{index}].name")
+    transport = _normalize_transport(item.get("transport") or item.get("type"))
     url = _validate_mcp_url(
-        _require_non_empty_string(item.get("url"), f"KSADK_MCP_SERVERS[{index}].url")
+        _require_non_empty_string(item.get("url"), f"KSADK_MCP_SERVERS[{index}].url"),
+        transport=transport,
     )
     api_key = _optional_string(item.get("api_key"))
+    custom_headers = _parse_headers(item.get("headers"), f"KSADK_MCP_SERVERS[{index}].headers")
     tool_filter = tuple(
         _string_list(
             item.get("tool_filter"),
@@ -212,6 +254,11 @@ def _parse_server_config(item: Any, index: int) -> MCPServerConfig:
         oauth_config_id=_optional_string(item.get("oauth_config_id")),
         oauth=item.get("oauth"),
         tool_policies=item.get("tool_policies") or {},
+        transport=transport,
+        custom_headers=custom_headers,
+        server_id=_optional_string(item.get("id")),
+        declaration_name=_optional_string(item.get("declaration_name")),
+        description=_optional_string(item.get("description")),
     )
 
 
@@ -240,13 +287,24 @@ def _string_list(value: Any, field_name: str) -> Sequence[str]:
     return [item.strip() for item in value]
 
 
-def _validate_mcp_url(url: str) -> str:
+def _validate_mcp_url(url: str, *, transport: str = "streamable-http") -> str:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("MCP server url must be an absolute http(s) URL")
-    if not parsed.path.endswith("/mcp"):
+    path = parsed.path or ""
+    if ".." in path.split("/") or ".." in unquote(path).split("/"):
+        raise ValueError("MCP server url must not contain '..' path segments")
+    has_mcp_path = path.endswith("/mcp") or bool(re.match(r"^/mcp(?:$|/|-stream(?:$|/))", path))
+    has_sse_path = transport == "sse" and (path == "/sse" or path.endswith("/mcp/sse"))
+    if not has_mcp_path and not has_sse_path:
         raise ValueError("MCP server url must point to a /mcp endpoint")
     return url
+
+
+def load_langgraph_mcp_tools_from_env(*args: Any, **kwargs: Any):
+    from .langgraph_mcp import load_langgraph_mcp_tools_from_env as _load
+
+    return _load(*args, **kwargs)
 
 
 __all__ = [
@@ -254,6 +312,7 @@ __all__ = [
     "MCP_TOOLSET_KEY_ATTR",
     "build_connection_params",
     "build_mcp_toolset",
+    "load_langgraph_mcp_tools_from_env",
     "load_mcp_server_configs",
     "load_mcp_toolsets_from_env",
     "mcp_tools_enabled",

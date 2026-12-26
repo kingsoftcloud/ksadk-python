@@ -7,8 +7,6 @@ import json
 import logging
 from typing import Any
 
-from fastapi import HTTPException
-
 from ag_ui.core import (
     CustomEvent,
     Interrupt,
@@ -17,10 +15,12 @@ from ag_ui.core import (
     RunFinishedInterruptOutcome,
     RunStartedEvent,
 )
+from fastapi import HTTPException
 
 from ksadk.agui._agent_helpers import approval_decision_for_audit
 from ksadk.agui._agent_resume import AguiRootNullUnsupported
 from ksadk.agui._agent_types import _PendingInterrupt, _ThreadRun, _WireState
+from ksadk.agui._input import InvalidAttachment, run_started_input
 from ksadk.agui.config import AGUI_PROTOCOL_VERSION
 from ksadk.events.canonical import parse_runtime_event
 from ksadk.interaction.form_values import normalize_form_answer
@@ -116,13 +116,14 @@ class AGUIKernelMixin:
             run_id=input.run_id,
             protocol_version=AGUI_PROTOCOL_VERSION,
             parent_run_id=input.parent_run_id,
-            input=input,
+            input=run_started_input(input),
         )
         wire = _WireState(
             input.thread_id, input.run_id, f"{input.run_id}:assistant", f"{input.run_id}:reasoning"
         )
         try:
             from ksadk.agui.hosted import observe
+            from ksadk.kernel.feedback import feedback_target, without_feedback
 
             stream = (await observe(self, input, admission) if admission is not None
                       else await self._local_kernel_stream(input))
@@ -225,6 +226,11 @@ class AGUIKernelMixin:
                 if envelope.family != "runtime" or envelope.family_version != 2:
                     continue
                 event = parse_runtime_event(envelope.payload)
+                target_seq = None
+                if (admission is not None and event.run_id == target_run == run.handle.run_id
+                        and envelope.run_id == target_run):
+                    target_seq = feedback_target(envelope.payload, envelope.seq)
+                wire.feedback_response_id = target_run if target_seq else None
                 # A trusted AgentBlock renderer requests the durable item lane
                 # on this same response. Ordinary AG-UI clients keep the flat
                 # projection. Never export private items or continuation state.
@@ -236,7 +242,14 @@ class AGUIKernelMixin:
                         and event.source.metadata.get("conversation_visibility",
                             event.source.metadata.get("visibility")) not in {"internal", "hidden"}
                         and not event.source.metadata.get("native_reconciliation_required")):
-                    yield CustomEvent(name=SESSION_EVENT_NAME, value=envelope.model_dump(mode="json"))
+                    public = envelope.model_dump(mode="json")
+                    if "ksadk_feedback" in event.source.metadata:
+                        public["payload"] = without_feedback(event).model_dump(mode="json")
+                    if target_seq:
+                        # The item renderer can show several answers for one run.
+                        # Correlate the terminal without exposing private metadata.
+                        public["response_item_seq"] = target_seq
+                    yield CustomEvent(name=SESSION_EVENT_NAME, value=public)
                 if event.source.metadata.get("native_reconciliation_required"):
                     yield RunErrorEvent(
                         message="Submission outcome requires reconciliation before retry",
@@ -277,6 +290,8 @@ class AGUIKernelMixin:
                 message="Use Interaction/v1 to submit a root null answer",
                 code="INPUT_TRANSPORT_UNSUPPORTED",
             )
+        except InvalidAttachment as exc:
+            yield RunErrorEvent(message=str(exc), code="INVALID_ATTACHMENT")
         except InputValidationError:
             yield RunErrorEvent(
                 message="Response does not satisfy the input schema", code="INPUT_RESPONSE_INVALID"

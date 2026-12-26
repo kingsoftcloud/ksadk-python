@@ -727,7 +727,9 @@ async def test_managed_approval_records_private_binding_in_kernel_ledger():
     assert "invocation_sha256" not in str(approvals[0].payload)
 
 
-@pytest.mark.parametrize("action,outcome", [("approve", "approved"), ("reject", "rejected")])
+@pytest.mark.parametrize("action,outcome", [
+    ("approve", "approved"), ("reject", "rejected"), ("cancel", "cancelled"),
+])
 @pytest.mark.parametrize("recovered", [False, True, "committed", "immediate", "immediate_cancel"])
 @pytest.mark.parametrize("kind", ["approval", "structured_input"])
 async def test_managed_approval_wakes_original_call_after_commit(action, outcome, recovered, kind):
@@ -790,8 +792,10 @@ async def test_managed_approval_wakes_original_call_after_commit(action, outcome
             yield event
             waiting.set()
             result = await waiter.wait()
-            assert result == ((outcome, response) if kind == "structured_input" else outcome)
-            assert (await stack.store.get(approval_id(req))).status == "resolved"
+            answer = None if action == "cancel" else response
+            assert result == ((outcome, answer) if kind == "structured_input" else outcome)
+            status = "cancelled" if action == "cancel" else "resolved"
+            assert (await stack.store.get(approval_id(req))).status == status
             finished.set()
 
     from types import SimpleNamespace
@@ -812,10 +816,27 @@ async def test_managed_approval_wakes_original_call_after_commit(action, outcome
     )
     started = await worker.run_once(AGENT, lease)
     await asyncio.wait_for(waiting.wait(), timeout=1)
+    # The real managed waiter is now blocking the adapter. A live observer
+    # cannot wait for EOF or synthesize a reply to discover this boundary.
+    facts = await stack.events.read("s1", 0, 100)
+    waits = [e for e in facts if e.event_type == "control.interaction_wait_ready"]
+    assert [e.payload["interaction_ids"] for e in waits] == [[approval_id(seen[0])]]
+    assert waits[0].run_id == started.run_id
+    requested = next(e for e in facts if e.event_type == "interaction.requested")
+    transition = next(e for e in facts if e.event_type == "control.run_transition"
+                      and e.payload["state"] == "waiting")
+    assert requested.seq < transition.seq < waits[0].seq
     if recovered:
         from ksadk.kernel.contracts import ActivationWriteGuard
 
-        if recovered == "committed":
+        if recovered == "committed" and action == "cancel":
+            await stack.store.cancel(
+                approval_id(seen[0]), 1,
+                guard=ActivationWriteGuard(
+                    activation_id=lease.activation_id, fencing_token=lease.fencing_token
+                ),
+            )
+        elif recovered == "committed":
             from ksadk.interaction.contracts import InteractionSubmission
 
             await stack.store.resolve(
@@ -894,7 +915,14 @@ async def test_managed_approval_wakes_original_call_after_commit(action, outcome
     assert len(seen) == (2 if recovered else 1)
     events = await stack.events.read("s1", 0, 100)
     assert sum(event.event_type == "interaction.requested" for event in events) == 1
-    terminal = [event for event in events if event.event_type == "interaction.resolved"]
+    assert sum(event.event_type == "control.interaction_wait_ready" for event in events) == 1
+    terminal = [event for event in events if event.event_type in {
+        "interaction.resolved", "interaction.cancelled"
+    }]
+    if action == "cancel":
+        assert len(terminal) == 1 and terminal[0].event_type == "interaction.cancelled"
+        assert "response" not in terminal[0].payload
+        return
     assert len(terminal) == 1 and terminal[0].payload["outcome"] == outcome
     if kind == "structured_input":
         assert terminal[0].payload["response"] == {"answer": "durable input", "secret": None}
@@ -1114,6 +1142,8 @@ async def test_control_uses_durable_run_id_when_adapter_returns_a_different_id()
 async def test_stream_completes_only_after_natural_end():
     stack = await kernel_stack()
     stack.adapter.stream_events = _stream_events("any")
+    progress = stack.adapter.stream_events[-1]
+    progress.source.metadata.update({"keep": 1, "trace_ref": {"trace_id": "f" * 32}})
     lease = await stack.lease()
     await stack.kernel.submit(command(idempotency_key="evt-2"), permit=stack.permit("enqueue"))
     from ksadk.kernel.worker import AgentKernelWorker
@@ -1127,6 +1157,9 @@ async def test_stream_completes_only_after_natural_end():
     assert result.outcome == "completed"
     run = await stack.store.load_run(result.run_id)
     assert run is not None and run.state == RunState.COMPLETED
+    rows = await stack.events.read("s1", 0, 50)
+    (terminal,) = [row for row in rows if row.event_type == "run.completed"]
+    assert terminal.payload["source"]["metadata"] == {"keep": 1}
 
 
 async def test_terminal_event_closes_run_without_waiting_for_provider_eof():
@@ -1268,3 +1301,25 @@ async def test_worker_persists_presentation_selection_without_forwarding_it_to_a
     assert run.metadata["presentation_profile"] == profile
     assert stack.adapter.start_requests[0].input == submitted.payload["content"]
     assert "presentation_profile" not in stack.adapter.start_requests[0].metadata
+
+
+async def test_worker_uses_claimed_message_without_second_lookup(monkeypatch):
+    from ksadk.kernel.worker import AgentKernelWorker
+
+    stack = await kernel_stack()
+    lease = await stack.lease()
+    await stack.kernel.submit(
+        command(idempotency_key="claimed", content="once"), permit=stack.permit("enqueue")
+    )
+    message, = await stack.store.list_pending(AGENT, session_id="s1")
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("the worker already holds the claimed Inbox message")
+
+    monkeypatch.setattr(stack.store, "load_by_idempotency", unexpected)
+    worker = AgentKernelWorker(stack.store, adapter_factory=lambda: stack.adapter)
+    result = await worker.run_once(AGENT, lease, session_id="s1")
+    assert result.message_id == message.message_id
+    assert result.outcome == "completed"
+    assert len([c for c in stack.adapter.calls if c[0] == "start"]) == 1
+    await worker.close()

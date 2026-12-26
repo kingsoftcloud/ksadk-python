@@ -590,3 +590,86 @@ def test_usage_reduces_deltas_replaces_snapshots_and_ignores_exact_replay(mode):
         "input_tokens": 5, "output_tokens": 5, "total_tokens": 10,
         "cached_tokens": 5, "reasoning_tokens": 5,
     }
+
+
+def test_preview_does_not_commit_items_or_consume_ids_and_sequences():
+    reducer = StreamReducer()
+    reducer.apply(started("one"))
+    initial = reducer.snapshot()
+    update = appended("one", "visible")
+    assert reducer.preview(update).applied
+    assert reducer.snapshot() == initial
+    assert reducer.recent_event_count == 1
+    assert reducer.last_seq == 1
+    assert reducer.apply(update).applied
+    assert reducer.flat_output_text() == "visible"
+    assert not reducer.is_reasoning_item("scope-1", "one")
+    assert not reducer.preview(update).applied
+    assert reducer.preview(completed("one", "replacement")).reconciled
+    assert reducer.flat_output_text() == "visible"
+    assert reducer.last_seq == 2
+    with pytest.raises(StreamConformanceError):
+        reducer.preview(started("one", seq=3))
+    reducer.apply(completed("one", "replacement"))
+    exposed = reducer.snapshot()
+    exposed.items[0].parts[0].text = "external"
+    assert reducer.flat_output_text() == "replacement"
+
+
+def test_preview_and_flat_output_do_not_copy_earlier_tool_payloads(monkeypatch):
+    reducer = StreamReducer()
+    reducer.apply(started("tool", item_kind="tool_result"))
+    reducer.apply(started("answer", seq=2))
+    from ksadk.events.reducer import ItemProjection
+
+    def fail_copy(*args, **kwargs):
+        pytest.fail("copied an unrelated item during streaming")
+
+    monkeypatch.setattr(ItemProjection, "__deepcopy__", fail_copy)
+    event = appended("answer", "next", seq=3)
+    assert reducer.preview(event).applied
+    reducer.apply(event)
+    assert reducer.flat_output_text() == "next"
+
+
+@pytest.mark.parametrize(
+    ("metadata", "compact"),
+    [
+        ({"channel": "values", "visibility": "internal"}, True),
+        ({"channel": "updates", "conversation_visibility": "hidden"}, True),
+        ({"channel": "values", "visibility": "internal", "protocol": "a2ui"}, False),
+        ({"channel": "values", "visibility": "internal", "conversation_visibility": "public"}, False),
+        ({"channel": "custom", "visibility": "hidden"}, False),
+        ({"channel": "values"}, False),
+    ],
+)
+def test_internal_state_retention_preserves_public_replay_and_duplicate_checks(metadata, compact):
+    from ksadk.events.content import DataContent
+
+    source = SourceRef(framework="langgraph", metadata=metadata)
+    opening = started("state", item_kind="data").model_copy(update={"source": source})
+    data = {"messages": ["图文" * 8000]}
+    part = DataContent(part_id="part", data=data)
+    end = ItemCompleted(
+        **{**_envelope(2), "source": source}, item_id="state", item_kind="data",
+        snapshot=ContentSnapshot(parts=(part,)),
+    )
+    public = StreamReducer()
+    live = StreamReducer(retain_internal_state=False)
+    for reducer in (public, live):
+        reducer.apply(opening)
+        assert reducer.preview(end).mutation == end
+        assert reducer.snapshot().items[0].status == "open"
+        assert reducer.apply(end).mutation == end
+        assert not reducer.apply(end).applied
+        changed = end.model_copy(update={"snapshot": ContentSnapshot(parts=(
+            DataContent(part_id="part", data={"messages": []}),
+        ))})
+        with pytest.raises(StreamConformanceError):
+            reducer.apply(changed)
+        assert len(reducer._recent_events[2].fingerprint) <= 64
+    assert public.snapshot().items[0].parts == (part,)
+    retained = live.snapshot().items[0]
+    assert retained.status == "completed" and retained.parts[0].part_id == "part"
+    assert retained.parts[0].data == (None if compact else data)
+    assert end.snapshot.parts[0].data == data

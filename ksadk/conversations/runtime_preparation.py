@@ -9,6 +9,7 @@ from ksadk.context_engine.shadow_plan import (
     build_shadow_context_plan_dict,
     minimal_shadow_context_plan_dict,
 )
+from ksadk.conversations._canceled_turns import canceled_turns, model_events
 from ksadk.conversations.attachments import compact_attachment_result_for_session
 from ksadk.conversations.context import (
     build_history_from_events,
@@ -80,6 +81,7 @@ from ksadk.model_policy import model_policy_options_for_model
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, PlatformIdentityContext
 from ksadk.session_context import split_session_context
 from ksadk.sessions import SessionEvent, resolve_session_service
+from ksadk.sessions.invocation_identity import identity_scope_ref
 from ksadk.sessions.model_history import read_model_history
 
 logger = logging.getLogger(__name__)
@@ -96,7 +98,9 @@ def _langgraph_model_context(
         if event.invocation_id != invocation_id
         or canonical_event_type(event.event_type) == "context_checkpoint"
     ]
-    history = build_history_from_events(previous)
+    canceled = canceled_turns(previous)
+    previous = model_events(previous, canceled)
+    history = build_history_from_events(previous, preserve_user_turns=True)
     checkpoints = [
         event
         for event in previous
@@ -105,7 +109,9 @@ def _langgraph_model_context(
     seeded = any(
         (event.metadata or {}).get("context_source") == "request_history" for event in previous
     )
-    if not checkpoints and not seeded:
+    # A replay from a client has no run IDs. After a stop, use the durable
+    # session (including its seeded prefix) rather than resurrecting old inputs.
+    if not checkpoints and not seeded and not canceled:
         history = _merge_request_history_with_session_history(request_history, history)
     # Once a summary covers a prefix, client replay must not resurrect it.
     boundary = max(
@@ -124,6 +130,7 @@ def _langgraph_model_context(
         "version": 1,
         "invocation_id": invocation_id,
         "history": history,
+        **({"canceled_invocations": sorted(canceled)} if canceled else {}),
         "compacted_until_seq_id": boundary,
         "uncompacted": not checkpoints,
         "turns": [
@@ -199,6 +206,7 @@ async def build_run_input(
     resolved_model_metadata = await _resolve_runtime_model_metadata(
         model,
         model_metadata=model_metadata,
+        preserve_unknown_file_input=runtime_type == "adk",
     )
     session_context, normalized_request_metadata = split_session_context(private_request_metadata)
     normalized_custom_metadata = dict(custom_metadata or {})
@@ -501,7 +509,9 @@ async def build_run_input(
             provider_ref=provider_ref,
         )
 
-    normalized_messages = _normalized_conversation_messages(messages)
+    normalized_messages = _normalized_conversation_messages(
+        messages, owner_scope_ref=identity_scope_ref(invocation_identity) or None,
+    )
     (
         user_input,
         user_display_input,
@@ -535,7 +545,8 @@ async def build_run_input(
         from ksadk.kernel.history_projection import project_completed_inputs
 
         previous_events = await project_completed_inputs(
-            previous_events, session_id=resolved_session_id, tenant_id=invocation_identity.tenant_id,
+            previous_events, session_id=resolved_session_id,
+            tenant_id=invocation_identity.tenant_id,
         )
     deferred_tool_names = _latest_deferred_tool_names(previous_events)
     if deferred_tool_names and "deferred_tool_names" not in normalized_request_metadata:
@@ -545,7 +556,8 @@ async def build_run_input(
     if normalized_request_metadata:
         event_metadata["runtime_metadata"] = normalized_request_metadata
 
-    if integrated_model_context and not build_history_from_events(previous_events):
+    if (integrated_model_context and not build_history_from_events(previous_events)
+            and not canceled_turns(previous_events)):
         # A new session may arrive with caller-provided history. Seed it once so
         # later current-only requests and compaction share the same source.
         seed_turn = 0
@@ -619,7 +631,9 @@ async def build_run_input(
         prompt_integration_mode=prompt_integration_mode,
         compaction_owner=_caps.compaction_owner,
     )
-    event_history.extend(await read_model_history(service, resolved_session_id, after_seq_id=history_cursor))
+    event_history.extend(
+        await read_model_history(service, resolved_session_id, after_seq_id=history_cursor)
+    )
     history = build_history_from_events(event_history)
     responses_history = project_responses_history(event_history)
     request_history = build_request_history(normalized_messages[:-1])
@@ -652,6 +666,9 @@ async def build_run_input(
     )
     if model_context is not None:
         hosted_history = model_context["history"]
+        if canceled := model_context.get("canceled_invocations"):
+            # Legacy state hooks still receive the current input in history.
+            history = build_history_from_events(model_events(event_history, set(canceled)))
     # PR D2：取最新 checkpoint 的 WorkingState（仅 ksadk_hosted 路径重注入）。
     # 非 ksadk_hosted → working_state=None（零注入，Runner 输入与旧逻辑一致）。
     # PTL retry 后 _refresh_history 也会重读 events，但此处 build_run_input 首次构建时取一次即可；
@@ -889,6 +906,8 @@ async def _refresh_history(
         prepared.langgraph_model_context = _langgraph_model_context(
             event_history, prepared.request_history, prepared.invocation_id
         )
+        if canceled := prepared.langgraph_model_context.get("canceled_invocations"):
+            prepared.history = build_history_from_events(model_events(event_history, set(canceled)))
         if prepared.assembled_input is not None:
             # PTL retries must not reuse the pre-compaction planner selection.
             budget = (prepared.context_plan or {}).get("budget") or {}

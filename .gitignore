@@ -1,8 +1,8 @@
 # All dotfiles/dotdirs (e.g. .env, .agentengine, .xxx)
 .*
 # Only the reviewed provenance manifest belongs in Git; archives stay local.
-ksadk/studio/react-ui/vendor/*
-!ksadk/studio/react-ui/vendor/ksadk-web-source.json
+scripts/web-assets/*
+!scripts/web-assets/ksadk-web-source.json
 !.git*
 !.dockerignore
 !.worktree
@@ -35,11 +35,7 @@ eggs/
 lib/
 # Studio React uses `src/lib` for checked-in browser helpers; keep the
 # packaging ignore above without hiding these source files.
-!ksadk/studio/react-ui/src/lib/
-!ksadk/studio/react-ui/src/lib/*.ts
 lib64/
-!ksadk/studio/react-ui/src/lib/
-!ksadk/studio/react-ui/src/lib/**
 parts/
 sdist/
 var/
@@ -113,8 +109,6 @@ site/
 ksadk/server/web-ui/
 examples
 e2e-codex-agent/
-ksadk/studio/react-ui/node_modules/
-ksadk/studio/react-ui/output/
 .agentkit/secrets.env
 agentkit.yaml
 .agentkit/config.yaml

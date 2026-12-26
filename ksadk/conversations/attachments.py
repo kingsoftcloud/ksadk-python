@@ -13,7 +13,6 @@ from ksadk.conversations.attachment_storage import (
     AttachmentStorageService,
     is_hosted_upload_uri,
     is_runtime_upload_uri,
-    parse_file_id,
 )
 from ksadk.sessions.local_service import resolve_local_session_dir
 
@@ -144,53 +143,16 @@ def resolve_uploads_dir() -> Path:
     return uploads_dir
 
 
-def _path_within_root(path: Path, root: Path) -> bool:
-    resolved = path.expanduser().resolve(strict=False)
-    resolved_root = root.expanduser().resolve(strict=False)
-    return resolved == resolved_root or resolved_root in resolved.parents
-
-
 def resolve_attachment_storage_path(
     file_uri: str, *, owner_scope_ref: str | None = None
 ) -> Optional[Path]:
     normalized_uri = (file_uri or "").strip()
-    if not normalized_uri:
+    if not (is_runtime_upload_uri(normalized_uri) or is_hosted_upload_uri(normalized_uri)):
         return None
-
-    if normalized_uri.startswith("local:"):
-        return None
-
-    if is_runtime_upload_uri(normalized_uri) or is_hosted_upload_uri(normalized_uri):
-        file_id = parse_file_id(normalized_uri)
-        if not file_id:
-            return None
-
-        restored = AttachmentStorageService(owner_scope_ref=owner_scope_ref).ensure_local_path(
-            normalized_uri
-        )
-        if restored is not None and restored.is_file():
-            return restored.resolve()
-
-        uploads_dir = resolve_uploads_dir()
-        normalized_owner = str(owner_scope_ref or "").strip()
-        if normalized_owner:
-            uploads_dir = uploads_dir / "identities" / normalized_owner
-        uploads_dir = uploads_dir.resolve()
-        safe_file_id = Path(file_id).name
-        if not safe_file_id:
-            return None
-        try:
-            candidates = sorted(uploads_dir.iterdir(), key=lambda item: item.name)
-        except OSError:
-            return None
-        for candidate in candidates:
-            if not candidate.name.startswith(safe_file_id):
-                continue
-            resolved = candidate.resolve(strict=False)
-            if _path_within_root(resolved, uploads_dir) and resolved.is_file():
-                return resolved
-
-    return None
+    # Storage owns legacy filename resolution. Never retry a denied hosted
+    # lookup by searching the local directory for a similar name.
+    store = AttachmentStorageService(owner_scope_ref=owner_scope_ref)
+    return store.ensure_local_path(normalized_uri)
 
 
 def read_attachment_bytes(
@@ -247,19 +209,25 @@ def perform_ocr(raw: bytes, mime_type: str, display_name: str) -> dict[str, str]
     return {"text": "", "engine": ""}
 
 
-def build_attachment_results(attachments: List[Dict[str, Any]]) -> list[dict[str, Any]]:
-    return [build_attachment_result(attachment) for attachment in attachments or []]
+def build_attachment_results(
+    attachments: List[Dict[str, Any]], *, owner_scope_ref: str | None = None,
+) -> list[dict[str, Any]]:
+    return [
+        build_attachment_result(attachment, owner_scope_ref=owner_scope_ref)
+        for attachment in attachments or []
+    ]
 
 
 def build_attachment_result(
     attachment: Mapping[str, Any], *, capture_full_text: bool = False,
+    owner_scope_ref: str | None = None,
 ) -> dict[str, Any]:
     display_name = str(attachment.get("display_name") or "uploaded_file")
     mime_type = str(attachment.get("mime_type") or "application/octet-stream")
     transport = str(attachment.get("transport") or "")
     file_uri = str(attachment.get("file_uri") or "")
     size_bytes = attachment.get("size_bytes")
-    raw = _load_attachment_bytes(attachment)
+    raw = _load_attachment_bytes(attachment, owner_scope_ref=owner_scope_ref)
     if size_bytes is None and raw is not None:
         size_bytes = len(raw)
 
@@ -619,7 +587,9 @@ def _with_text(
     return result
 
 
-def _load_attachment_bytes(attachment: Mapping[str, Any]) -> Optional[bytes]:
+def _load_attachment_bytes(
+    attachment: Mapping[str, Any], *, owner_scope_ref: str | None = None,
+) -> Optional[bytes]:
     inline_data = attachment.get("data")
     if attachment.get("transport") == "inline" and inline_data:
         try:
@@ -628,12 +598,10 @@ def _load_attachment_bytes(attachment: Mapping[str, Any]) -> Optional[bytes]:
             return None
         return raw if len(raw) <= _MAX_PROCESS_BYTES else None
 
-    stored_raw = read_attachment_uri_bytes(
-        attachment.get("file_uri"), size_limit=_MAX_PROCESS_BYTES
+    # Resolve bytes under the same trusted owner as the metadata lookup.
+    return read_attachment_uri_bytes(
+        attachment.get("file_uri"), size_limit=_MAX_PROCESS_BYTES, owner_scope_ref=owner_scope_ref
     )
-    if stored_raw is not None:
-        return stored_raw
-    return None
 
 
 def _decode_text_bytes(raw: bytes) -> str:
@@ -776,13 +744,18 @@ def _pdf_text_quality_is_poor(text: str) -> bool:
 
 def _perform_rapidocr(raw: bytes) -> str:
     try:
-        rapidocr_module = importlib.import_module("rapidocr_onnxruntime")
-    except Exception:
-        return ""
-
-    try:
-        engine = rapidocr_module.RapidOCR()
-        result, _ = engine(raw)
+        try:
+            rapidocr_module = importlib.import_module("rapidocr_onnxruntime")
+        except ImportError:
+            # The legacy distribution only supports Python < 3.13. RapidOCR 3
+            # also runs on ONNX Runtime but returns an object, not a tuple.
+            modern = importlib.import_module("rapidocr")
+            engine = modern.RapidOCR(params={"Global.log_level": "error"})
+            lines = engine(raw).txts or ()
+            return "\n".join(
+                line.strip() for line in lines if isinstance(line, str) and line.strip()
+            )
+        result, _ = rapidocr_module.RapidOCR()(raw)
     except Exception:
         return ""
 

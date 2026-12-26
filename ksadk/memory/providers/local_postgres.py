@@ -104,8 +104,17 @@ class PostgresMemoryProvider:
         self._lock = threading.Lock()
         from psycopg.rows import dict_row
 
-        self._conn = psycopg.connect(self._dsn, autocommit=True, row_factory=dict_row)
+        from ksadk.sessions.db_budget import (
+            PSYCOPG_SESSION_LIMITS, postgres_limit_values, session_db_budget,
+        )
+
+        budget = session_db_budget()
+        self._conn = psycopg.connect(
+            self._dsn, autocommit=True, row_factory=dict_row,
+            connect_timeout=max(1, int(budget.connect_seconds + 0.999)),
+        )
         try:
+            self._conn.execute(PSYCOPG_SESSION_LIMITS, postgres_limit_values(budget, write=True))
             with self._conn.transaction():
                 # Serialize additive initialization across independent hosts.
                 self._conn.execute("SELECT pg_advisory_xact_lock(1263750477)")
