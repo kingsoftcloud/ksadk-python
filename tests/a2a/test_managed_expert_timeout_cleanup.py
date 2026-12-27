@@ -1,16 +1,20 @@
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 from a2a.types import Message, Part, Role, Task, TaskState, TaskStatus
 
+from ksadk.a2a import runtime_input
 from ksadk.a2a.langgraph_managed import bind_managed_langgraph, remote_node
 from tests.a2a.test_invocation_service_r85 import Wire, request, service, trigger
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('framework', ['langgraph', 'codex'])
-async def test_input_deadline_cancels_original_bound_task_without_claiming_success(framework):
+async def test_input_deadline_cancels_original_bound_task_without_claiming_success(
+    framework, monkeypatch
+):
     wire = Wire(task=Task(id='remote-1', context_id='context-1', status=TaskStatus(
         state=TaskState.TASK_STATE_INPUT_REQUIRED,
         message=Message(message_id='question', role=Role.ROLE_AGENT,
@@ -25,8 +29,12 @@ async def test_input_deadline_cancels_original_bound_task_without_claiming_succe
 
     wire.cancel_prepared_task = cancel
     req = request()
-    req = req.model_copy(update={'deadline_unix_seconds': time.time() + 0.3,
-                                'spec': req.spec.model_copy(update={'timeout_seconds': 0.3})})
+    start = time.time()
+    spec = req.spec.model_copy(update={'timeout_seconds': 60})
+    deadline = start + spec.timeout_seconds
+    req = req.model_copy(update={'deadline_unix_seconds': deadline, 'spec': spec})
+    # Expire only the input wait, after the remote task has been bound.
+    monkeypatch.setattr(runtime_input, 'time', SimpleNamespace(time=lambda: deadline))
     if framework == 'langgraph':
         svc, _, _ = await service(wire=wire)
         with bind_managed_langgraph(svc, lambda *_: (req, trigger()), lambda _: None):
@@ -42,7 +50,7 @@ async def test_input_deadline_cancels_original_bound_task_without_claiming_succe
         svc = A2AInvocationService(space_client=wire, event_store=authority,
             policy=A2AInvocationPolicy(evaluator=lambda *_: A2AInvocationPolicyDecision('allow')))
         provider = CodexInvocationContextProvider(authority=authority,
-            service_for_space=lambda _: svc, caller_agent_id='caller')
+            service_for_space=lambda _: svc, caller_agent_id='caller', clock=lambda: start)
         with bind_run_event_authority(authority):
             await persist_call(authority)
             with pytest.raises(TimeoutError, match='A2A_OVERALL_TIMEOUT'):
