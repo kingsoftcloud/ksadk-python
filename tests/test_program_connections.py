@@ -151,9 +151,9 @@ def gateway_socket(monkeypatch, request):
         async def close(self):
             pass
 
-    async def connect(url, **kwargs):
+    async def connect(url, *, extra_headers, **kwargs):
         assert url == WS_URL
-        supplied = kwargs.get("additional_headers") or kwargs["extra_headers"]
+        supplied = extra_headers
         headers = dict(supplied)
         # websockets constructs the next request from the same headers on a 3xx.
         assert "X-AgentEngine-Connection-Ticket" not in dict(supplied)
@@ -379,3 +379,17 @@ async def test_openclaw_rejects_malformed_ticket_before_connecting(
     async with OpenClawGatewayClient(region="example", agent_id=AGENT) as gateway:
         with pytest.raises(OpenClawGatewayError, match="Invalid OpenClaw"):
             await gateway.connect()
+
+
+async def test_handshake_type_error_does_not_retry_ticket(monkeypatch, control):
+    attempts = []
+
+    async def connect(url, *, additional_headers, **kwargs):
+        attempts.append(dict(additional_headers))
+        raise TypeError("handshake failed")
+
+    monkeypatch.setattr(websockets, "connect", connect)
+    async with OpenClawGatewayClient(region="example", agent_id=AGENT) as gateway:
+        with pytest.raises(TypeError, match="handshake failed"):
+            await gateway.connect()
+    assert len(attempts) == 1

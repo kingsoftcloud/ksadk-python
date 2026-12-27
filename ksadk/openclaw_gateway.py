@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import platform
@@ -294,27 +295,20 @@ class OpenClawGatewayClient:
 
         # websockets reuses the supplied headers after a redirect. Only the
         # original handshake may carry this ticket.
-        handshake_headers = iter(headers.items())
-        try:
-            return await websockets.connect(
-                ws_url,
-                additional_headers=handshake_headers,
-                logger=_WS_LOGGER,
-                open_timeout=10,
-                ping_interval=20,
-                ping_timeout=20,
-                max_size=50 * 1024 * 1024,
-            )
-        except TypeError:
-            return await websockets.connect(
-                ws_url,
-                extra_headers=handshake_headers,
-                logger=_WS_LOGGER,
-                open_timeout=10,
-                ping_interval=20,
-                ping_timeout=20,
-                max_size=50 * 1024 * 1024,
-            )
+        header_option = (
+            "additional_headers"
+            if "additional_headers" in inspect.signature(websockets.connect).parameters
+            else "extra_headers"
+        )
+        return await websockets.connect(
+            ws_url,
+            **{header_option: iter(headers.items())},
+            logger=_WS_LOGGER,
+            open_timeout=10,
+            ping_interval=20,
+            ping_timeout=20,
+            max_size=50 * 1024 * 1024,
+        )
 
     async def _wait_for_connect_challenge(self, *, timeout_ms: int = 10_000) -> str:
         deadline = timeout_ms / 1000
