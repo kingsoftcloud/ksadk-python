@@ -13,7 +13,7 @@ from click.testing import CliRunner
 from ksadk.cli import ui
 from ksadk.cli.cmd_dashboard import dashboard_open
 from ksadk.cli.cmd_openclaw import channel_doctor, gateway_doctor, gateway_open, gateway_ws_url
-from ksadk.openclaw_gateway import OpenClawGatewayClient
+from ksadk.openclaw_gateway import OpenClawGatewayClient, OpenClawGatewayError
 from ksadk.studio.cloud import AccountCloudAgentReference, DirectAgentEngineCloudDeploymentGateway
 from ksadk.studio.errors import StudioError
 
@@ -122,7 +122,8 @@ def test_gateway_urls_reject_blocked_instances_before_issuing_links(control, com
 
 
 @pytest.fixture
-def gateway_socket(monkeypatch):
+def gateway_socket(monkeypatch, request):
+    methods = getattr(request, "param", ["web.login.start", "web.login.wait"])
     handshakes = []
     frames = []
 
@@ -137,7 +138,7 @@ def gateway_socket(monkeypatch):
             frames.append(frame)
             payload = {"method": frame["method"]}
             if frame["method"] == "connect":
-                payload = {"features": {"methods": ["web.login.start", "web.login.wait"]}}
+                payload = {"features": {"methods": methods}}
             elif frame["method"] == "channels.status":
                 payload = {"weixin": {"configured": True}}
             self.reply = {
@@ -176,6 +177,25 @@ def test_doctors_report_ticket_handshake_in_json(control, gateway_socket, comman
     assert [check for check in payload["checks"] if check["name"].endswith("_ws_handshake")] == [
         {"name": "ticket_ws_handshake", "ok": True, "methods": 2}
     ]
+
+
+@pytest.mark.parametrize("gateway_socket", [["status", "sessions.list"]], indirect=True)
+@pytest.mark.parametrize("command", [gateway_doctor, channel_doctor])
+def test_private_doctor_distinguishes_permissions_from_connectivity(
+    control, gateway_socket, command
+):
+    _, frames = gateway_socket
+    result = _invoke_json(command)
+    payload = json.loads(result.stdout)
+    checks = {item["name"]: item for item in payload["checks"]}
+    assert checks["ticket_ws_handshake"]["ok"]
+    assert "gateway_connectivity" not in checks
+    if command is gateway_doctor:
+        assert payload["ok"] and checks["gateway_rpc"]["ok"]
+        assert [frame["method"] for frame in frames] == ["connect", "status"]
+    else:
+        assert not payload["ok"] and not checks["channel_access"]["ok"]
+        assert [frame["method"] for frame in frames] == ["connect"]
 
 
 async def test_reconnect_uses_fresh_handshake_credentials_and_preserves_gateway_rpc(
@@ -342,3 +362,20 @@ async def test_studio_maps_ticket_issuance_errors_to_502(failed_issuance, monkey
     assert error.value.status_code == 502
     assert error.value.code == "CLOUD_GATEWAY_UNAVAILABLE"
     assert "partial-ticket" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "ticket, authority", [(123, HOST), ("valid", f"{HOST}:bad"), ("valid", f"{HOST}:0")]
+)
+async def test_openclaw_rejects_malformed_ticket_before_connecting(
+    failed_issuance, monkeypatch, ticket, authority
+):
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Invalid connection details reached the socket")
+
+    monkeypatch.setattr(websockets, "connect", unexpected)
+    data = {"AgentId": AGENT, "Ticket": ticket, "WsUrl": f"wss://{authority}/s/program/openclaw"}
+    failed_issuance(json.dumps({"Code": 0, "Data": data}).encode())
+    async with OpenClawGatewayClient(region="example", agent_id=AGENT) as gateway:
+        with pytest.raises(OpenClawGatewayError, match="Invalid OpenClaw"):
+            await gateway.connect()

@@ -12,6 +12,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from ksadk.api import AgentEngineClient
+from ksadk.api.program_ticket import program_ticket
 from ksadk.version import VERSION as KSADK_VERSION
 
 DEFAULT_CLIENT_NAME = "openclaw-control-ui"
@@ -154,21 +155,14 @@ class OpenClawGatewayClient:
             issued = await client.create_dashboard_access_link(
                 agent_id=self.agent_id, link_type="openclaw-wss"
             )
-        ws_url = str(issued.get("ws_url") or "")
-        parsed = urlsplit(ws_url)
-        ticket = issued.get("ticket")
-        if (
-            issued.get("agent_id") != self.agent_id
-            or not ticket
-            or not parsed.hostname
-            or parsed.username is not None
-            or ws_url != f"wss://{parsed.netloc}/s/program/openclaw"
-        ):
-            raise OpenClawGatewayError("Invalid OpenClaw connection ticket response")
+        try:
+            ws_url, origin, ticket = program_ticket(issued, self.agent_id, websocket=True)
+        except ValueError:
+            raise OpenClawGatewayError("Invalid OpenClaw connection ticket response") from None
         headers = {
             "X-AgentEngine-Connection-Ticket": ticket,
             "User-Agent": f"ksadk/{KSADK_VERSION}",
-            "Origin": f"https://{parsed.netloc}",
+            "Origin": origin,
         }
         self._ws = await self._connect_ws(ws_url, headers)
         self.challenge_nonce = await self._wait_for_connect_challenge()

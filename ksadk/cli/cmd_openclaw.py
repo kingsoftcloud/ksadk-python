@@ -2203,14 +2203,18 @@ def gateway_doctor(
                         "methods": len(gateway.methods),
                     }
                 )
-                cfg = await gateway.config_get()
-                checks.append(
-                    {
-                        "name": "gateway_rpc",
-                        "ok": isinstance(cfg, dict),
-                        "config_path": cfg.get("path"),
-                    }
-                )
+                if "status" in gateway.methods and "config.get" not in gateway.methods:
+                    status = await gateway.request("status", {})
+                    checks.append({"name": "gateway_rpc", "ok": isinstance(status, dict)})
+                else:
+                    cfg = await gateway.config_get()
+                    checks.append(
+                        {
+                            "name": "gateway_rpc",
+                            "ok": isinstance(cfg, dict),
+                            "config_path": cfg.get("path"),
+                        }
+                    )
             except Exception as exc:
                 checks.append({"name": "gateway_connectivity", "ok": False, "error": str(exc)})
             finally:
@@ -2792,13 +2796,18 @@ def channel_doctor(
                 await gateway.connect()
                 methods = gateway.methods
                 checks.append({"name": "ticket_ws_handshake", "ok": True, "methods": len(methods)})
-                snapshot = await gateway.channels_status(probe=False)
-                config_snapshot = await gateway.config_get()
-                config = (
-                    config_snapshot.get("config")
-                    if isinstance(config_snapshot.get("config"), dict)
-                    else {}
-                )
+                if "status" in methods and not {"channels.status", "config.get"} <= set(methods):
+                    checks.append(
+                        {"name": "channel_access", "ok": False, "error": "当前身份无权读取渠道配置"}
+                    )
+                else:
+                    snapshot = await gateway.channels_status(probe=False)
+                    config_snapshot = await gateway.config_get()
+                    config = (
+                        config_snapshot.get("config")
+                        if isinstance(config_snapshot.get("config"), dict)
+                        else {}
+                    )
             except Exception as exc:
                 checks.append({"name": "gateway_connectivity", "ok": False, "error": str(exc)})
             finally:
@@ -2808,6 +2817,8 @@ def channel_doctor(
         plugin_entries = (
             ((config.get("plugins") or {}).get("entries") or {}) if isinstance(config, dict) else {}
         )
+        if not checks[-1]["ok"]:
+            channels_to_check = []
         for item in channels_to_check:
             selected_snapshot = _extract_channel_snapshot(snapshot, item)
             configured = _is_channel_configured(item, config=config, snapshot=selected_snapshot)

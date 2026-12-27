@@ -15,7 +15,6 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol, cast
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -24,6 +23,7 @@ import yaml
 from pydantic import JsonValue, ValidationError
 
 from ksadk.api import AgentEngineAPIError, AgentEngineClient
+from ksadk.api.program_ticket import program_ticket
 from ksadk.builders.ks3_uploader import KS3Uploader
 from ksadk.studio.contracts import (
     BuildRecord,
@@ -1321,25 +1321,19 @@ class DirectAgentEngineCloudDeploymentGateway:
         try:
             verify = ssl.create_default_context(cafile=ca_file) if ca_file else True
         except OSError as exc:
-            raise StudioError("CLOUD_GATEWAY_CA_INVALID", "无法加载 SSL_CERT_FILE 指定的 Gateway CA 证书文件", status_code=502) from exc
+            raise StudioError(
+                "CLOUD_GATEWAY_CA_INVALID",
+                "无法加载 SSL_CERT_FILE 指定的 Gateway CA 证书文件",
+                status_code=502,
+            ) from exc
         try:
             issued = await self.client.create_dashboard_access_link(
                 agent_id=agent_id, link_type="studio-mcp",
             )
-            origin = str(issued.get("origin") or "")
-            parsed = urlsplit(origin)
-            ticket = issued.get("ticket")
-            if (
-                issued.get("agent_id") != agent_id
-                or not isinstance(ticket, str)
-                or not ticket
-                or not parsed.hostname
-                or parsed.port == 0  # .port raises ValueError for malformed or out-of-range ports.
-                or parsed.username is not None
-                or origin != f"https://{parsed.netloc}"
-            ):
-                raise ValueError("Invalid Studio connection ticket response")
-            async with httpx.AsyncClient(verify=verify, trust_env=False, follow_redirects=False, timeout=30) as http:
+            _, origin, ticket = program_ticket(issued, agent_id, websocket=False)
+            async with httpx.AsyncClient(
+                verify=verify, trust_env=False, follow_redirects=False, timeout=30
+            ) as http:
                 response = await http.post(
                     f"{origin}/s/program/mcp/{action}",
                     headers={"X-AgentEngine-Connection-Ticket": ticket},
@@ -1350,12 +1344,15 @@ class DirectAgentEngineCloudDeploymentGateway:
                     raise ValueError("Invalid Gateway action response")
                 if not response.is_success or result.get("Code") != 0:
                     reason = result.get("ReasonCode") or "CLOUD_ACTION_FAILED"
-                    raise StudioError(reason, reason, status_code=response.status_code if not response.is_success else 502)
+                    status = response.status_code if not response.is_success else 502
+                    raise StudioError(reason, reason, status_code=status)
                 return result["Data"]
         except (
             httpx.HTTPError, requests.RequestException, ValueError, KeyError, AgentEngineAPIError
         ):
-            raise StudioError("CLOUD_GATEWAY_UNAVAILABLE", "无法访问云端 Gateway", status_code=502) from None
+            raise StudioError(
+                "CLOUD_GATEWAY_UNAVAILABLE", "无法访问云端 Gateway", status_code=502
+            ) from None
 
     async def shared_web_action(
         self, deployment: DeploymentRecord | AccountCloudAgentReference,
