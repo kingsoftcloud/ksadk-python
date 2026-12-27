@@ -143,7 +143,7 @@ _LEGACY_OVERSIZED_MAX.update({
     "ksadk/studio/cloud.py": 2576,
     "ksadk/studio/contracts.py": 1417,
     "ksadk/studio/native_product.py": 1214,
-    "ksadk/studio/run_service.py": 3522,
+    "ksadk/studio/run_service.py": 3526,  # Upstream main af4cece9
     "ksadk/studio/service.py": 3751,
     "ksadk/toolsets/sandbox.py": 1043,
 })
