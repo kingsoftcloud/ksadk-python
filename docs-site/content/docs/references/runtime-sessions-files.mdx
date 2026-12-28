@@ -947,6 +947,20 @@ curl -sS -X POST https://<public-endpoint>/agentengine/api/v1/ListSessionEvents 
   -d '{"SessionId":"<sid>","Offset":0,"Limit":50}'
 ```
 
+### 按轮次读取 Trace 回执
+
+同一会话可以包含多轮运行。请用 Kernel 持久化的 `run_id` 定位本轮根级
+`run.completed` 事件。使用 `RunnerRuntimeAdapter` 时，回执中的 `trace_id`
+和 `root_span_id` 来自本轮 OpenTelemetry 会话 Span，分别是 32 位和 16 位非全零十六进制字符串。
+
+| 读取方式 | 如何定位本轮 | 回执位置 |
+| --- | --- | --- |
+| 实时订阅 `SubscribeSessionEvents` | 在目标会话中匹配 `run_id` 和根级 `run.completed` | `source.metadata.trace_ref` |
+| 断流后调用 `ListSessionEvents` | 传入原 `AgentId`、`SessionId` 和 `EventTypes=["run.completed"]`。直连 SDK 时可传 `InvocationId=run_id` 过滤。经 AgentEngine 查询时，核对事件的 `InvocationId` 和 `Content.runtime_event.run_id` | `Content.runtime_event.source.metadata.trace_ref` |
+
+两种方式沿用现有会话权限和追踪配置。旧事件、未记录 Span 或标识无效时，事件可能没有
+`trace_ref`，运行仍可成功。请勿用其他轮次或子任务的 Trace 代替。拿到回执也不能确认观测后端已收到全部 Span。
+
 ## 设计原则
 
 - 会话连续性交给 KsADK runtime，不放进全局变量。

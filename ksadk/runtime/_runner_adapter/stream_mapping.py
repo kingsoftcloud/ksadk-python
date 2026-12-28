@@ -24,6 +24,8 @@ from ksadk.conversations.runtime_observability import (
     _set_conversation_span_attributes,
     _set_conversation_usage_attributes,
     _set_skill_eval_result_attributes,
+    _span_current_context,
+    _span_feedback_metadata,
 )
 from ksadk.events.canonical import (
     ErrorInfo,
@@ -52,6 +54,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _STREAM_STOP = object()
+
+
+def _conversation_trace_ref(span: Any) -> dict[str, str]:
+    """Only a recording conversation span can identify a trace for this run."""
+    try:
+        if span is None or not span.is_recording():
+            return {}
+        ref = _span_feedback_metadata(span)
+        for key, size in (("trace_id", 32), ("root_span_id", 16)):
+            value = ref.get(key, "")
+            if len(value) != size or int(value, 16) <= 0:
+                return {}
+        return ref
+    except Exception:
+        # A broken telemetry provider must not turn a successful run into a failure.
+        return {}
 
 
 async def _anext_or_stop(gen: AsyncIterator[Any]) -> Any:
@@ -170,6 +188,8 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
         from ksadk.runtime import runner_adapter as _runner_adapter_module
 
         async with _runner_adapter_module._conversation_span_scope(runner_name) as span:
+            if run is not None:
+                run.trace_ref = _conversation_trace_ref(span)
             _set_conversation_span_attributes(
                 span,
                 agent_id=str(handle.native_ref.get("agent_id") or "agent"),
@@ -198,35 +218,39 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
                          or getattr(self._runner, "prefers_canonical_stream", False))
                 ):
                     canonical_stream = None
-                stream_result = (
-                    canonical_stream(runner_input)
-                    if callable(canonical_stream)
-                    else self._runner.stream(runner_input)  # type: ignore[attr-defined]
-                )
-                if inspect.iscoroutine(stream_result):
-                    # runner.stream 若声明为 async def -> AsyncIterator(非 async generator),
-                    # 调用返回 coroutine,需 await 得到迭代器。
-                    stream_result = await stream_result
-                runner_gen = cast(AsyncIterator[Any], stream_result)
-                if self._requires_stable_stream_context():
-                    pump_requests = asyncio.Queue(maxsize=1)
-                    pump_queue = asyncio.Queue()
-                    pump_task = asyncio.create_task(
-                        _pump_stream_in_one_context(
-                            runner_gen, pump_requests, pump_queue
-                        )
+                # Tasks inherit the span, but never leave it attached across
+                # a yield to the consumer (which may drive another session).
+                with _span_current_context(span):
+                    stream_result = (
+                        canonical_stream(runner_input)
+                        if callable(canonical_stream)
+                        else self._runner.stream(runner_input)  # type: ignore[attr-defined]
                     )
-                    if run is not None:
-                        run.chunk_task = pump_task
+                    if inspect.iscoroutine(stream_result):
+                        # runner.stream 若声明为 async def -> AsyncIterator(非 async generator),
+                        # 调用返回 coroutine,需 await 得到迭代器。
+                        stream_result = await stream_result
+                    runner_gen = cast(AsyncIterator[Any], stream_result)
+                    if self._requires_stable_stream_context():
+                        pump_requests = asyncio.Queue(maxsize=1)
+                        pump_queue = asyncio.Queue()
+                        pump_task = asyncio.create_task(
+                            _pump_stream_in_one_context(
+                                runner_gen, pump_requests, pump_queue
+                            )
+                        )
+                        if run is not None:
+                            run.chunk_task = pump_task
                 while True:
                     # 竞速:下一个 runner chunk vs cancel 中断事件。
                     if pump_requests is not None:
                         pump_requests.put_nowait(None)
-                    chunk_task = asyncio.ensure_future(
-                        pump_queue.get()
-                        if pump_queue is not None
-                        else _anext_or_stop(runner_gen)
-                    )
+                    with _span_current_context(span):
+                        chunk_task = asyncio.ensure_future(
+                            pump_queue.get()
+                            if pump_queue is not None
+                            else _anext_or_stop(runner_gen)
+                        )
                     if run is not None and pump_task is None:
                         run.chunk_task = chunk_task
                     wait_set = {chunk_task}
