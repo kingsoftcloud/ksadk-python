@@ -1,6 +1,4 @@
 import importlib
-import json
-import re
 import shutil
 import subprocess
 import sys
@@ -23,18 +21,6 @@ from ksadk.builders.container_builder import ContainerBuilder
 from ksadk.detection import DetectionResult, FrameworkType
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-@pytest.mark.parametrize("streaming", [False, True])
-def test_public_default_native_studio_assembly_without_framework_imports(streaming):
-    command = [sys.executable, str(REPO_ROOT / "scripts/verify_native_studio_install.py")]
-    if streaming:
-        command.append("--streaming")
-    result = subprocess.run(command, cwd=REPO_ROOT, check=False, text=True,
-                            capture_output=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert '"storage_selection": "ordinary_default"' in result.stdout
-    assert '"engine": "native"' in result.stdout
 
 
 def _build_wheel_in_isolated_source(tmp_path: Path, *, include_static: bool = False) -> Path:
@@ -171,7 +157,7 @@ def test_built_wheel_includes_synced_web_static_entrypoint():
     assert any(name.startswith("ksadk/server/static/assets/") for name in names)
 
 
-def test_built_wheel_includes_react_studio_static_entrypoint():
+def test_built_wheel_includes_only_shared_chat():
     wheels = sorted((REPO_ROOT / "dist").glob("ksadk-*.whl"))
     if not wheels:
         pytest.skip("dist artifacts not built; run the release build first")
@@ -179,15 +165,13 @@ def test_built_wheel_includes_react_studio_static_entrypoint():
 
     with zipfile.ZipFile(wheels[-1]) as archive:
         names = set(archive.namelist())
-        studio_index = archive.read("ksadk/studio/static/index.html").decode("utf-8")
-
-    assert '<div id="root"></div>' in studio_index
-    assert "/static/assets/" in studio_index
-    assert "ksadk/studio/static/shared-chat.css" not in names
-    assert any(name.startswith("ksadk/studio/static/assets/") for name in names)
+    assert "ksadk/server/static/index.html" in names
+    assert "ksadk/cli/cmd_studio.py" in names
+    assert not {"ksadk/cli/studio_desktop.py", "ksadk/cli/studio_install.py"} & names
+    assert not any(name.startswith("ksadk/studio/") for name in names)
 
 
-def test_built_sdist_includes_react_studio_static_entrypoint():
+def test_built_sdist_includes_only_shared_chat():
     sdists = sorted((REPO_ROOT / "dist").glob("ksadk-*.tar.gz"))
     if not sdists:
         pytest.skip("dist artifacts not built; run the release build first")
@@ -196,61 +180,21 @@ def test_built_sdist_includes_react_studio_static_entrypoint():
     with tarfile.open(sdists[-1]) as archive:
         names = set(archive.getnames())
 
-    assert any(name.endswith("/ksadk/studio/static/index.html") for name in names)
-    assert any("/ksadk/studio/static/assets/" in name for name in names)
+    assert any(name.endswith("/ksadk/server/static/index.html") for name in names)
+    assert any(name.endswith("/ksadk/cli/cmd_studio.py") for name in names)
+    assert not any(name.endswith(("/cli/studio_desktop.py", "/cli/studio_install.py")) for name in names)
+    assert not any("/ksadk/studio/" in name for name in names)
 
 
-def test_release_build_generates_ignored_react_studio_static_assets():
-    gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+def test_release_build_keeps_reviewed_static_without_studio_build():
     makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-
-    assert "ksadk/studio/static/**" in gitignore
-    studio_source = REPO_ROOT / "ksadk/studio/react-ui"
-    if studio_source.exists():
-        git_tracking = subprocess.run(
-            ["git", "ls-files", "ksadk/studio/static"],
-            cwd=REPO_ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if git_tracking.returncode == 0:
-            assert git_tracking.stdout.splitlines() == []
-        else:
-            # Canonical clean exports deliberately have no Git metadata.
-            # Their build identity is validated by write_build_provenance and
-            # release_preflight; an arbitrary Git-free directory is invalid.
-            manifest = json.loads((REPO_ROOT / "export-manifest.json").read_text())
-            assert manifest["sourceTree"] == "clean"
-            assert re.fullmatch(r"[0-9a-f]{40}", manifest["sourceCommit"])
-            assert (REPO_ROOT / "ksadk/studio/static/index.html").is_file()
-            assert any((REPO_ROOT / "ksadk/studio/static/assets").iterdir())
-    else:
-        assert (REPO_ROOT / "ksadk/studio/static/index.html").is_file()
-        assert any((REPO_ROOT / "ksadk/studio/static/assets").iterdir())
-    assert "STUDIO_REACT_DIR := ksadk/studio/react-ui" in makefile
-    assert "STUDIO_STATIC_DIR := ksadk/studio/static" in makefile
-    target = makefile.split("build-studio-static:\n", 1)[1].split("\n\n", 1)[0]
-    assert "set -eu" in target
-    assert '$(KSADK_WEB_NPM) --prefix "$(STUDIO_REACT_DIR)" ci' in target
-    assert 'WEB_TARBALL_PATH="$(KSADK_WEB_TARBALL)"' in target
-    assert (
-        '$(KSADK_WEB_NPM) --prefix "$(STUDIO_REACT_DIR)" install '
-        '--no-save --ignore-scripts "$$WEB_TARBALL_PATH"' in target
-    )
-    assert 'cat "$(KSADK_WEB_CACHE_DIR)/.tarball-name"' not in target
-    assert 'npm --prefix "$(STUDIO_REACT_DIR)" run build' in target
-    assert '$(STUDIO_STATIC_DIR)/index.html' in target
-    build_target = makefile.split("build: check-build-deps", 1)[1].split("\n", 1)[0]
-    public_build_target = makefile.split("public-build-check: clean-dist", 1)[1].split(
-        "\n", 1
-    )[0]
-    assert "build-studio-static" in build_target
-    assert "build-studio-static" in public_build_target
-    assert "build-studio-static" in makefile.split("build-frontend:", 1)[1].split("\n", 1)[0]
+    assert "build-studio-static" not in makefile
+    assert "sync-ksadk-web-static" in makefile.split("build-frontend:", 1)[1].split("\n", 1)[0]
+    assert "verify-ksadk-web-wheel-static" in makefile
+    assert (REPO_ROOT / "scripts/web-assets/ksadk-web-source.json").is_file()
 
 
-def test_ci_installs_node_before_building_generated_studio_static_assets():
+def test_ci_installs_node_before_building_generated_chat_static_assets():
     ci_workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     release_workflow = (REPO_ROOT / ".github/workflows/release-check.yml").read_text(
         encoding="utf-8"
@@ -286,7 +230,7 @@ def test_pyproject_keeps_generated_static_as_package_data():
 
     package_data = pyproject["tool"]["setuptools"]["package-data"]["ksadk"]
     assert "server/static/**/*" in package_data
-    assert "studio/static/**/*" in package_data
+    assert "studio/static/**/*" not in package_data
     assert all("server/web-ui" not in entry for entry in package_data)
 
 
@@ -295,21 +239,13 @@ def test_pyproject_excludes_non_python_frontend_sources_from_package_discovery()
 
     package_find = pyproject["tool"]["setuptools"]["packages"]["find"]
     assert "ksadk.server.web-ui*" in package_find["exclude"]
-    assert "ksadk.studio.react-ui*" in package_find["exclude"]
+    assert "ksadk.studio*" in package_find["exclude"]
     assert "ksadk.studio.web*" not in package_find["exclude"]
 
 
-def test_react_is_the_only_studio_frontend_source_tree():
-    studio_root = REPO_ROOT / "ksadk/studio"
-
-    assert not (studio_root / "web").exists()
-    assert not (studio_root / "static-react").exists()
-    if (studio_root / "react-ui").exists():
-        assert (studio_root / "react-ui/src/main.tsx").is_file()
-        assert (studio_root / "react-ui/src/studio.css").is_file()
-    else:
-        assert not (studio_root / "react-ui").exists()
-        assert (studio_root / "static/index.html").is_file()
+def test_retired_react_tree_is_not_a_build_input():
+    assert not (REPO_ROOT / "ksadk/studio/react-ui").exists()
+    assert "studio/react-ui" not in (REPO_ROOT / ".github/workflows/ci.yml").read_text()
 
 
 def test_pyproject_declares_python_multipart_for_local_web_ui_uploads():
@@ -476,3 +412,77 @@ def test_runtime_templates_initialize_tracing_for_otlp_envs(tmp_path: Path):
             'or os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")'
         ) in normalized_source
         assert "setup_tracing()" in source
+
+
+def test_image_dependency_matches_ocr_build_and_handles_png(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from ksadk.conversations.attachments import _perform_tesseract_ocr
+    from ksadk.toolsets.sandbox import _image_variation_metrics
+
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
+    spec = next(req for req in project["dependencies"] if req.startswith("pillow"))
+    assert spec in CodeBuilder.BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS
+    assert "12.3.0" not in Requirement(spec).specifier
+    assert "13.0.0" in Requirement(spec).specifier
+    stream = BytesIO()
+    Image.new("RGB", (8, 4), "white").save(stream, format="PNG")
+    data = stream.getvalue()
+    assert _image_variation_metrics(data)["visually_uniform"]
+
+    def recognize(image, lang):
+        image.load()
+        assert image.size == (8, 4)
+        return " sample "
+
+    monkeypatch.setitem(sys.modules, "pytesseract", SimpleNamespace(image_to_string=recognize))
+    assert _perform_tesseract_ocr(data) == "sample"
+    assert _perform_tesseract_ocr(b"invalid image") == ""
+
+
+@pytest.mark.parametrize("version", ["3.12", "3.13", "3.14"])
+def test_ocr_dependencies_match_the_target_interpreter(version):
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
+    requirements = CodeBuilder.BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS
+    assert set(requirements) <= set(project["dependencies"])
+    names = {
+        req.name
+        for spec in requirements
+        if (req := Requirement(spec)).marker is None
+        or req.marker.evaluate({"python_version": version})
+    }
+    if version == "3.12":
+        assert names == {"rapidocr-onnxruntime", "pillow"}
+    else:
+        assert names == {"rapidocr", "onnxruntime", "pillow"}
+
+
+def test_ocr_preserves_output_with_either_onnx_adapter(monkeypatch):
+    from types import SimpleNamespace
+
+    from ksadk.conversations.attachments import perform_ocr
+
+    legacy = SimpleNamespace(RapidOCR=lambda: lambda raw: ([[[], " lot "], [[], "73"]], []))
+    modern = SimpleNamespace(
+        RapidOCR=lambda **kwargs: lambda raw: SimpleNamespace(txts=(" lot ", "", "73"))
+    )
+    expected = {"text": "lot\n73", "engine": "rapidocr_onnxruntime"}
+    for old, new in ((legacy, None), (None, modern)):
+        monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", old)
+        monkeypatch.setitem(sys.modules, "rapidocr", new)
+        assert perform_ocr(b"sample", "image/png", "receipt.png") == expected
+
+
+def test_rapidocr_empty_output_keeps_the_existing_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    from ksadk.conversations import attachments
+
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", None)
+    module = SimpleNamespace(RapidOCR=lambda **kwargs: lambda raw: SimpleNamespace(txts=None))
+    monkeypatch.setitem(sys.modules, "rapidocr", module)
+    monkeypatch.setattr(attachments, "_perform_tesseract_ocr", lambda _: "fallback")
+    assert attachments.perform_ocr(b"sample", "image/png", "receipt.png")["text"] == "fallback"

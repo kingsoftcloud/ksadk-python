@@ -233,6 +233,53 @@ re-downloading.
 </Callout>
 
 
+## LangGraph chat input over AG-UI and RunAgent
+
+In SDKs with this support, RunAgent and AG-UI share SDK conversation preparation for new chat messages.
+Text and attachment turns use the fields below with or without Kernel.
+Existing `ksadk_prepare_state(payload, session_context)` hooks use the same fields across transports.
+
+| Field | Contract for a new chat message |
+| --- | --- |
+| `input` | A string that supports `.strip()`. It may contain attachment descriptions and extracted document text. Attachments alone are valid |
+| `input_content` | Ordered `input_text`, `input_image`, and `input_file` blocks. Read `input_text.text` for the user's original text |
+| `input_parts` | SDK parts containing `text`, `inlineData`, or `fileData` |
+| `input_messages` | An array of messages. All parts of this turn belong to one `user` message |
+| `has_current_files` | Whether this turn has new attachments. Previous files may remain in context on follow-ups |
+| `current_attachments`, `current_attachment_results` | This turn's attachments and extraction results. Both lists are empty for text-only turns |
+
+For example, sending `Continue` gives the string `Continue` in `input`,
+`[{"text":"Continue"}]` in `input_parts`, and `[{"type":"input_text","text":"Continue"}]` in `input_content`.
+Use `attachments` and `attachment_results` for historical file context.
+
+Form and approval replies resume the original run. Use AG-UI `resume` or Kernel
+`SubmitInteraction` for the corresponding wait. Legacy checkpoints retain their recovery protocol.
+Local compatibility routes return 409 for a legacy reply that cannot target an active Kernel wait.
+Avoid resending the answer as a new user message.
+
+Custom AG-UI clients can send these ordered parts in the latest user message's `content`.
+Plain chat still accepts a string.
+
+```json
+[
+  {"type": "text", "text": "Read the total."},
+  {
+    "type": "document",
+    "source": {"type": "data", "mimeType": "text/plain", "value": "dG90YWwgNDI="},
+    "metadata": {"filename": "note.txt"}
+  }
+]
+```
+
+For images use `type=image` with an image MIME type. Inline `source.value` holds raw Base64 without a data URL prefix.
+The combined decoded limit is 20,000,000 bytes per turn. Deployments may impose a lower request limit.
+Use a filename without a path. Invalid encoding, external URLs, unverified `source.type=file` references and unsupported media cause the entire turn to be rejected.
+Keep binary parts out of logs. Requests with multipart user messages may omit the optional `RUN_STARTED.input` echo.
+
+The development Web client checks the selected AG-UI transport for strict boolean `InputImage` and `InputDocument` capabilities. Every attachment must be supported. If `InputFileReference` is also true, send each file once through UploadFile and use the returned opaque handle as `source.value` with `source.type=file`. Server checks the owning account, Agent and caller. Local AG-UI accepts inline data only. Limit each turn to 16 files and 20,000,000 decoded bytes in total.
+
+Older servers may omit these capabilities. The client announces a RunAgent fallback before submission. Plans and goals retain their previous route. Never retry an admitted turn on a different transport. On approval or form resume send only the answer. Model vision and document extraction remain separate capabilities.
+
 ## Consume Structured Attachment Fields
 
 Business agents should not guess upload paths or parse `file_uri` themselves. Consume the structured attachment fields from the runner payload instead:

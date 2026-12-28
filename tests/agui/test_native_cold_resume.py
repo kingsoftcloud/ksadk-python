@@ -95,6 +95,10 @@ async def test_cold_json_input_recovers_native_wait_before_resolving(tmp_path, a
         resolved = [e for e in await store.list("thread-1") if e.event_type == "interaction.resolved"]
         assert len(resolved) == 1
         assert resolved[0].interaction_kind == "structured_input"
+        root = next(e for e in await store.list("thread-1") if e.event_type == "run.started")
+        assert resolved[0].scope_id == root.scope_id
+        history = await store.session_service.get_events("thread-1")
+        assert sum(e.event_type == "user_message" for e in history) == 1
     async with opened(tmp_path, builder, store) as agent:
         duplicate = await run(agent, pending, answer, "cold-duplicate")
         assert duplicate[-1].result == {"status": "already_resumed"}

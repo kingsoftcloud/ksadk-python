@@ -100,7 +100,7 @@ console = get_console()
 )
 @click.option(
     "--artifact-type",
-    type=click.Choice(["ManagedRuntime", "Code", "Container"]),
+    type=click.Choice(["Code", "Container"]),
     default=None,
     help="Serverless 部署模式；默认从 agentengine.yaml 推断",
 )
@@ -398,26 +398,8 @@ async def _deploy_async(
             argv=["deploy"],
         )
 
-    resolved_runtime = None
     if effective_artifact_type == "ManagedRuntime":
-        if image:
-            raise validation_error(
-                "ManagedRuntime 不支持 --image；镜像由服务端 Runtime catalog 选择。"
-                "请通过 runtime.version 指定已登记的运行时版本。"
-            )
-        if detection_result.type.value != "codex":
-            raise validation_error("ManagedRuntime v1 目前仅支持 framework: codex")
-        if ks3_path:
-            raise validation_error(
-                "ManagedRuntime 是服务端内联 manifest，不能使用 --ks3-path；请移除该参数后重试。"
-            )
-        from ksadk.managed_runtime import resolve_managed_runtime
-
-        resolved_runtime = await resolve_managed_runtime(config, region=region)
-        print_kv(
-            "Runtime",
-            f"{resolved_runtime.name}@{resolved_runtime.version} ({resolved_runtime.source})",
-        )
+        raise validation_error("此版本仅支持部署 Code 或 Container 制品")
 
     # 2. 确定部署名称
     deploy_name = name or config.get("name") or agent_path.name.replace("-", "_").replace(".", "_")
@@ -460,8 +442,6 @@ async def _deploy_async(
             "no_cache": no_cache,
             "repackage": repackage,
             "env_vars": explicit_env_vars,
-            "runtime_name": resolved_runtime.name if resolved_runtime else "",
-            "runtime_version": resolved_runtime.version if resolved_runtime else "",
             "agent_id": agent_id,
             "a2a_space_id": a2a_space_id,
             "a2a_runtime_profile": a2a_runtime_profile,
@@ -525,7 +505,7 @@ async def _deploy_async(
     normalized_artifact_type = (effective_artifact_type or "Code").strip().lower()
     explicit_artifact_reference = ks3_path if normalized_artifact_type == "code" else image
     cached_artifact_reference = None
-    if not artifact_plan.should_clear_metadata and normalized_artifact_type != "managedruntime":
+    if not artifact_plan.should_clear_metadata:
         cached_artifact_reference = load_cached_artifact_reference(
             agent_path, effective_artifact_type
         )
@@ -582,11 +562,7 @@ async def _deploy_async(
             print_info("Dry Run: 仅生成本地构建计划，不执行真实构建/上传")
 
     if resolved_artifact_plan.will_build:
-        build_step = (
-            "构建运行时声明"
-            if effective_artifact_type == "ManagedRuntime"
-            else "构建与上传"
-        )
+        build_step = "构建与上传"
         print_rule(f"Step 2/{total_steps} {build_step}")
         try:
             with capture_standard_output():

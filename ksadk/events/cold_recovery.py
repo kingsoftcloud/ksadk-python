@@ -79,36 +79,41 @@ async def scan_open_runs(
     run_ids = [run_id] if run_id is not None else await store.list_run_ids(session_id)
     for run_id in run_ids:
         projection = await replay_projection(store, session_id, run_id=run_id)
-        if projection.status not in (None, "running"):
-            continue
-        resumable = False
-        continuation_id: str | None = None
-        resume_attempt_ids: list[str] = []
-        for continuation in projection.continuations:
-            continuation_id = continuation.continuation_id
-            resume_attempt_ids.extend(continuation.resume_attempt_ids)
-            if getattr(continuation, "resumable", False):
-                resumable = True
-        findings.append(
-            RecoveryFinding(
-                run_id=run_id,
-                scope_id=_root_scope(projection),
-                resumable=resumable,
-                continuation_id=continuation_id,
-                resume_attempt_ids=resume_attempt_ids,
-                open_items=[
-                    OpenItem(
-                        scope_id=item.scope_id,
-                        item_id=item.item_id,
-                        item_kind=item.item_kind,
-                    )
-                    for item in projection.items
-                    if item.status == "open"
-                ],
-                last_seq=projection.last_seq or 0,
-            )
-        )
+        finding = open_run_finding(run_id, projection)
+        if finding is not None:
+            findings.append(finding)
     return findings
+
+
+def open_run_finding(run_id: str, projection: RunProjection) -> RecoveryFinding | None:
+    """Derive the settlement decision from an already validated run."""
+    if projection.status not in (None, "running"):
+        return None
+    resumable = False
+    continuation_id: str | None = None
+    resume_attempt_ids: list[str] = []
+    for continuation in projection.continuations:
+        continuation_id = continuation.continuation_id
+        resume_attempt_ids.extend(continuation.resume_attempt_ids)
+        if getattr(continuation, "resumable", False):
+            resumable = True
+    return RecoveryFinding(
+        run_id=run_id,
+        scope_id=_root_scope(projection),
+        resumable=resumable,
+        continuation_id=continuation_id,
+        resume_attempt_ids=resume_attempt_ids,
+        open_items=[
+            OpenItem(
+                scope_id=item.scope_id,
+                item_id=item.item_id,
+                item_kind=item.item_kind,
+            )
+            for item in projection.items
+            if item.status == "open"
+        ],
+        last_seq=projection.last_seq or 0,
+    )
 
 
 def _root_scope(projection: RunProjection) -> str:

@@ -36,6 +36,7 @@ class _ThreadRun:
     pending: dict[str, _PendingInterrupt] = field(default_factory=dict)
     native_submissions: dict[str, Any] = field(default_factory=dict)
     cancelled: bool = False
+    root_scope_id: str = ""
 
 
 @dataclass
@@ -60,6 +61,7 @@ class _WireState:
     text_started: bool = False
     reasoning_open: bool = False
     terminal: bool = False
+    feedback_response_id: str | None = None
     text_content: str = ""
     text_items: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     reasoning_content: str = ""

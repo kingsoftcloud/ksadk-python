@@ -136,6 +136,13 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
                     "A2UI": True,
                     "Interrupt": checkpoint_resume_supported,
                     "Cancel": True,
+                    **({
+                        "InputImage": True,
+                        "InputDocument": True,
+                        **({"InputFileReference": True} if (
+                            kernel_runtime is not None and _kernel_ingress.authority_mode() == "hosted"
+                        ) else {}),
+                    } if getattr(state.agui_config, "runtime_type", None) == "langgraph" else {}),
                     **({"SessionEventReplay": True} if (
                         _kernel_ingress.kernel_route_active()
                         # Hosted AG-UI reads the shared Kernel log after
@@ -167,7 +174,7 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
     # intersect this surface with their renderer catalogue before selecting a
     # presentation profile; an older runtime has no such declaration.
     presentation_capabilities: dict[str, Any] = {}
-    managed_remote_surface = framework in {"codex", "langgraph"} and bool(
+    managed_remote_surface = framework == "langgraph" and bool(
         getattr(state.a2a_bootstrap, "outbound_enabled", False)
     )
     if framework == "adk" or managed_remote_surface:
@@ -187,6 +194,9 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
         ).model_dump(mode="json", by_alias=True)
     from ksadk.mcp_runtime.oauth.contract import CAPABILITY as MCP_AUTH_CAPABILITY
     oauth_ready = bool(kernel_runtime and kernel_runtime.worker._mcp_authorization)
+    interaction_v1 = _kernel_ingress.interaction_route_active(
+        launch_context=launch_context,
+    ) and _submit_interaction_route_available(state.app)
     return _action_response(
         "GetAgentUiBootstrap",
         {
@@ -211,10 +221,14 @@ async def build_ui_bootstrap(request, invocation_identity, *, state, executor, l
                 "Attachments": True,
                 "WorkspaceFiles": workspace_enabled,
                 "Approval": True,
-                "InteractionV1": _kernel_ingress.interaction_route_active(
-                    launch_context=launch_context,
-                )
-                and _submit_interaction_route_available(state.app),
+                "InteractionV1": interaction_v1,
+                # Local Kernel owns admitted form runs even without cooperative
+                # runner cancellation. Do not advertise general StopRun support.
+                **({"CancelSubmittedInteraction": True} if (
+                    interaction_v1 and framework == "langgraph"
+                    and state.local_interactions is not None
+                    and state.local_interactions.prepared
+                ) else {}),
                 "ApprovalPolicy": tool_approval_capability(),
                 "Thinking": True,
                 "StopRun": cancel_run_supported,

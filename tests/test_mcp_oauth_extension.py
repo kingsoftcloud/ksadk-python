@@ -232,30 +232,16 @@ async def test_public_commands_cannot_consume_oauth_wait(command_type):
 
 
 @pytest.mark.asyncio
-async def test_cloud_studio_stream_keeps_oauth_capability_outside_messages():
-    from unittest.mock import AsyncMock, Mock
+async def test_runagent_stream_keeps_oauth_capability_outside_messages():
+    from unittest.mock import Mock
 
     from ksadk.api.client import AgentEngineClient
-    from ksadk.studio.cloud import CloudDeploymentService, DirectAgentEngineCloudDeploymentGateway
-    from ksadk.studio.cloud_shared_web import CloudSharedWebBridge
 
     extensions = {"mcp.authorization": CAPABILITY}
     client = object.__new__(AgentEngineClient)
     client._open_chat_stream = Mock(return_value="opened-stream")
-    gateway = object.__new__(DirectAgentEngineCloudDeploymentGateway)
-    gateway.stream_client = client
-    gateway._chat_agent_id = lambda target: "agent"
-    service = object.__new__(CloudDeploymentService)
-    service.gateway = gateway
-    service._chat_target = AsyncMock(return_value=SimpleNamespace())
-    result = await CloudSharedWebBridge(service).open_run_stream(
-        "agent",
-        {
-            "SessionId": "session",
-            "Messages": [{"role": "user", "content": "read"}],
-            "Extensions": extensions,
-            "InvocationId": "original-request",
-        },
+    result = await client.chat_stream(
+        "agent", "read", "session", invocation_id="original-request", extensions=extensions
     )
     assert result == "opened-stream"
     body = client._open_chat_stream.call_args.args[0]

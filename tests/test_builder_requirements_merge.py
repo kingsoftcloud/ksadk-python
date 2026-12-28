@@ -252,7 +252,8 @@ def test_code_builder_bundles_attachment_runtime_requirements_without_optional_b
 
     assert "pypdf>=6.0.0" in deps
     assert "beautifulsoup4>=4.12.0" in deps
-    assert "rapidocr-onnxruntime>=1.2.0" not in deps
+    assert not set(CodeBuilder.BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS) & set(deps)
+    assert "pillow>=13.0.0,<14.0.0" not in deps
     assert set(CodeBuilder.BUNDLED_KSADK_MCP_RUNTIME_REQUIREMENTS) <= set(deps)
     assert set(CodeBuilder.BUNDLED_KSADK_POSTGRES_SESSION_REQUIREMENTS) <= set(deps)
     assert "boto3==1.40.61" not in deps
@@ -401,7 +402,8 @@ def test_code_builder_includes_attachment_ocr_runtime_when_enabled(tmp_path, mon
 
     assert "pypdf>=6.0.0" in deps
     assert "beautifulsoup4>=4.12.0" in deps
-    assert "rapidocr-onnxruntime>=1.2.0" in deps
+    assert set(CodeBuilder.BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS) <= set(deps)
+    assert "pillow>=13.0.0,<14.0.0" in deps
 
 
 def test_container_builder_uses_same_optional_runtime_detection(tmp_path):
@@ -459,7 +461,8 @@ def test_container_builder_bundles_attachment_runtime_requirements_without_optio
 
     assert "pypdf>=6.0.0" in deps
     assert "beautifulsoup4>=4.12.0" in deps
-    assert "rapidocr-onnxruntime>=1.2.0" not in deps
+    assert not set(CodeBuilder.BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS) & set(deps)
+    assert "pillow>=13.0.0,<14.0.0" not in deps
 
 
 def test_container_builder_includes_attachment_ocr_runtime_when_enabled(tmp_path, monkeypatch):
@@ -473,7 +476,8 @@ def test_container_builder_includes_attachment_ocr_runtime_when_enabled(tmp_path
 
     assert "pypdf>=6.0.0" in deps
     assert "beautifulsoup4>=4.12.0" in deps
-    assert "rapidocr-onnxruntime>=1.2.0" in deps
+    assert set(CodeBuilder.BUNDLED_KSADK_ATTACHMENT_OCR_RUNTIME_REQUIREMENTS) <= set(deps)
+    assert "pillow>=13.0.0,<14.0.0" in deps
 
 
 def test_container_builder_uses_same_framework_dependency_windows(tmp_path):

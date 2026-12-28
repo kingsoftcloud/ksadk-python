@@ -30,6 +30,7 @@ async def test_platform_jwks_rotation_preserves_purpose_and_body_binding():
     )
     pool = MagicMock()
     connection = AsyncMock()
+    connection.transaction = MagicMock()
     pool.acquire.return_value.__aenter__.return_value = connection
     ext = MCPAuthorizationExtension(
         SimpleNamespace(_pool=pool, _assert_fence=True),

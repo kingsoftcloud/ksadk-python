@@ -395,3 +395,48 @@ async def test_expected_admission_denial_has_actionable_error_without_error_log(
     assert result[-1].code == 'AGUI_ADMISSION_403'
     assert result[-1].message == 'AG-UI command owner mismatch'
     assert not [r for r in caplog.records if r.levelname == 'ERROR']
+
+
+@pytest.mark.parametrize("marked", [True, False])
+async def test_success_feedback_uses_durable_run_not_wire_id_on_replay(state, marked):
+    from ksadk.events.canonical_store import runtime_event_envelope
+    from ksadk.kernel.feedback import FeedbackTarget
+    from tests.kernel.test_agui_feedback import answer, done
+
+    agent, runtime = state
+    request = input(forwardedProps={"ksadk.presentation": {"profile": "agent-block-v1"}})
+    command = AgentControlCommand(
+        command_id=uuid4(), idempotency_key=hosted.enqueue_idempotency(request.run_id),
+        tenant_id="account", agent_instance_id="instance", session_id="session", command_type="enqueue",
+        payload={"content": "hello", "invocation_identity": agent._identity.to_payload(),
+                 "runtime_options": {"ag-ui": {"request_digest": hosted.request_digest(request)}}},
+        source={"kind": "agui", "ref": "request"}, authorization_ref="server-permit",
+        submitted_at="2026-11-17T00:00:00Z",
+    )
+    runtime.kernel_store.load_message.return_value = SimpleNamespace(command=command, accepted_seq=1)
+    target = hosted.execution_grant_run_id(command)
+    tracker = FeedbackTarget(target, marked)
+    item = tracker.prepare(answer(2, run_id=target))
+    tracker.observe(item)
+    terminal = tracker.prepare(done(run_id=target))
+
+    async def subscribe(session, cursor):
+        for event in [item, terminal]:
+            yield runtime_event_envelope(session, event).model_copy(update={"seq": event.seq})
+
+    runtime.session_events.subscribe = subscribe
+    projector = object.__new__(KsadkAGUIAgent)
+    projector._identity = agent._identity
+    projector._authorize_session = agent._authorize_session
+    projector._update_session_metadata_after_assistant_turn = AsyncMock()
+    for _ in range(2):
+        events = [e async for e in projector._kernel_run(request, admission={
+            "schema": hosted.SCHEMA, "tenant_id": "account", "request_digest": hosted.request_digest(request),
+            "receipts": [{"CommandId": str(command.command_id), "MessageId": str(uuid4())}],
+        })]
+        wire = events[-1].model_dump(mode="json", by_alias=True, exclude_none=True)
+        assert wire["type"] == "RUN_FINISHED" and wire["runId"] == request.run_id != target
+        assert wire.get("metadata") == wire.get("Metadata") == ({"response_id": target} if marked else None)
+        assert "ksadk_feedback" not in str(events)
+        custom = [e.value for e in events if e.type == "CUSTOM" and e.name == "ksadk.session_event"]
+        assert custom[-1].get("response_item_seq") == (2 if marked else None)

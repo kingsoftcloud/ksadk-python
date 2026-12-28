@@ -2,7 +2,7 @@
 
 There is deliberately no module-level ``app`` and no ``set_runner`` global.
 Every caller must provide a RuntimeExecutor and RuntimeLaunchContext through
-RuntimeAppConfig, so Web, protocol, harness, and generated entrypoints share the
+RuntimeAppConfig, so Web, protocol, and generated entrypoints share the
 same execution contract.
 """
 

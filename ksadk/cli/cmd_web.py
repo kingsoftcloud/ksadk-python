@@ -1,6 +1,5 @@
 """ksadk web - 启动统一本地 Web UI。"""
 
-import asyncio
 import os
 import webbrowser
 from pathlib import Path
@@ -141,6 +140,13 @@ def _default_project_stm_if_unset(
     if not preserve_session_pg and not any(name in os.environ for name in _STM_ENV_NAMES):
         os.environ["KSADK_STM_BACKEND"] = "sqlite"
         os.environ["KSADK_STM_PATH"] = session_db_path
+        if framework == "adk" and os.getenv("KSADK_SESSION_PATH") and not os.getenv("KSADK_ADK_SESSION_PATH"):
+            # A separate transcript database no longer creates the default ADK directory.
+            try:
+                Path(session_db_path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError:
+                # Keep ADK's existing persistence fallback on read-only projects.
+                print_warn("无法创建默认 ADK 短期记忆目录，当前会话可能无法持久化。")
     if not preserve_session_pg and not explicit_session_env_names.intersection(_SESSION_ENV_NAMES):
         os.environ["KSADK_SESSION_BACKEND"] = "local"
         os.environ["KSADK_SESSION_PATH"] = session_db_path
@@ -271,45 +277,11 @@ def web(agent_dir: str, port: int, host: str, model: str, no_open: bool):
         print_error("未检测到支持的框架")
         raise SystemExit(1)
 
-    if result.type.value == "codex":
-        raw_config = getattr(result, "raw_config", None) or {}
-        if str(raw_config.get("artifact_type") or "").strip().lower() == "managedruntime":
-            from ksadk.managed_runtime import (
-                ManagedRuntimeError,
-                resolve_local_managed_runtime,
-            )
-
-            try:
-                resolved_runtime = asyncio.run(
-                    resolve_local_managed_runtime(
-                        raw_config,
-                        region=os.getenv("KSYUN_REGION", "cn-beijing-6"),
-                    )
-                )
-            except ManagedRuntimeError as exc:
-                print_error(str(exc))
-                raise SystemExit(1) from exc
-            runtime_config = raw_config.setdefault("runtime", {})
-            if isinstance(runtime_config, dict):
-                runtime_config["version"] = resolved_runtime.version
-            print_kv(
-                "Runtime",
-                f"{resolved_runtime.name}@{resolved_runtime.version}",
-                value_style="#58a6ff",
-            )
-            if resolved_runtime.source == "installed-unlocked":
-                print_warn(
-                    "离线使用本机已安装 Runtime；云端构建前请显式锁定版本"
-                    "或连接 AgentEngine 获取默认版本"
-                )
-
-    # Map framework types to display names
     framework_map = {
         "adk": "ADK",
         "langchain": "LangChain",
         "langgraph": "LangGraph",
         "deepagents": "DeepAgents",
-        "codex": "Codex",
     }
     display_name = framework_map.get(result.type.value, result.name)
     print_kv("框架", display_name, value_style="#2da44e")

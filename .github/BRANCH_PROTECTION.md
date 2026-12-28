@@ -29,5 +29,7 @@ public candidate pull requests; preserve public history and keep the internal
   `workflow_dispatch` events. It must not run on plain `push`.
 - The public candidate must pass the complete local `make public-preflight`
   and required PR checks before merge. `Publish PyPI` rechecks
-  `make public-preflight-publish` and `make public-publish-gate`, then builds
+  the merged PR, the exact source tree, an independent GitHub approval of
+  the final PR head and the release CI checks before building and again
+  before uploading. The full workflow runs `make public-preflight-publish`
   and audits both Python distributions before the first upload.

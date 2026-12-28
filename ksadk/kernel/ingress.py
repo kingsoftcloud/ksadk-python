@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Agent Kernel ingress 收敛层（Kernel Task 8）。
 
-把 KsADK 现有五个入口（RunAgent / Responses / AG-UI / A2A / Studio）的
+把 RunAgent、Responses、AG-UI、A2A 入口的
 mutation 统一收敛到 ``AgentKernel.submit``：
 
 - **opt-in 灰度**：只有 ``KSADK_AGENT_KERNEL=1`` 且进程内注册了 kernel
@@ -72,14 +72,6 @@ _TRUTHY = {"1", "true", "yes", "on"}
 logger = logging.getLogger(__name__)
 
 _kernel: Any | None = None
-_teams_ingress_gate: Any | None = None
-
-
-def set_teams_ingress_gate(gate: Any | None) -> None:
-    """Install the trusted Teams gate alongside its actual Kernel runtime."""
-    global _teams_ingress_gate
-    _teams_ingress_gate = gate
-
 
 
 def kernel_ingress_enabled() -> bool:
@@ -456,55 +448,6 @@ def map_a2a_task(
     )
 
 
-def map_studio_request(
-    *,
-    session_id: str,
-    idempotency_key: str,
-    content: Any,
-    run_id: str | None = None,
-    trusted: TrustedRuntimeContext,
-    runtime_options: Mapping[str, Any] | None = None,
-    execution_grant_id: str | None = None,
-    command_id: uuid.UUID | None = None,
-) -> AgentControlCommand:
-    """Studio run -> enqueue；studio run id 保存在 correlation ref。"""
-
-    payload: dict[str, Any] = {"content": content}
-    if runtime_options:
-        payload["runtime_options"] = dict(runtime_options)
-    if execution_grant_id:
-        payload["execution_grant_id"] = execution_grant_id
-    return _command(
-        trusted=trusted,
-        command_type="enqueue",
-        session_id=session_id,
-        idempotency_key=idempotency_key,
-        payload=payload,
-        correlation_id=run_id,
-        command_id=command_id,
-    )
-
-
-def map_scheduler_request(
-    *,
-    session_id: str,
-    idempotency_key: str,
-    content: Any,
-    occurrence_id: str,
-    trusted: TrustedRuntimeContext,
-) -> AgentControlCommand:
-    """Scheduler occurrence -> enqueue with durable source and correlation IDs."""
-
-    return _command(
-        trusted=trusted,
-        command_type="enqueue",
-        session_id=session_id,
-        idempotency_key=idempotency_key,
-        payload={"content": content},
-        correlation_id=occurrence_id,
-    )
-
-
 def map_control_request(
     *,
     command_type: str,
@@ -780,23 +723,13 @@ def _build_kernel_router() -> Any:
                     "authorization_ref": permit.permit_id,
                 }
             )
-        # Teams authorization is separate from native AgentControl admission.
-        # No local self-signed compatibility path may grant Teams execution.
+        # This SDK cannot authorize execution on behalf of a Teams host.
         if body.get("teams") is not None or command.payload.get("teams_context_ref"):
-            if permit_data is None or _teams_ingress_gate is None:
-                return JSONResponse(
-                    status_code=403,
-                    content={"error": {"Code": "teams_authorization_required",
-                                       "Message": "Teams Host authorization is required"}},
-                )
-        if _teams_ingress_gate is not None:
-            from ksadk.kernel.execution_grants import ExecutionGrantBlocked
-            from ksadk.kernel.teams_host_http import host_error
-            try:
-                await _teams_ingress_gate(command=command, teams=body.get("teams"), kernel=kernel,
-                                          native_permit=permit)
-            except (ValueError, ExecutionGrantBlocked) as error:
-                return host_error(error)
+            return JSONResponse(
+                status_code=403,
+                content={"error": {"Code": "teams_authorization_required",
+                                   "Message": "Teams Host authorization is required"}},
+            )
         await _ensure_shared_log_session(command)
         receipt = await kernel.submit(command, permit=permit)
         status = receipt_http_status(receipt)
@@ -1113,8 +1046,6 @@ __all__ = [
     "map_control_request",
     "map_responses_request",
     "map_run_request",
-    "map_scheduler_request",
-    "map_studio_request",
     "receipt_error_payload",
     "receipt_http_status",
     "receipt_response_headers",

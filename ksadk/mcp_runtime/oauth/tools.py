@@ -190,6 +190,29 @@ class McpOAuthTools:
         if discovery_tools and len(self.connectors) != len(self.servers):
             raise ValueError("MCP connection tool name collision")
 
+    @classmethod
+    def from_env(
+        cls,
+        raw_value: str | None = None,
+        *,
+        extra_oauth_servers: Mapping[str, Any] | Sequence[str] | None = None,
+        read_only_tools: Mapping[str, Sequence[str]] | None = None,
+        execution_policies: Mapping[str, Mapping[str, Any]] | None = None,
+        discovery_tools: bool = True,
+        timeout: float = 30.0,
+    ):
+        """Load platform-injected KSADK_MCP_SERVERS (API Key HTTP/SSE + OAuth) as PlatformMcpTools."""
+        from ksadk.mcp_runtime.langgraph_mcp import PlatformMcpTools
+
+        return PlatformMcpTools.from_env(
+            raw_value,
+            extra_oauth_servers=extra_oauth_servers,
+            read_only_tools=read_only_tools,
+            execution_policies=execution_policies,
+            discovery_tools=discovery_tools,
+            timeout=timeout,
+        )
+
     @staticmethod
     def reset(_state):
         """Return updates at the start of a new turn, never during native resume."""

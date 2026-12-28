@@ -9,7 +9,7 @@ import pytest
 from langgraph.graph import StateGraph, START, END
 
 from ksadk.a2a.langgraph_recovery import managed_checkpoint
-from ksadk.harness.engine.postgres_checkpointer import create_bounded_postgres_saver
+from ksadk.runtime.postgres_checkpointer import create_bounded_postgres_saver
 
 
 class State(TypedDict):

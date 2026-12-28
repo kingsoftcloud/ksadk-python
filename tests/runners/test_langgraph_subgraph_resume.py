@@ -379,3 +379,71 @@ async def test_restored_legacy_card_matches_only_its_original_occurrence(runtime
     with pytest.raises(ValueError, match="does not match a live native task"):
         await adapter.restore_interaction_context(handle, [legacy], original + events)
     assert not answers
+
+
+@pytest.mark.parametrize("invalid", [None, "run", "stale", "generation", "checkpoint"])
+async def test_kernel_rebinds_only_the_exact_legacy_native_wait(runtime, invalid):
+    """0.8.10 persisted a run-scoped ID and a private target in the Kernel store."""
+    from ksadk.events.identity import stable_item_id
+
+    runner, _, _ = runtime
+    answers = []
+
+    def ask(state):
+        first = interrupt("same")
+        second = interrupt("same")
+        answers.append((first, second))
+        return {"messages": [("assistant", "done")]}
+
+    build_graph(runtime, ask, depth=0)
+    events = [
+        e async for e in runner.stream_canonical_events(
+            {"invocation_id": "old", "session_id": "session", "input": "go"}
+        )
+    ]
+    card = next(e for e in events if e.event_type == "interaction.requested")
+    stop = next(e for e in events if e.event_type == "continuation.created")
+    adapter = LangGraphRuntimeAdapter(runner)
+    handle = RunHandle(
+        run_id=card.run_id, session_id="session", runtime_type="langgraph", native_ref=stop.ref
+    )
+    await adapter.attach(handle)
+
+    async def submit(card, generation, value):
+        target = dict(card._native_target, generation=generation)
+        run_id = "different" if value == "second" and invalid == "run" else handle.run_id
+        public_id = stable_item_id(
+            "langgraph", run_id, "wait", target["call_id"], target["task_id"], str(generation)
+        )
+        if value == "second" and invalid == "generation":
+            target["generation"] = 0
+        if value == "second" and invalid == "checkpoint":
+            target["checkpoint_id"] = "other"
+        record = SimpleNamespace(
+            provider_id="langgraph", run_id=handle.run_id, interaction_id=public_id,
+            native_target=target,
+        )
+        adapter.remember_native_interactions(handle, [record])
+        assert "legacy_wait_position" not in target
+        await adapter.resume(
+            handle,
+            ResumeTarget(kind="checkpoint_id", id=stop.ref["checkpoint_id"]),
+            ResumePayload(kind="hitl_answer", call_id=public_id, data=value),
+        )
+        return [event async for event in adapter.stream(handle)]
+
+    events = await submit(card, 0, "first")
+    assert events[-1].event_type == "run.interrupted"
+    again = next(e for e in events if e.event_type == "interaction.requested")
+    if invalid:
+        if invalid == "checkpoint":
+            with pytest.raises(ValueError, match="requested checkpoint"):
+                await submit(again, 1, "second")
+        else:
+            rejected = await submit(again, 0 if invalid == "stale" else 1, "second")
+            assert rejected[-1].event_type == "run.failed"
+        assert not answers
+    else:
+        completed = await submit(again, 1, "second")
+        assert completed[-1].event_type == "run.completed"
+        assert answers == [("first", "second")]

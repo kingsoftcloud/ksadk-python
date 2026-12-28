@@ -296,7 +296,6 @@ class TargetKind(str, Enum):
     LOCAL_SOURCE = "local_source"
     STUDIO_BUILD = "studio_build"
     A2A = "a2a"
-    CODEX_WORKTREE = "codex_worktree"
 
 
 class TargetSnapshot(EvaluationModel):

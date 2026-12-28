@@ -1,0 +1,118 @@
+---
+title: "本地 ACP stdio Agent"
+description: "用支持 ACP 的客户端运行一个明确指定的本地 LangGraph 项目"
+---
+
+KsADK 可以在本地作为 [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/initialization) 的 Agent。客户端启动一个进程，通过标准输入和输出交换 ACP v1 消息。这个可选入口不监听网络端口。使用包含此入口的源码或构建产物。
+
+## 启动
+
+在可信 SDK 源码目录中创建隔离环境。以下示例适用于 macOS 或 Linux 上的 Python 3.12 至 3.15。
+
+```bash
+uv sync --extra acp
+uv run --no-sync python -P -m ksadk.acp --help
+```
+
+在客户端的自定义 stdio Agent 配置中，将命令设为该环境中 Python 的绝对路径，逐项传入以下参数。把两个路径换成实际绝对目录。先确认项目代码和依赖可信，项目导入及其工具会使用启动账号的本机权限。
+
+```text
+-P
+-m
+ksadk.acp
+/path/to/trusted-agent
+--workspace
+/path/to/workspace
+```
+
+客户端的 `session/new.cwd` 必须对应指定工作区。省略 `--workspace` 时使用项目目录。项目选择和进程工作目录始终由启动参数中的项目决定。工作区校验只限制客户端选择会话的目录，无法隔离项目代码的文件或网络访问。
+
+## 无模型示例
+
+在项目目录保存以下 `agent.py`，然后从客户端发一条文本。示例只处理固定样例，无文件写入或模型调用。
+
+```python title="agent.py"
+from langchain_core.messages import AIMessage
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.types import interrupt
+
+
+def begin(state):
+    get_stream_writer()("Checking the sample…")
+    return {}
+
+
+def summarize(state):
+    result = interrupt({
+        "action_requests": [{"name": "summarize_rows", "args": {"rows": 12}}],
+        "review_configs": [{
+            "action_name": "summarize_rows",
+            "allowed_decisions": ["approve", "reject"],
+        }],
+    })
+    approved = result["decisions"][0]["type"] == "approve"
+    reply = "12 sample rows." if approved else "Skipped the summary."
+    return {"messages": [AIMessage(content=reply)]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("begin", begin)
+builder.add_node("summarize", summarize)
+builder.add_edge(START, "begin")
+builder.add_edge("begin", "summarize")
+builder.add_edge("summarize", END)
+root_agent = builder.compile()
+```
+
+同意一次应看到 `12 sample rows.`，拒绝一次应看到 `Skipped the summary.`。应用必须正确处理拒绝结果。客户端取消当前决定或发送 `session/cancel` 后，运行停止，已经发生的副作用不会自动撤销。
+
+## 跨进程继续对话
+
+默认会话只在当前进程有效。要让同一个客户端在重启后继续对话，可在启动命令中指定专用的本地目录。
+
+```bash
+python -P -m ksadk.acp /path/to/trusted-agent --workspace /path/to/workspace \
+  --state-dir /path/to/private/acp-state
+```
+
+选择父目录已存在的绝对路径。首次启动时，Agent 会创建权限为 `0700` 的目录，也可以使用当前账户独占的空目录。仅支持 SDK 自动绑定的本地 SQLite 检查点。检查点可能包含未加密的提示、模型回复和工具数据。请将目录保存在可信的本地磁盘上，避免纳入项目、共享或同步。图状态结构发生不兼容变更时请改用新目录。
+
+1. 首次连接时保留 `session/new` 返回的 `sessionId` 和客户端的对话记录。
+2. 在一轮正常结束后，向原连接发送 `session/close` 并等待成功响应，或退出进程。新连接需使用同一项目、工作区和状态目录，握手中应有 `agentCapabilities.sessionCapabilities.resume`。
+3. 发送 [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup)，携带原始 `sessionId`、相同的 `cwd` 和空数组 `mcpServers`。成功响应为 `{}`。客户端保留原来的历史，下一次 `session/prompt` 直接使用恢复的原生上下文。
+
+同一会话同时只允许一个进程持有。已占用时会返回 `-32600`。未知会话、检查点丢失或上轮仍在等待审批、被取消、失败或异常退出时，恢复请求会返回 `-32002`。请先核对外部操作的实际结果，避免重复执行。审批决定不会跨轮复用。
+
+### 在没有聊天记录的客户端重开
+
+需要重放旧消息时，从首次启动起就要显式开启记录，并使用新的私有目录。
+
+```bash
+python -P -m ksadk.acp /path/to/project \
+  --state-dir /path/to/private/acp-with-history --save-history
+```
+
+重新连接时沿用相同的项目、工作区、目录和开关。确认 `agentCapabilities.loadSession` 为 `true`，再用与 `session/resume` 相同的参数调用 `session/load`。客户端应从空白视图接收有序的 `session/update`，收到成功响应 `{}` 后再发送下一条提示。加载失败时丢弃本次加载的片段。已有完整历史的客户端仍可使用 `session/resume`，避免重复显示。
+
+启用后，目录中还会以明文保存用户文字、公开回复及客户端看到的审批预览、决定和工具状态。记录会随会话增长。即使中断的轮次无法恢复，已写入的片段也可能保留在磁盘上。请妥善保管目录，避免共享、提交或上传。仅保留原生检查点的旧目录无法补齐这些记录，切换开关时请更换目录。
+
+## 能力边界
+
+| 方法 | 行为 |
+| --- | --- |
+| `initialize`、`session/new` | 每个进程一次握手，可创建多个隔离会话。仅支持带原生检查点的本地 LangGraph 项目。 |
+| `session/resume` | 仅在启用 `--state-dir` 时声明和支持，恢复时不发送历史消息。 |
+| `session/load` | 需同时开启 `--state-dir` 和 `--save-history`。校验完整记录和原生检查点后重放消息，不会重发审批请求、复用授权或执行工具。 |
+| `session/close` | 关闭指定会话，取消尚未结束的工作并释放占用，其他会话仍可使用。重复关闭返回 `{}`。关闭不会删除已保存的检查点。若无法确认中断，关闭请求会报错，请先核对工具执行结果。 |
+| `session/prompt`、`session/update` | 仅接受文本提示。同一会话一次只运行一个请求，公开模型增量按块发送，同一条消息的 `messageId` 保持不变。可替换的进度以完成快照为准。若模型在输出正文后失败，已发出的片段会标注 `[Response interrupted.]`，恢复后的答复使用新的 ID。 |
+| `session/request_permission` | 仅处理完整、可预览并允许同意和拒绝的 LangChain HITL 请求。一次决定覆盖同一请求的所有动作。每次必须重新选择。审批结果仅说明框架已消费该决定。 |
+| `session/cancel` | 向当前会话发送中断，等待原生终态。无法确认时返回错误，避免继续使用状态未知的会话。 |
+
+子图的增量不会直接发送给客户端。如果根图明确采用了某条公开的子图答复，客户端在根图完成时收到一次正文。内部模型消息和检查点里未被本轮重写的旧答复不会作为最终结果重发。
+
+审批与工具执行各有独立的记录。只有 LangGraph 根图在 `tools` 通道上公开的实际执行才显示工具名和状态，工具参数、输出和异常详情留在本地。上面的示例直接返回文本，因此只会产生审批记录。若运行结束时尚未收到执行结果，客户端会看到 `failed` 和 `outcome unconfirmed`。重试前请先检查实际写入。
+
+不支持客户端传入 MCP 服务、文件读写、终端、多媒体、结构化表单、远程托管或 `session/list`。未识别的审批不能自动通过。请检查客户端能否展示操作名和参数。项目日志写入标准错误，请自行脱敏。标准输出仅承载协议消息。
+
+运行指令和待处理审批保存在进程的临时目录中。单独启用 `--state-dir` 时只保留原生图检查点、会话归属和完成标记。项目自行写入的数据仍由项目管理。强制结束进程后，临时数据可能需要手动清理。

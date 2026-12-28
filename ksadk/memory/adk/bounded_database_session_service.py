@@ -10,7 +10,7 @@ from typing import Any, AsyncIterator
 from sqlalchemy import event, text
 
 from ksadk.compat.adk_compat import DatabaseSessionService
-from ksadk.sessions.db_budget import DatabaseBudget, session_db_budget
+from ksadk.sessions.db_budget import DatabaseBudget, install_asyncpg_limits, session_db_budget
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +40,9 @@ class BoundedADKDatabaseSessionService(DatabaseSessionService):
             connect_args={
                 "timeout": phase.connect_seconds,
                 "command_timeout": phase.write_sql_seconds,
-                "server_settings": {
-                    "statement_timeout": str(max(1, int(phase.write_sql_seconds * 1000))),
-                    "lock_timeout": str(max(1, int(phase.lock_seconds * 1000))),
-                },
             },
         )
+        install_asyncpg_limits(self.db_engine, phase)
         event.listen(self.db_engine.sync_engine, "checkout", self._on_checkout)
         event.listen(self.db_engine.sync_engine, "checkin", self._on_checkin)
 
@@ -153,12 +150,10 @@ class BoundedADKDatabaseSessionService(DatabaseSessionService):
                 # SET LOCAL shares ADK's transaction, so it cannot split an
                 # event/state update or leak limits to the next pool borrower.
                 await sql_session.execute(
-                    text("SELECT set_config('statement_timeout', :milliseconds, true)"),
-                    {"milliseconds": str(max(1, int(sql_seconds * 1000)))},
-                )
-                await sql_session.execute(
-                    text("SELECT set_config('lock_timeout', :milliseconds, true)"),
-                    {"milliseconds": str(max(1, int(self.db_budget.lock_seconds * 1000)))},
+                    text("SELECT set_config('statement_timeout', "
+                         "LEAST(NULLIF(setting::bigint, 0), CAST(:milliseconds AS bigint))::text, true) "
+                         "FROM pg_settings WHERE name='statement_timeout'"),
+                    {"milliseconds": max(1, int(sql_seconds * 1000))},
                 )
                 yield sql_session
             except BaseException:

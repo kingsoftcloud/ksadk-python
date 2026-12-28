@@ -9,6 +9,11 @@ from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
 
+from ksadk.events.adapters._langgraph_openai import (
+    install_openai_reasoning,
+    restore_openai_message,
+)
+
 
 class NativeModelTasks(BaseCallbackHandler):
     """Correlate v3 message starts with the async task that emitted them.
@@ -20,6 +25,7 @@ class NativeModelTasks(BaseCallbackHandler):
     run_inline = True
 
     def __init__(self) -> None:
+        install_openai_reasoning()
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._pending_calls: set[str] = set()
 
@@ -28,6 +34,7 @@ class NativeModelTasks(BaseCallbackHandler):
 
     def on_llm_end(self, response, *, run_id: UUID, **kwargs) -> None:
         self._pending_calls.discard(str(run_id))
+        restore_openai_message(response)
 
     def on_llm_error(self, error, *, run_id: UUID, **kwargs) -> None:
         self._pending_calls.discard(str(run_id))

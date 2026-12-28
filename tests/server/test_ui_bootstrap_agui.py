@@ -84,7 +84,8 @@ def test_bootstrap_advertises_agui_only_when_endpoint_is_enabled():
         "Runtime": "copilotkit",
         "Endpoint": "/agentengine/agui",
         "Version": "1.0",
-        "Capabilities": {"A2UI": True, "Interrupt": True, "Cancel": True},
+        "Capabilities": {"A2UI": True, "Interrupt": True, "Cancel": True,
+                         "InputImage": True, "InputDocument": True},
     }
     assert data["Transports"][1]["Protocol"] == "responses"
 
@@ -175,6 +176,8 @@ def test_bootstrap_does_not_advertise_agui_interrupt_without_runtime_checkpoint(
     data = response.json()["Data"]
     assert data["HostedChat"]["Transports"][0]["Capabilities"] == {
         "A2UI": True,
+        "InputImage": True,
+        "InputDocument": True,
         "Interrupt": False,
         "Cancel": True,
     }
@@ -214,7 +217,7 @@ def test_bootstrap_refreshes_capability_without_loading_lazy_runner():
 def test_runtime_bootstrap_declares_adk_presentation_surface_only_for_supported_producer():
     from ksadk.conversations.contracts import ConversationSurface
 
-    for framework in ("adk", "langgraph", "codex"):
+    for framework in ("adk", "langgraph"):
         executor, context = _execution_for(_Runner(), framework)
         app = create_runtime_app(RuntimeAppConfig(
             runtime_executor=executor, launch_context=context, route_groups={"ui_bootstrap"},
@@ -232,10 +235,10 @@ def test_runtime_bootstrap_declares_adk_presentation_surface_only_for_supported_
             assert "ConversationSurface" not in capabilities
 
 
-def test_managed_codex_and_langgraph_declare_remote_agent_surface():
+def test_managed_langgraph_declares_remote_agent_surface():
     from ksadk.conversations.contracts import ConversationSurface
 
-    for framework in ("codex", "langgraph"):
+    for framework in ("langgraph",):
         executor, context = _execution_for(_Runner(), framework)
         app = create_runtime_app(RuntimeAppConfig(
             runtime_executor=executor, launch_context=context, route_groups={"ui_bootstrap"},

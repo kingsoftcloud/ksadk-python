@@ -36,7 +36,7 @@ agentengine studio --help
 | `config` | 管理模型和项目设置 | 是 |
 | `run` | 运行终端循环或本地 API server | 是 |
 | `web` | 启动本地浏览器 UI | 是 |
-| `studio` | 启动本地 Agent 构建与调试工作区 | 是 |
+| `studio` | 显示 Studio 官网下载地址 | 是 |
 | `a2a` | 在配置后暴露 A2A surface | 是 |
 | `replay` | 只读回放 RuntimeEvent 历史 | 是 |
 | `mcp` | 构建或管理 MCP 资源 | 取决于目标 |
@@ -62,19 +62,12 @@ agentengine studio --help
 ```bash title="bash"
 agentengine init my-agent -f langgraph
 agentengine init my-agent -f adk
-agentengine init my-codex-agent -f codex
 agentengine init my-agent --from-agent ./existing_agent.py
 ```
 
 支持的 framework flag 包括 `adk`、`langchain`、`langgraph`、`deepagents`、
-`openclaw`、`hermes` 和 `codex`。公开示例应优先使用不依赖内部基础设施就能本地运行的框架。
+`openclaw` 和 `hermes`。公开示例应优先使用不依赖内部基础设施就能本地运行的框架。
 
-<Callout type="info" title="0.8 新增：声明式 Codex 项目">
-`agentengine init --framework codex` 只生成 `agentengine.yaml`、`.env`、
-`requirements.txt` 和 README，不生成 `agent.py`。它的 `artifact_type` 是
-`ManagedRuntime`；本机运行原生 Codex 子进程，云端由服务端选择 Runtime 镜像。详见
-[Codex Managed Runtime](../framework/guides/managed-runtime.mdx)。
-</Callout>
 
 <Callout type="info">
   导入已有代码后，先检查 `agentengine.yaml` 再运行。
@@ -129,29 +122,16 @@ agentengine web . --model my-model
 agentengine web . --no-open
 ```
 
-Codex ManagedRuntime 同样使用 `agentengine web . --no-open`。它会校验当前操作系统
-对应的本地 Codex 二进制；离线但未显式锁定 Runtime 版本时会给出未锁定提示。
-
 ### `agentengine studio`
 
-启动只监听 loopback 的本地 Agent 构建工作区：
+执行下面任一命令即可获取 [AgentKit Studio](https://github.com/kingsoftcloud/agentkit-studio) 官网下载地址。本地图形终端还会尝试在默认浏览器打开官网。请手动安装并启动应用。
 
-```bash title="bash"
-agentengine studio .
-agentengine studio . --port 8081 --no-open
-agentengine studio . --env-file ./model.env --codex-proxy auto
+```bash
+ksadk studio
+agentengine studio
 ```
 
-Studio 使用单一 React shell 承载 Agent、会话、构建、资源、Trace 与任务编排页面，根路径
-直接进入工作区；没有需要单独维护的 `/chat` 前端。模型环境可从当前进程、全局配置或显式
-`--env-file` 解析，浏览器写操作使用本地 session 与 CSRF 双重校验。
-
-`studio/static` 是随 Python 包分发的 React 生产构建产物。公开仓、sdist 与 wheel 不包含
-Studio 的 React / TypeScript 可编辑源码；`make build-wheel` 和 `make public-build-check`
-会校验并打包经过审计的静态产物。
-
-从启动工作区到创建、构建和测试 Agent 的完整流程见
-[AgentKit Local Studio](/cn/docs/framework/guides/agentkit-local-studio)。
+命令不接收工作区路径或安装参数，也不读取项目配置或迁移凭据。在 SSH、CI 或浏览器不可用时，复制终端显示的地址即可。调试单个项目请用 `ksadk web .`，无桌面服务器可用 `ksadk web . --no-open`。
 
 ### `ksadk replay` / `agentengine replay`
 
@@ -204,21 +184,6 @@ agentengine openclaw --help
 <Callout type="info">
   解释或审核部署形态命令时，在支持的地方使用 `--dry-run`。
 </Callout>
-
-### Codex ManagedRuntime（0.8 新增）
-
-`artifact_type: ManagedRuntime` 让 `agentengine build .` 自动生成只含 YAML 与 lock 的
-本地审计 zip。它不是部署上传物；直接部署会以内联 manifest 请求服务端解析 Runtime catalog：
-
-```bash title="bash"
-agentengine build .
-agentengine deploy . --target serverless --dry-run
-agentengine deploy . --target serverless
-```
-
-ManagedRuntime 不使用 KS3 代码包，因此不能传 `--push`、`--ks3-bucket` 或 `--ks3-path`。
-强制 `--mode code` 也会失败，避免把开发机平台二进制打入 Linux 部署路径。需要完全自管镜像时，
-使用显式 `--mode container`。
 
 ### 运行时 env 透传
 

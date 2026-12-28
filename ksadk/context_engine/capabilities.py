@@ -176,37 +176,12 @@ def deepagents_context_capabilities() -> ContextCapabilities:
     )
 
 
-def codex_context_capabilities() -> ContextCapabilities:
-    """Codex：native_runtime。
-
-    base_instructions 移交后端 thread；history 由后端 thread_id 拥有；无 memory hook；
-    无 skills 暴露；compaction 后端拥有。KsADK 不重复注入完整 Transcript、不运行第二套
-    compaction。
-    """
-    return ContextCapabilities(
-        integration_mode="native_runtime",
-        prompt_owner="native",
-        history_owner="native",
-        compaction_owner="native",
-        memory_owner="native",
-        skill_owner="native",
-        prompt_projection=frozenset({"base_instructions", "thread"}),
-        memory_read=False,
-        memory_write=False,
-        core_memory=False,
-        native_skills=True,
-        token_accounting="runtime_reported",
-        supports_context_snapshot=True,
-    )
-
-
 # detection_result.type.value → 已知 Runner capability 工厂。显式枚举，不靠 hasattr。
 _KNOWN_RUNNER_CAPABILITIES: dict[str, Any] = {
     "adk": adk_context_capabilities,
     "langgraph": langgraph_context_capabilities,
     "langchain": langchain_context_capabilities,
     "deepagents": deepagents_context_capabilities,
-    "codex": codex_context_capabilities,
 }
 
 
@@ -238,7 +213,7 @@ def capabilities_for_runtime_type(runtime_type: str | None) -> ContextCapabiliti
     """按 ``runtime_type``（平台边界 ``BaseRuntime.runtime_type``）显式分派 capability。
 
     对 framework runner，``runtime_type`` 与 ``detection_result.type.value`` 一致
-    （adk/langgraph/langchain/deepagents/codex），故 canonical conversation execution
+    （adk/langgraph/langchain/deepagents），故 canonical conversation execution
     路径在 ``build_run_input`` 阶段（尚未拿到 adapter/runner 实例）也能取得正确 ownership，
     不落成默认 opaque。未知 runtime_type 走 DEFAULT。
     """
@@ -422,7 +397,6 @@ def reset_capability_circuit(runner: Any | None = None, runtime_type: str | None
 # 按 runtime_type 列出 Studio 可选 ownership（context.ownership 字段值）。
 # auto = 由 capability 推导；ksadk/framework/native 必须与 capability 兼容。
 _OWNERSHIP_CHOICES: dict[str, tuple[str, ...]] = {
-    "codex": ("native",),
     "adk": ("framework",),  # 后续开放 assisted
     "langgraph": ("framework", "ksadk"),
     "langchain": ("framework",),
@@ -455,14 +429,10 @@ def validate_ownership_for_runtime(ownership: str, *, runtime_type: str | None) 
 def resolve_ownership(ownership: str, *, runtime_type: str | None) -> str:
     """把 ``context.ownership`` 解析为实际 prompt ownership（ksadk/framework/native）。
 
-    ``auto`` → 解析为该 runtime 的**保守产品默认**（方案 §5.2：langgraph/adk 默认 framework，
-    codex 默认 native），而非 capability 上限——capability 表示“能接管”，不代表“默认接管”。
+    自定义 Agent 默认由框架管理上下文。
     显式值原样返回（已由 ``validate_ownership_for_runtime`` 校验）。
     """
     if ownership == "auto":
-        rt = str(runtime_type or "").strip().lower()
-        if rt == "codex":
-            return "native"
         return "framework"  # langgraph/adk/langchain/deepagents 默认 framework
     return ownership
 

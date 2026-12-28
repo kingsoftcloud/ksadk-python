@@ -88,68 +88,8 @@ class TestMem0ErrorHandling:
             assert backend.search_memory("user1", "drinks") == ["likes tea"]
 
 
-class TestHarnessMemoryPolicyProjection:
-    def test_no_memory_env_disables_the_policy(self, monkeypatch):
-        for key in ("KSADK_LTM_BACKEND", "KSMEM_MEMORY_ID", "MEM0_API_KEY", "MEM0_MEMORY_ID"):
-            monkeypatch.delenv(key, raising=False)
-
-        from ksadk.runtime.factory import _harness_memory_policy
-
-        assert _harness_memory_policy() is None
-
-    def test_mem0_env_projects_to_mem0_provider(self, monkeypatch):
-        monkeypatch.delenv("KSADK_LTM_BACKEND", raising=False)
-        monkeypatch.delenv("KSMEM_MEMORY_ID", raising=False)
-        monkeypatch.setenv("MEM0_BASE_URL", "https://gw.example.com")
-        monkeypatch.setenv("MEM0_API_KEY", "key")
-        monkeypatch.setenv("MEM0_MEMORY_ID", "mem-id")
-
-        from ksadk.runtime.factory import _harness_memory_policy
-
-        policy = _harness_memory_policy()
-        assert policy is not None
-        assert policy.enabled is True
-        assert policy.provider_ref == "mem0"
-
-    def test_explicit_backend_wins_over_env_credentials(self, monkeypatch):
-        monkeypatch.setenv("KSADK_LTM_BACKEND", "local")
-        monkeypatch.setenv("MEM0_API_KEY", "key")
-        monkeypatch.setenv("MEM0_MEMORY_ID", "mem-id")
-
-        from ksadk.runtime.factory import _harness_memory_policy
-
-        policy = _harness_memory_policy()
-        assert policy is not None
-        assert policy.provider_ref == "local-sqlite"
 
 
-class TestHarnessMemoryRuntimeFromPolicy:
-    def test_unknown_provider_ref_fails_loudly(self):
-        from ksadk.harness.memory_runtime import HarnessMemoryError, HarnessMemoryRuntime
-        from ksadk.harness.spec import HarnessSpec, MemoryPolicy
-
-        spec = HarnessSpec(
-            agent_revision_ref="agent-revision://demo@1",
-            model={"profile_ref": "model-profile://demo@1"},
-            prompt={"instructions": "hi"},
-            memory_policy=MemoryPolicy(enabled=True, provider_ref="nope"),
-        )
-
-        with pytest.raises(HarnessMemoryError):
-            HarnessMemoryRuntime.from_policy(spec)
-
-    def test_disabled_policy_returns_none(self):
-        from ksadk.harness.memory_runtime import HarnessMemoryRuntime
-        from ksadk.harness.spec import HarnessSpec, MemoryPolicy
-
-        spec = HarnessSpec(
-            agent_revision_ref="agent-revision://demo@1",
-            model={"profile_ref": "model-profile://demo@1"},
-            prompt={"instructions": "hi"},
-            memory_policy=MemoryPolicy(enabled=False),
-        )
-
-        assert HarnessMemoryRuntime.from_policy(spec) is None
 
 
 class TestMem0HardeningFollowups:
@@ -191,32 +131,6 @@ class TestMem0HardeningFollowups:
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/")
         assert exc_info.value.code == 302
-
-    def test_managed_harness_runtime_adapter_wires_memory_runtime_from_policy(self, monkeypatch):
-        from ksadk.harness.managed_runtime import ManagedHarnessRuntimeAdapter
-        from ksadk.harness.spec import HarnessSpec, MemoryPolicy
-
-        monkeypatch.setenv("MEM0_API_KEY", "gw-key")
-        monkeypatch.setenv("MEM0_MEMORY_ID", "mem-1")
-        monkeypatch.setenv("MEM0_BASE_URL", "https://mem0.example")
-
-        enabled_spec = HarnessSpec(
-            agent_revision_ref="agent-revision://demo@1",
-            model={"profile_ref": "model-profile://demo@1"},
-            prompt={"instructions": "hi"},
-            memory_policy=MemoryPolicy(enabled=True, scopes=("agent", "user"), provider_ref="mem0"),
-        )
-        adapter = ManagedHarnessRuntimeAdapter(enabled_spec)
-        assert adapter._engine._memory_runtime is not None
-
-        disabled_spec = HarnessSpec(
-            agent_revision_ref="agent-revision://demo@1",
-            model={"profile_ref": "model-profile://demo@1"},
-            prompt={"instructions": "hi"},
-            memory_policy=MemoryPolicy(enabled=False),
-        )
-        disabled_adapter = ManagedHarnessRuntimeAdapter(disabled_spec)
-        assert disabled_adapter._engine._memory_runtime is None
 
     @pytest.mark.asyncio
     async def test_stream_responses_drains_events_on_error_and_cancelled(self):

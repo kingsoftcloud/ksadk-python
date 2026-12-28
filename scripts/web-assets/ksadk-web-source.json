@@ -1,0 +1,14 @@
+{
+  "source_commit": "bc069491396d5bfb7551e50051b0438a83628cff",
+  "package_name": "@kingsoftcloud/ksadk-web",
+  "package_version": "0.3.28",
+  "artifact_sha256": "43f25b8ce2559dec4e29dc92fc2969fb9f98a4c1e09850e7752b90faed41e51a",
+  "library_tree_sha256": "f9fd1a201a8607450104af4faa9028601bf0663c0865c68bc95228369a71d1d4",
+  "hosted_tree_sha256": "6b2c484af77ebe0143c973490560eee8a06530050f15a2899151d024ac62411c",
+  "registry_release": true,
+  "kind": "published-npm-release",
+  "artifact": "kingsoftcloud-ksadk-web-0.3.28.tgz",
+  "artifact_url": "https://registry.npmjs.org/@kingsoftcloud/ksadk-web/-/ksadk-web-0.3.28.tgz",
+  "artifact_integrity": "sha512-oNqaI09D2GiIP+5/9VknPYaOJx9qGdRZMETm1JNa2hCWjdDqIkBWiUJTJtKBUsHf+MDyexsreJcKGr/yjBnEog==",
+  "scope": "Published npm release for the built-in Hosted UI"
+}

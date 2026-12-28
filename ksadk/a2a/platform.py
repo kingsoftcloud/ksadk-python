@@ -309,8 +309,10 @@ def build_managed_a2a_bootstrap_from_env() -> AgentEngineA2ABootstrap:
         if os.getenv("KSADK_A2A_PUBLIC_TOOL_POLICY_FILE")
         else PublicToolActivityPolicy()
     )
-    engine = create_async_engine(
-        database_dsn,
+    from ksadk.sessions.db_budget import install_asyncpg_limits, session_db_budget
+
+    budget = session_db_budget()
+    engine_options = dict(
         pool_pre_ping=True,
         # Session advisory locks outlive transactions. Detect a disappeared
         # worker's TCP peer promptly instead of inheriting
@@ -322,6 +324,13 @@ def build_managed_a2a_bootstrap_from_env() -> AgentEngineA2ABootstrap:
             "tcp_keepalives_count": "3",
         }},
     )
+    # A session-level advisory lease can span the entire remote call.
+    # Reserve independent capacity for cancellation, outbox and task writes
+    # without exceeding the original 5 + 10 physical connection ceiling.
+    engine = create_async_engine(database_dsn, pool_size=5, max_overflow=5, **engine_options)
+    lease_engine = create_async_engine(database_dsn, pool_size=1, max_overflow=4, **engine_options)
+    install_asyncpg_limits(engine, budget)
+    install_asyncpg_limits(lease_engine, budget)
     metadata = RuntimeA2AMetadata(
         account_id=_required_env("KSADK_A2A_ACCOUNT_ID"),
         tenant_id=_required_env("KSADK_A2A_TENANT_ID"),
@@ -375,7 +384,7 @@ def build_managed_a2a_bootstrap_from_env() -> AgentEngineA2ABootstrap:
             account_id=metadata.account_id,
             tenant_id=metadata.tenant_id,
             runtime_id=metadata.runtime_id,
-            lease_engine=engine,
+            lease_engine=lease_engine,
         ),
         inbound_enabled=inbound_enabled,
         outbound_enabled=True,
@@ -383,6 +392,7 @@ def build_managed_a2a_bootstrap_from_env() -> AgentEngineA2ABootstrap:
         managed_resource_closers=(
             control_http_client.aclose,
             hosted_http_client.aclose,
+            lease_engine.dispose,
             engine.dispose,
         ),
     )

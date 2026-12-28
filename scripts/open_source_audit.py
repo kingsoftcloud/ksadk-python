@@ -181,12 +181,9 @@ WHEEL_RULES = (
         description="tests belong in the source repository, not installed Python artifacts",
     ),
     DenyRule(
-        name="studio-frontend-source",
-        prefixes=("ksadk/studio/react-ui/",),
-        description=(
-            "editable Studio React/TypeScript source belongs in the Git repository; "
-            "Python artifacts carry compiled static assets only"
-        ),
+        name="retired-studio",
+        prefixes=("ksadk/studio/",),
+        description="Desktop and retired Studio services must not ship in SDK artifacts",
     ),
 
     DenyRule(

@@ -5,7 +5,7 @@ const copy = {
   cn: {
     title: "Kingsoft Cloud Agent Development Kit",
     subtitle: "金山云智能体开发套件",
-    desc: "构建、部署、调试、观测企业级 AI 智能体的一站式云原生框架。0.8.10 以可信内核、Harness 执行层和可插拔 Provider 统一 Codex、ADK、LangGraph 等运行时。",
+    desc: "KsADK 0.9.0 支持用 LangGraph、Google ADK、LangChain 和 DeepAgents 构建、调试、部署和观测自定义智能体。",
     cta: "阅读文档",
     ctaSecondary: "GitHub 仓库",
     installLabel: "安装",
@@ -13,7 +13,7 @@ const copy = {
   en: {
     title: "Kingsoft Cloud Agent Development Kit",
     subtitle: "Agent development kit for Kingsoft Cloud",
-    desc: "A cloud-native framework to build, deploy, debug, and observe enterprise AI agents. Version 0.8.10 unifies Codex, ADK, LangGraph, and other runtimes through a trusted kernel, Harness execution layer, and pluggable Providers.",
+    desc: "Build, debug, deploy and observe custom agents with KsADK 0.9.0 and LangGraph, Google ADK, LangChain or DeepAgents.",
     cta: "Read the docs",
     ctaSecondary: "GitHub",
     installLabel: "Install",

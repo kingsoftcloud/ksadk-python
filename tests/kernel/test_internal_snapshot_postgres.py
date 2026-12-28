@@ -181,3 +181,50 @@ async def test_timeline_page_preserves_partial_oldest_group(pg_store, pg_dsn, su
         assert await page(2, snapshot + 1) == [(1, {})]
     finally:
         await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["upload", "takeover"])
+async def test_snapshot_upload_precedes_both_locks_and_rechecks_owner(pg_store, monkeypatch, failure):
+    from ksadk.kernel.errors import StaleFenceError
+    from ksadk.sessions.db_budget import TimedDatabaseConnection
+    from tests.kernel.test_postgres_store import expire_lease
+
+    owner = await pg_store.acquire_activation(lease_request("first"))
+    guard = ActivationWriteGuard(activation_id=owner.activation_id, fencing_token=owner.fencing_token)
+    view = RuntimeEventStore(PostgresFencedSessionEventStore(pg_store), session_id=SESSION)
+    fact = ItemCompleted(
+        schema_version=2, event_id="handover", seq=0, timestamp=time.time(),
+        run_id="run", scope_id="scope", item_id="state", item_kind="data",
+        source=SourceRef(framework="langgraph", metadata={"channel": "values", "visibility": "internal"}),
+        snapshot=ContentSnapshot(parts=(DataContent(part_id="state", data={"rows": "图" * 200000}),)),
+    )
+    fetchval = TimedDatabaseConnection.fetchval
+    observed = []
+
+    async def interrupt(connection, query, *args, **kwargs):
+        if "ksadk.pending_snapshot" in query and not observed:
+            observed.append(True)
+            async with pg_store._pool.acquire() as other, other.transaction():
+                assert await other.fetchval(
+                    "SELECT id FROM ksadk_sessions WHERE id=$1 FOR UPDATE NOWAIT", SESSION
+                ) == SESSION
+                assert await other.fetchval(
+                    "SELECT session_id FROM kernel_activations WHERE session_id=$1 FOR UPDATE NOWAIT",
+                    SESSION,
+                ) == SESSION
+            if failure == "upload":
+                raise TimeoutError("upload")
+            await expire_lease(pg_store, owner)
+            await pg_store.acquire_activation(lease_request("second"))
+        return await fetchval(connection, query, *args, **kwargs)
+
+    monkeypatch.setattr(TimedDatabaseConnection, "fetchval", interrupt)
+    with pytest.raises(TimeoutError if failure == "upload" else StaleFenceError):
+        await view.append(fact, guard=guard)
+    assert observed and await view.event_by_id(SESSION, fact.event_id) is None
+    current = await pg_store.acquire_activation(lease_request("first" if failure == "upload" else "second"))
+    guard = ActivationWriteGuard(activation_id=current.activation_id, fencing_token=current.fencing_token)
+    stored = await view.append(fact, guard=guard)
+    assert stored.snapshot == fact.snapshot
+    assert await view.append(fact, guard=guard) == stored

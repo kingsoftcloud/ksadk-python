@@ -190,6 +190,7 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
         async with _runner_adapter_module._conversation_span_scope(runner_name) as span:
             if run is not None:
                 run.trace_ref = _conversation_trace_ref(span)
+            prepared = prepared_start if isinstance(prepared_start, PreparedRuntimeStart) else None
             _set_conversation_span_attributes(
                 span,
                 agent_id=str(handle.native_ref.get("agent_id") or "agent"),
@@ -197,12 +198,12 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
                 session_id=handle.session_id,
                 invocation_id=handle.run_id,
                 runner_name=runner_name,
-                model=prepared_start.context.model if prepared_start else None,
-                response_id=prepared_start.response_id if prepared_start else None,
-                identity_only=prepared_start is None,
+                model=prepared.context.model if prepared else None,
+                response_id=prepared.response_id if prepared else None,
+                identity_only=prepared is None,
             )
-            if isinstance(prepared_start, PreparedRuntimeStart):
-                _set_conversation_input_attributes(span, prepared_start.input_text)
+            if prepared:
+                _set_conversation_input_attributes(span, prepared.input_text)
             try:
                 canonical_stream = getattr(self._runner, "stream_canonical_events", None)  # type: ignore[attr-defined]
                 # Keep legacy semantic-resume runners on their chunk path.

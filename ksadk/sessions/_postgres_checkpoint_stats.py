@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import nullcontext
 from typing import Any
 
 from ksadk.sessions._checkpoint_resume_audit import CheckpointResumeAudit
@@ -63,10 +64,7 @@ async def get_checkpoint_stats(
         return {"audits": audits, "latest_seq_ids": latest}
     await service._ensure_schema()
     connection = service._checkpoint_snapshot_connection.get()
-    owns_connection = connection is None
-    if owns_connection:
-        connection = await service._pool.acquire()
-    try:
+    async with service._connection() if connection is None else nullcontext(connection) as connection:
         audit_rows = await connection.fetch(
             f"""WITH requested(session_id,run_id,checkpoint_id) AS (
                 SELECT * FROM unnest($2::text[],$3::text[],$4::text[])
@@ -199,9 +197,6 @@ async def get_checkpoint_stats(
             [key[0] for key in run_keys],
             [key[1] for key in run_keys],
         )
-    finally:
-        if owns_connection:
-            await service._pool.release(connection)
     for row in audit_rows:
         # Live SQL returns complete identities for both carrier families.
         # Validate known canonical rows even when they target another checkpoint.

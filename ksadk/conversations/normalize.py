@@ -371,7 +371,7 @@ def normalize_parts_content(
         )
         if attachment
     ]
-    attachment_results = build_attachment_results(attachments)
+    attachment_results = build_attachment_results(attachments, owner_scope_ref=owner_scope_ref)
     display_content = display_content_from_parts(parts)
     segments: List[str] = []
     attachment_index = 0
@@ -446,23 +446,30 @@ def normalize_kop_messages(
     return normalized
 
 
+def is_user_content_blocks(value: Any) -> bool:
+    """Only unambiguous content parts represent a single user turn."""
+    return isinstance(value, list) and bool(value) and all(
+        isinstance(part, dict) and "role" not in part and "content" not in part
+        and (
+            part.get("type") in ("input_text", "text", "input_image", "image_url", "input_file")
+            or ("type" not in part and any(k in part for k in ("text", "inlineData", "fileData")))
+        )
+        for part in value
+    )
+
+
+def chat_messages(value: Any) -> list[dict[str, Any]]:
+    """Accept a single turn or an existing message envelope without flattening parts."""
+    if isinstance(value, str) or is_user_content_blocks(value):
+        return [{"role": "user", "content": value}]
+    if isinstance(value, dict) and "content" in value:
+        return [value]
+    if isinstance(value, list) and all(isinstance(row, dict) for row in value):
+        return value
+    return []
+
+
 def normalize_responses_input(
     input_payload: Any, *, owner_scope_ref: str | None = None
 ) -> List[Dict[str, Any]]:
-    if isinstance(input_payload, str):
-        return [
-            {
-                "role": "user",
-                "content": input_payload,
-                "display_content": input_payload,
-                "parts": [{"text": input_payload}] if input_payload else [],
-                "input_content": (
-                    [{"type": "input_text", "text": input_payload}] if input_payload else []
-                ),
-                "attachments": [],
-                "attachment_results": [],
-            }
-        ]
-    if isinstance(input_payload, list):
-        return normalize_kop_messages(input_payload, owner_scope_ref=owner_scope_ref)
-    return []
+    return normalize_kop_messages(chat_messages(input_payload), owner_scope_ref=owner_scope_ref)

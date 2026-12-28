@@ -361,7 +361,7 @@ class WorkerControlMixin:
                     retryable=False,
                 )
             allowed = {"approve", "reject"} if record.kind == "approval" else {"submit", "reject"}
-            if payload.action not in allowed:
+            if payload.action not in allowed and payload.action != "cancel":
                 raise InvalidCommandError("invalid managed A2A interaction action")
             submission = InteractionSubmission(
                 interaction_id=record.interaction_id,
@@ -373,11 +373,17 @@ class WorkerControlMixin:
                 idempotency_key=payload.idempotency_key or command.idempotency_key,
             )
             delivery = normalized_submission(record, submission)
-            receipt = await self._store.resolve(
-                submission, guard=ActivationWriteGuard(
-                    activation_id=activation.activation_id, fencing_token=fence
-                ),
+            guard = ActivationWriteGuard(
+                activation_id=activation.activation_id, fencing_token=fence
             )
+            if submission.action == "cancel":
+                # Cancel this wait under the same revision fence as approval.
+                # Never treat client-supplied data as a remote answer.
+                receipt = await self._store.cancel(
+                    record.interaction_id, submission.expected_revision, guard=guard
+                )
+            else:
+                receipt = await self._store.resolve(submission, guard=guard)
             if active.state is not RunState.RUNNING:
                 await self._transition_run(active, RunState.RUNNING, fence)
             waiter.deliver(receipt, delivery.response)

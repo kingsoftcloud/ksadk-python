@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 import pytest
 
 from ksadk.interaction.contracts import InteractionRecord
+from ksadk.interaction.providers import default_interaction_providers
 from ksadk.kernel.contracts import ActivationWriteGuard
 from ksadk.kernel.errors import AgentKernelError
 from ksadk.kernel.state import InboxState, RunState
@@ -41,8 +42,32 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-class CodexLikeAdapter(FakeAdapter):
-    """runtime_type=codex 的 stub：记录 live submit 的完整 payload。"""
+class LiveTestProvider:
+    """Minimal injected live adapter for the Kernel dispatch contract."""
+
+    provider_id = "custom"
+    mode = "live_submit"
+
+    async def resolve(self, context, record, submission):
+        from ksadk.interaction.provider import require_capability
+
+        require_capability(context, "submit_interaction", provider_id=self.provider_id)
+        data = dict(submission.response)
+        if record.kind == "approval":
+            data.setdefault("decision", submission.action)
+        await context.adapter.submit(
+            context.handle,
+            ResumePayload(
+                kind="approval_decision" if record.kind == "approval" else "hitl_answer",
+                call_id=record.native_target.get("call_id") or record.interaction_id,
+                data=data,
+            ),
+        )
+        return context.handle
+
+
+class LiveAdapter(FakeAdapter):
+    """runtime_type=custom 的 stub：记录 live submit 的完整 payload。"""
 
     def __init__(self) -> None:
         super().__init__(
@@ -55,7 +80,7 @@ class CodexLikeAdapter(FakeAdapter):
         )
         self.submits: list[tuple[RunHandle, ResumePayload]] = []
         self._live_handle = RunHandle(
-            run_id="codex-thread-7", session_id="s1", runtime_type="codex"
+            run_id="custom-thread-7", session_id="s1", runtime_type="custom"
         )
 
     async def start(self, request) -> RunHandle:
@@ -97,8 +122,8 @@ class LangGraphLikeAdapter(FakeAdapter):
         return PauseResult.NOT_SUPPORTED
 
 
-class BlockingCodexAdapter(CodexLikeAdapter):
-    """A live Codex turn that waits for an approval while its stream stays open."""
+class BlockingLiveAdapter(LiveAdapter):
+    """A live Live turn that waits for an approval while its stream stays open."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -119,12 +144,12 @@ class BlockingCodexAdapter(CodexLikeAdapter):
         async def _gen():
             yield InteractionRequested(
                 schema_version=2,
-                event_id="codex-approval-1",
+                event_id="custom-approval-1",
                 seq=0,
                 timestamp=1.0,
                 run_id=handle.run_id,
                 scope_id=f"run:{handle.run_id}",
-                source=SourceRef(framework="codex"),
+                source=SourceRef(framework="ksadk"),
                 interaction_id="approval-1",
                 interaction_kind="approval",
                 request=ApprovalRequest(call_id="call-approval-1", kind="tool"),
@@ -139,12 +164,12 @@ class BlockingCodexAdapter(CodexLikeAdapter):
             self.stream_finished.set()
             yield RunCompleted(
                 schema_version=2,
-                event_id="codex-completed-1",
+                event_id="custom-completed-1",
                 seq=0,
                 timestamp=2.0,
                 run_id=handle.run_id,
                 scope_id=f"run:{handle.run_id}",
-                source=SourceRef(framework="codex"),
+                source=SourceRef(framework="ksadk"),
                 status="completed",
                 output_refs=(),
             )
@@ -156,8 +181,8 @@ class BlockingCodexAdapter(CodexLikeAdapter):
         self.response_received.set()
 
 
-class InterruptingApprovalCodexAdapter(BlockingCodexAdapter):
-    """Mirror Codex's real approval sequence: request, interrupted, resume."""
+class InterruptingApprovalLiveAdapter(BlockingLiveAdapter):
+    """Mirror Live's real approval sequence: request, interrupted, resume."""
 
     def __init__(self, *, reason_only: bool = False) -> None:
         super().__init__()
@@ -175,10 +200,10 @@ class InterruptingApprovalCodexAdapter(BlockingCodexAdapter):
         self.streams.append(handle.run_id)
 
         async def _gen():
-            source = SourceRef(framework="codex")
+            source = SourceRef(framework="ksadk")
             yield InteractionRequested(
                 schema_version=2,
-                event_id="codex-approval-interrupt-1",
+                event_id="custom-approval-interrupt-1",
                 seq=0,
                 timestamp=1.0,
                 run_id=handle.run_id,
@@ -192,14 +217,14 @@ class InterruptingApprovalCodexAdapter(BlockingCodexAdapter):
             )
             yield RunInterrupted(
                 schema_version=2,
-                event_id="codex-run-interrupted-1",
+                event_id="custom-run-interrupted-1",
                 seq=0,
                 timestamp=1.1,
                 run_id=handle.run_id,
                 scope_id=f"run:{handle.run_id}",
                 source=source,
                 status="interrupted",
-                reason="input_required" if self.reason_only else "Codex requires user interaction",
+                reason="input_required" if self.reason_only else "Live requires user interaction",
                 interaction_id=None if self.reason_only else "approval-interrupt-1",
                 continuation_id="thread-continuation-1",
             )
@@ -208,7 +233,7 @@ class InterruptingApprovalCodexAdapter(BlockingCodexAdapter):
             self.stream_finished.set()
             yield RunCompleted(
                 schema_version=2,
-                event_id="codex-completed-after-interrupt-1",
+                event_id="custom-completed-after-interrupt-1",
                 seq=0,
                 timestamp=2.0,
                 run_id=handle.run_id,
@@ -221,8 +246,8 @@ class InterruptingApprovalCodexAdapter(BlockingCodexAdapter):
         return _gen()
 
 
-class BlockingStructuredCodexAdapter(BlockingCodexAdapter):
-    """Canonical id differs from the live Codex JSON-RPC request id."""
+class BlockingStructuredLiveAdapter(BlockingLiveAdapter):
+    """Canonical id differs from the live Live JSON-RPC request id."""
 
     def stream(self, handle: RunHandle):
         from ksadk.events.canonical import (
@@ -237,13 +262,13 @@ class BlockingStructuredCodexAdapter(BlockingCodexAdapter):
         async def _gen():
             yield InteractionRequested(
                 schema_version=2,
-                event_id="codex-structured-1",
+                event_id="custom-structured-1",
                 seq=0,
                 timestamp=1.0,
                 run_id=handle.run_id,
                 scope_id=f"run:{handle.run_id}",
                 source=SourceRef(
-                    framework="codex",
+                    framework="ksadk",
                     native_event_id="native-jsonrpc-request-1",
                     native_item_id="native-tool-item-1",
                 ),
@@ -259,12 +284,12 @@ class BlockingStructuredCodexAdapter(BlockingCodexAdapter):
             self.stream_finished.set()
             yield RunCompleted(
                 schema_version=2,
-                event_id="codex-structured-completed-1",
+                event_id="custom-structured-completed-1",
                 seq=0,
                 timestamp=2.0,
                 run_id=handle.run_id,
                 scope_id=f"run:{handle.run_id}",
-                source=SourceRef(framework="codex"),
+                source=SourceRef(framework="ksadk"),
                 status="completed",
                 output_refs=(),
             )
@@ -287,6 +312,7 @@ async def _seed_active_run(stack, adapter):
 
     worker = AgentKernelWorker(
         stack.store,
+        interaction_providers={**default_interaction_providers(), "custom": LiveTestProvider()},
         adapter_factory=lambda: stack.adapter,
         session_events=stack.events,
     )
@@ -332,7 +358,7 @@ async def _request_interaction(
 
 
 async def test_submit_interaction_dispatches_to_bound_provider_with_full_response():
-    stack = await kernel_stack(adapter=CodexLikeAdapter())
+    stack = await kernel_stack(adapter=LiveAdapter())
     adapter = stack.adapter
     lease = await stack.lease()
     run_id, worker = await _seed_active_run(stack, adapter)
@@ -340,9 +366,9 @@ async def test_submit_interaction_dispatches_to_bound_provider_with_full_respons
         stack,
         lease,
         interaction_id="it-9",
-        provider_id="codex",
+        provider_id="custom",
         run_id=run_id,
-        native_target={"call_id": "call-9", "thread_id": "codex-thread-7"},
+        native_target={"call_id": "call-9", "thread_id": "custom-thread-7"},
     )
 
     await stack.kernel.submit(
@@ -367,7 +393,7 @@ async def test_submit_interaction_dispatches_to_bound_provider_with_full_respons
     # 原生回包到达 activation 持有的同一 adapter：原 call_id + 完整 response。
     assert len(adapter.submits) == 1
     handle, payload = adapter.submits[0]
-    assert handle.run_id == "codex-thread-7"
+    assert handle.run_id == "custom-thread-7"
     assert payload.call_id == "call-9"
     assert payload.kind == "approval_decision"
     assert payload.data["comment"] == "looks good"
@@ -387,10 +413,10 @@ async def test_submit_interaction_rejects_record_provider_mismatched_to_active_e
 
     InteractionRecord 是 durable state，但它不能成为跨 framework dispatch 的
     授权：恢复/迁移时若 record 的 provider 与当前 ActiveExecution 不一致，
-    Worker 必须拒绝，而不能以 Codex handle 去调用 LangGraph resume（或反过来）。
+    Worker 必须拒绝，而不能以 Live handle 去调用 LangGraph resume（或反过来）。
     """
 
-    stack = await kernel_stack(adapter=CodexLikeAdapter())
+    stack = await kernel_stack(adapter=LiveAdapter())
     adapter = stack.adapter
     lease = await stack.lease()
     run_id, worker = await _seed_active_run(stack, adapter)
@@ -535,7 +561,7 @@ async def test_capability_mismatch_is_typed_rejection_not_silent_replay():
 
 
 async def test_unknown_interaction_is_typed_rejection():
-    stack = await kernel_stack(adapter=CodexLikeAdapter())
+    stack = await kernel_stack(adapter=LiveAdapter())
     adapter = stack.adapter
     lease = await stack.lease()
     run_id, worker = await _seed_active_run(stack, adapter)
@@ -569,17 +595,18 @@ async def test_live_interaction_does_not_block_worker_and_resumes_the_same_strea
 
     The interaction event is persisted once through InteractionLedger, then
     the worker acknowledges the enqueue and returns to polling.  The later
-    response reaches the same Codex adapter/handle and lets the existing
+    response reaches the same Live adapter/handle and lets the existing
     stream emit its terminal event.
     """
 
-    stack = await kernel_stack(adapter=BlockingCodexAdapter())
+    stack = await kernel_stack(adapter=BlockingLiveAdapter())
     adapter = stack.adapter
     lease = await stack.lease()
     from ksadk.kernel.worker import AgentKernelWorker
 
     worker = AgentKernelWorker(
         stack.store,
+        interaction_providers={**default_interaction_providers(), "custom": LiveTestProvider()},
         adapter_factory=lambda: adapter,
         session_events=stack.events,
     )
@@ -604,7 +631,7 @@ async def test_live_interaction_does_not_block_worker_and_resumes_the_same_strea
     )
     assert record is not None
     assert record.status == "pending"
-    assert record.provider_id == "codex"
+    assert record.provider_id == "custom"
     assert record.native_target == {"call_id": "call-approval-1"}
 
     await stack.kernel.submit(
@@ -650,13 +677,14 @@ async def test_live_interaction_does_not_block_worker_and_resumes_the_same_strea
 async def test_structured_interaction_uses_native_jsonrpc_request_id():
     """Live callback uses source.native_event_id, not the canonical stable id."""
 
-    stack = await kernel_stack(adapter=BlockingStructuredCodexAdapter())
+    stack = await kernel_stack(adapter=BlockingStructuredLiveAdapter())
     adapter = stack.adapter
     lease = await stack.lease()
     from ksadk.kernel.worker import AgentKernelWorker
 
     worker = AgentKernelWorker(
         stack.store,
+        interaction_providers={**default_interaction_providers(), "custom": LiveTestProvider()},
         adapter_factory=lambda: adapter,
         session_events=stack.events,
     )
@@ -702,20 +730,21 @@ async def test_structured_interaction_uses_native_jsonrpc_request_id():
 async def test_interaction_interruption_keeps_waiting_run_and_live_execution(reason_only):
     """A native approval interruption is a wait marker, not a terminal run.
 
-    Codex emits ``InteractionRequested`` immediately followed by
+    Live emits ``InteractionRequested`` immediately followed by
     ``RunInterrupted`` before its JSON-RPC callback blocks.  Production has
     enough scheduling latency for both events to be consumed before the user
     can answer, so the worker must keep the durable run WAITING and preserve
     the same process-local adapter/handle for the later response.
     """
 
-    stack = await kernel_stack(adapter=InterruptingApprovalCodexAdapter(reason_only=reason_only))
+    stack = await kernel_stack(adapter=InterruptingApprovalLiveAdapter(reason_only=reason_only))
     adapter = stack.adapter
     lease = await stack.lease()
     from ksadk.kernel.worker import AgentKernelWorker
 
     worker = AgentKernelWorker(
         stack.store,
+        interaction_providers={**default_interaction_providers(), "custom": LiveTestProvider()},
         adapter_factory=lambda: adapter,
         session_events=stack.events,
     )
@@ -777,7 +806,7 @@ async def test_companion_and_eof_publish_one_wait_for_the_pending_request(reason
     from ksadk.events.canonical import RunInterrupted
     from ksadk.kernel.worker import AgentKernelWorker
 
-    class FiniteAdapter(InterruptingApprovalCodexAdapter):
+    class FiniteAdapter(InterruptingApprovalLiveAdapter):
         async def stream(self, handle):
             async for event in super().stream(handle):
                 yield event
@@ -787,7 +816,9 @@ async def test_companion_and_eof_publish_one_wait_for_the_pending_request(reason
     adapter = FiniteAdapter(reason_only=reason_only)
     stack = await kernel_stack(adapter=adapter)
     worker = AgentKernelWorker(
-        stack.store, adapter_factory=lambda: adapter, session_events=stack.events
+        stack.store,
+        interaction_providers={**default_interaction_providers(), "custom": LiveTestProvider()},
+        adapter_factory=lambda: adapter, session_events=stack.events
     )
     lease = await stack.lease()
     await stack.kernel.submit(command(), permit=stack.permit("enqueue"))
@@ -812,7 +843,7 @@ async def test_terminal_interruption_does_not_advertise_a_wait(requested, reason
     from ksadk.events.canonical import InteractionRequested, RunInterrupted
     from ksadk.kernel.worker import AgentKernelWorker
 
-    class TerminalAdapter(InterruptingApprovalCodexAdapter):
+    class TerminalAdapter(InterruptingApprovalLiveAdapter):
         async def stream(self, handle):
             async for event in super().stream(handle):
                 if isinstance(event, InteractionRequested) and requested:
@@ -825,9 +856,9 @@ async def test_terminal_interruption_does_not_advertise_a_wait(requested, reason
     stack = await kernel_stack(adapter=adapter)
     worker = AgentKernelWorker(
         stack.store,
+        interaction_providers={**default_interaction_providers(), "custom": LiveTestProvider()} if available else {},
         adapter_factory=lambda: adapter,
         session_events=stack.events,
-        interaction_providers=None if available else {},
     )
     lease = await stack.lease()
     await stack.kernel.submit(command(), permit=stack.permit("enqueue"))

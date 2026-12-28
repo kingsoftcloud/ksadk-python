@@ -12,10 +12,8 @@ import pytest
 
 from ksadk.version import VERSION
 from scripts.release_preflight import (
-    BROWSER_GATES,
     COMPATIBILITY_TESTS,
-    CREDENTIAL_FREE_NATIVE_TESTS,
-    MANAGED_DSH_TOOLCHAIN_TESTS,
+    CUSTOM_AGENT_TESTS,
     RELEASE_E2E_STATUS_KEYS,
     Phase2PreflightError,
     build_release_evidence_report,
@@ -35,89 +33,24 @@ SOURCE_COMMIT = "a" * 40
 def test_preflight_executes_release_journeys() -> None:
     assert "tests/compat/test_release_082_asset_compat.py" in COMPATIBILITY_TESTS
     assert "tests/compat/test_release_legacy_compat.py" in COMPATIBILITY_TESTS
-    assert "tests/e2e/test_codex_plugin_bridge_e2e.py" in CREDENTIAL_FREE_NATIVE_TESTS
-    assert "tests/e2e/test_codex_provider_app_server_e2e.py" in CREDENTIAL_FREE_NATIVE_TESTS
-    assert "tests/e2e/test_codex_subagent_provider_e2e.py" in CREDENTIAL_FREE_NATIVE_TESTS
-    assert MANAGED_DSH_TOOLCHAIN_TESTS == (
-        "tests/e2e/test_dsh_managed_toolchain_e2e.py",
-        "tests/plugins/test_dsh_node_provider_e2e.py",
-        "tests/plugins/test_dsh_capability_host_e2e.py",
-        "tests/plugins/test_dsh_upstream_plugin_e2e.py",
-    )
-    # 浏览器门禁已随 tests/studio 移除（Studio 独立成仓）
-    assert BROWSER_GATES == ()
+    assert "tests/test_deepagents_integration.py" in CUSTOM_AGENT_TESTS
+    assert "tests/agui/test_local_approval_recovery.py" in CUSTOM_AGENT_TESTS
 
 
 def test_preflight_references_only_existing_tests() -> None:
-    for path in (
-        *COMPATIBILITY_TESTS,
-        *CREDENTIAL_FREE_NATIVE_TESTS,
-        *MANAGED_DSH_TOOLCHAIN_TESTS,
-        *BROWSER_GATES,
-    ):
+    for path in (*COMPATIBILITY_TESTS, *CUSTOM_AGENT_TESTS):
         assert (Path(__file__).resolve().parents[2] / path).is_file(), path
 
 
-def test_preflight_enables_real_managed_dsh_toolchain_gate(monkeypatch) -> None:
-    calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
-
-    def record(command, *, environment=None) -> None:
-        calls.append((tuple(command), environment))
-
-    monkeypatch.setattr("scripts.release_preflight._run", record)
-    statuses = run_release_test_gates()
-
-    toolchain_calls = [
-        (command, environment)
-        for command, environment in calls
-        if any(path in command for path in MANAGED_DSH_TOOLCHAIN_TESTS)
-    ]
-    assert toolchain_calls == [
-        (
-            (
-                sys.executable,
-                "-m",
-                "pytest",
-                "-q",
-                "tests/e2e/test_dsh_managed_toolchain_e2e.py",
-                "tests/plugins/test_dsh_node_provider_e2e.py",
-                "tests/plugins/test_dsh_capability_host_e2e.py",
-                "tests/plugins/test_dsh_upstream_plugin_e2e.py",
-            ),
-            {
-                "KSADK_DSH_TOOLCHAIN_E2E": "1",
-                "KSADK_DSH_UPSTREAM_E2E": "1",
-            },
-        )
-    ]
-    assert statuses == {
-        "compatibilityRegression": "passed",
-        "codexNative": "passed",
-        "managedDshToolchain": "passed",
-    }
-    installs = [
-        (command, environment) for command, environment in calls
-        if command[1:] == ("-m", "ksadk.cli", "plugin", "toolchain", "install")
-    ]
-    browser_calls = [(command, env) for command, env in calls if command[-1] in BROWSER_GATES]
-    assert len(browser_calls) == len(BROWSER_GATES)
-    if BROWSER_GATES:
-        install, = installs
-        assert install[1]["AGENTENGINE_PLUGIN_TOOLCHAIN_HOME"]
-        # 浏览器门禁已随 tests/studio 移除；有门禁时才校验顺序
-        assert all(env == install[1] for _, env in browser_calls)
-        assert calls.index(install) < min(calls.index(call) for call in browser_calls)
-    else:
-        assert not installs
-        assert "studioBrowser" not in statuses
-
-
-def test_skipped_browser_gate_does_not_claim_passed(monkeypatch) -> None:
+def test_preflight_runs_custom_agents_and_compatibility(monkeypatch) -> None:
     calls = []
-    monkeypatch.setattr("scripts.release_preflight._run", lambda cmd, **kwargs: calls.append(cmd))
-    statuses = run_release_test_gates(skip_browser_gates=True)
-    assert "studioBrowser" not in statuses
-    assert not any(command[-1] in BROWSER_GATES for command in calls)
+    monkeypatch.setattr("scripts.release_preflight._run", lambda cmd: calls.append(cmd))
+    statuses = run_release_test_gates()
+    assert calls == [
+        [sys.executable, "-m", "pytest", "-q", *suite]
+        for suite in (COMPATIBILITY_TESTS, CUSTOM_AGENT_TESTS)
+    ]
+    assert statuses == {"compatibilityRegression": "passed", "customAgentRuntimes": "passed"}
 
 
 def test_release_check_builds_provenance_bound_pair_before_release_gate() -> None:
@@ -155,8 +88,6 @@ STATIC_FILES = {
     "ksadk/_build_provenance.json": _provenance(),
     "ksadk/server/static/index.html": b"<html>Web</html>",
     "ksadk/server/static/assets/app.js": b"web",
-    "ksadk/studio/static/index.html": b'<div id="root"></div>',
-    "ksadk/studio/static/assets/app.js": b"studio",
 }
 
 
@@ -193,12 +124,12 @@ def test_artifact_gate_requires_static_in_wheel_and_sdist(tmp_path: Path) -> Non
     assert len(artifacts) == 2
 
 
-def test_artifact_gate_rejects_missing_studio_static(tmp_path: Path) -> None:
+def test_artifact_gate_rejects_missing_chat_static(tmp_path: Path) -> None:
     dist_dir = tmp_path / "dist"
     files = {
         name: content
         for name, content in STATIC_FILES.items()
-        if not name.startswith("ksadk/studio/static/")
+        if not name.startswith("ksadk/server/static/")
     }
     _write_pair(dist_dir, files)
 
@@ -397,7 +328,7 @@ def test_clean_install_gate_installs_wheel_and_rebuilt_sdist_wheel_separately(
         and any(item.endswith(".whl") and item != str(artifacts[0]) for item in command)
     )
     assert sdist_build < rebuilt_install
-    assert sum(command[-3:] == ("plugin", "toolchain", "--help") for command in commands) == 2
+    assert sum(command[-2:] == ("web", "--help") for command in commands) == 2
     smoke_calls = [command for command in commands if "-c" in command]
     assert len(smoke_calls) == 6
     persistence_calls = [command for command in smoke_calls if "-I" in command]

@@ -8,14 +8,21 @@ import logging
 import os
 import time
 from collections.abc import AsyncIterator
-from contextlib import aclosing, asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from functools import wraps
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from ksadk.sessions._postgres_content_sql import (
+    _message_projection_filter,
+    _model_history_content,
+    _message_projection_content,
+)
+from ksadk.sessions._postgres_checkpoint_queries import (
+    _PostgresCheckpointQueriesMixin,
+)
 from ksadk.ids import new_session_id
-from ksadk.sessions._checkpoint_resume_audit import CheckpointResumeAudit
 from ksadk.sessions._postgres_schema import _PostgresSchemaMixin
 from ksadk.sessions._postgres_tables import (
     ITEM_CHUNK_BYTES,
@@ -38,13 +45,10 @@ from ksadk.sessions._postgres_tool_receipts import _PostgresToolReceiptMixin
 from ksadk.sessions.base import (
     CANONICAL_EVENT_STORAGE_CAPABILITIES,
     BaseSessionService,
-    CheckpointEventQuery,
     Session,
     SessionEvent,
     SessionEventQuery,
     SessionState,
-    checkpoint_creation_identity,
-    checkpoint_resume_identity,
     generate_id,
 )
 from ksadk.sessions.db_budget import (
@@ -54,8 +58,9 @@ from ksadk.sessions.db_budget import (
     bounded_driver_call,
     release_pool_lease,
     session_db_budget,
+    set_transaction_limits,
 )
-from ksadk.sessions.errors import HistoryProjectionBudgetExceeded, SessionBackendUnavailable
+from ksadk.sessions.errors import SessionBackendUnavailable
 from ksadk.sessions.history_budget import CURRENT_HISTORY_READ_BUDGET
 from ksadk.sessions.history_state import (
     history_state_sql,
@@ -80,7 +85,13 @@ def _write_deadline(method):
 class _TimedConnection:
     """Apply the phase's command budget to every asyncpg statement."""
 
-    def __init__(self, connection: Any, sql_seconds: float, cleanup_seconds: float = 1.0, replay_seconds: float = 30.0, replay_sql_seconds: float | None = None) -> None:
+    def __init__(
+        self, connection: Any, sql_seconds: float, cleanup_seconds: float = 1.0,
+        replay_seconds: float = 30.0, replay_sql_seconds: float | None = None,
+        *, budget: DatabaseBudget | None = None, write: bool = False,
+    ) -> None:
+        self._budget = budget
+        self._write = write
         self._connection = connection
         self._sql_seconds = sql_seconds
         self._cleanup_seconds = cleanup_seconds
@@ -104,7 +115,9 @@ class _TimedConnection:
             self._connection, seconds, self._cleanup_seconds,
         )
 
-    async def fetch_replay(self, query: str, *args: Any, batch_size: int = 32) -> Any:
+    async def fetch_replay(
+        self, query: str, *args: Any, batch_size: int = 32, max_batch_size: int = 64,
+    ) -> Any:
         """Fetch complete replay through a fixed cursor with bounded commands.
 
         Full context can exceed a history page's per-command SQL budget in
@@ -144,7 +157,7 @@ class _TimedConnection:
                     time_rows = max(1, int(
                         batch_size * (self._replay_sql_seconds * 0.5) / max(0.001, elapsed)
                     ))
-                    batch_size = min(64, batch_size * 2, byte_rows, time_rows)
+                    batch_size = min(max_batch_size, batch_size * 2, byte_rows, time_rows)
 
     async def fetch_history_page(
         self, query: str, *args: Any, batch_size: int = 8,
@@ -220,6 +233,8 @@ class _TimedConnection:
         await bounded_driver_call(transaction.__aenter__(), self._connection,
                                   self._sql_seconds, self._cleanup_seconds)
         try:
+            if self._budget is not None:
+                await set_transaction_limits(self, self._budget, write=self._write)
             yield transaction
         except BaseException as exc:
             try:
@@ -252,95 +267,9 @@ class _HistoryEventWindow(list[SessionEvent]):
         self.source_exhausted = source_exhausted
 
 
-def _message_projection_filter(clauses: list[str], prefix: str = "") -> None:
-    from ksadk.sessions.history_budget import CURRENT_MESSAGE_PROJECTION
-
-    if not CURRENT_MESSAGE_PROJECTION.get():
-        return
-    event = f"{prefix}content_json->'runtime_event'"
-    # Only the opaque LangGraph state channel is omitted. Protocol-bearing
-    # data (including A2UI) and all readable/tool/control facts remain visible.
-    clauses.append("NOT ("
-        f"COALESCE(({event})->>'item_kind','')='data' AND "
-        f"COALESCE(({event})->'source'->>'framework','')='langgraph' AND "
-        f"COALESCE(({event})->'source'->'metadata'->>'channel','')='values' AND "
-        f"COALESCE(({event})->'source'->>'protocol','')='' AND "
-        f"COALESCE(({event})->'source'->'metadata'->>'protocol','')='')")
-
-
-def _model_history_content() -> str:
-    """Keep event positions for compaction without transferring display-only frames."""
-    # A single graph state can be megabytes of TOASTed JSONB. Project the
-    # root once per row and keep the subquery from being flattened. Direct
-    # paths avoid copying the entire runtime_event for each predicate.
-    return """
-        (SELECT CASE
-          WHEN event_type IN ('item.started', 'item.updated', 'item.snapshot_replaced', 'item.completed')
-            AND body#>>'{runtime_event,event_type}'=event_type
-            AND body#>>'{runtime_event,schema_version}'='2'
-            AND NOT body ?| ARRAY['parts', 'text', 'role']
-            AND NOT coalesce(metadata_json, '{}'::jsonb) ? 'agent_input'
-            AND (
-              (event_type<>'item.completed' AND body#>>'{runtime_event,item_kind}' IN ('message', 'reasoning'))
-              OR (body#>>'{runtime_event,item_kind}'='data'
-                  AND body#>>'{runtime_event,source,framework}'='langgraph'
-                  AND body#>>'{runtime_event,source,metadata,channel}' IN ('values', 'updates')
-                  AND coalesce(body#>>'{runtime_event,source,metadata,conversation_visibility}',
-                               body#>>'{runtime_event,source,metadata,visibility}') IN ('hidden','internal')
-                  AND coalesce(body#>>'{runtime_event,source,protocol}','')=''
-                  AND coalesce(body#>>'{runtime_event,source,metadata,protocol}','')='')
-            )
-          THEN CASE WHEN EXISTS (
-            SELECT 1 FROM jsonb_object_keys(body) AS key
-            WHERE key NOT IN ('runtime_event', 'session_event')
-          ) THEN (body - 'runtime_event'::text) - 'session_event'::text
-          ELSE '{}'::jsonb END
-          ELSE body END
-         FROM (SELECT content_json #> '{}' AS body OFFSET 0) AS replay_row)
-    """
-
-
-def _message_projection_content() -> str:
-    """Transfer the fields used by the transcript for canonical text updates."""
-    from ksadk.sessions.history_budget import CURRENT_MESSAGE_PROJECTION
-
-    if not CURRENT_MESSAGE_PROJECTION.get():
-        return "content_json"
-    event = "(content_json->'runtime_event')"
-    source = f"({event}#>'{{source,metadata}}')"
-    # Kernel storage keeps the same update in the RuntimeEvent and its
-    # enclosing SessionEvent. The transcript needs each delta and its exact
-    # sequence, but only the fields used by _normalize_canonical_event.
-    return f"""
-        CASE WHEN event_type='item.updated'
-          AND metadata_json->'ksadk_session_event_envelope'='true'::jsonb
-          AND metadata_json->>'family'='runtime'
-          AND content_json#>>'{{session_event,family}}'='runtime'
-          AND {event}->'schema_version'='2'::jsonb
-          AND {event}->>'event_type'='item.updated'
-          AND {event}->>'item_kind' IN ('message','reasoning')
-        THEN jsonb_build_object('runtime_event', jsonb_build_object(
-            'schema_version', {event}->'schema_version',
-            'event_type', {event}->'event_type',
-            'item_kind', {event}->'item_kind',
-            'item_id', {event}->'item_id',
-            'scope_id', {event}->'scope_id',
-            'op', {event}->'op',
-            'update', jsonb_build_object(
-                'part_id', {event}#>'{{update,part_id}}',
-                'text', COALESCE({event}#>'{{update,text}}', '""'::jsonb)
-            ),
-            'source', jsonb_build_object('metadata', jsonb_build_object(
-                'conversation_visibility', COALESCE(
-                    {source}->'conversation_visibility', {source}->'visibility'
-                )
-            ))
-        ))
-        ELSE content_json END
-    """
-
-
-class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, BaseSessionService):
+class PostgresSessionService(
+    _PostgresCheckpointQueriesMixin, _PostgresToolReceiptMixin, _PostgresSchemaMixin, BaseSessionService
+):
     # Its get/list/query/count operations never execute Agent or tool effects.
     _retry_safe_reads = True
     storage_capabilities = CANONICAL_EVENT_STORAGE_CAPABILITIES
@@ -412,6 +341,9 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         except ValueError:
             transfers = 4
         self._history_transfer_slots = asyncio.Semaphore(transfers)
+        # A slow initial prompt replay must not monopolize the session pool.
+        # Leave room for a writer and a short read where pool size permits.
+        self._model_replay_slots = asyncio.Semaphore(max(1, max_size - 2))
 
     @asynccontextmanager
     async def history_read_scope(self) -> AsyncIterator[None]:
@@ -428,6 +360,26 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 yield
             finally:
                 self._history_read_lease.reset(token)
+
+    @asynccontextmanager
+    async def _model_replay_connection(self) -> AsyncIterator[_TimedConnection]:
+        # Never queue while holding a scoped lease. A different task cannot
+        # use that lease and must still pass through admission.
+        shared = self._history_read_lease.get()
+        if shared is not None and shared[0] is asyncio.current_task():
+            async with self._connection() as connection:
+                yield connection
+            return
+        # Admission uses at most one read phase *within* the replay budget.
+        # No pool checkout or transaction exists while waiting here. Real
+        # pool contention still observes the shorter checkout timeout.
+        now = asyncio.get_running_loop().time()
+        end = now + self.db_budget.replay_operation_seconds
+        async with asyncio.timeout_at(min(end, now + self.db_budget.read_sql_seconds)) as deadline:
+            async with self._model_replay_slots:
+                deadline.reschedule(end)
+                async with self._connection() as connection:
+                    yield connection
 
     @asynccontextmanager
     async def _connection(self, *, write: bool = False) -> AsyncIterator[_TimedConnection]:
@@ -456,11 +408,17 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 async with asyncio.timeout(budget.write_operation_seconds):
                     lease = self._pool.acquire(timeout=acquire)
                     connection = await asyncio.wait_for(lease.__aenter__(), timeout=acquire)
-                    yield _TimedConnection(connection, sql, budget.cleanup_seconds, budget.replay_operation_seconds, budget.replay_sql_seconds)
+                    yield _TimedConnection(
+                        connection, sql, budget.cleanup_seconds, budget.replay_operation_seconds,
+                        budget.replay_sql_seconds, budget=budget, write=write,
+                    )
             else:
                 lease = self._pool.acquire(timeout=acquire)
                 connection = await asyncio.wait_for(lease.__aenter__(), timeout=acquire)
-                yield _TimedConnection(connection, sql, budget.cleanup_seconds, budget.replay_operation_seconds, budget.replay_sql_seconds)
+                yield _TimedConnection(
+                    connection, sql, budget.cleanup_seconds, budget.replay_operation_seconds,
+                    budget.replay_sql_seconds, budget=budget, write=write,
+                )
         finally:
             if lease is not None and connection is not None:
                 try:
@@ -470,12 +428,6 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                     _cleanup_deadline.reset(token)
             else:
                 _cleanup_deadline.reset(token)
-
-    async def _set_lock_timeout(self, connection: _TimedConnection) -> None:
-        milliseconds = max(1, int(self.db_budget.lock_seconds * 1000))
-        await connection.fetchval(
-            "SELECT set_config('lock_timeout', $1, true)", f"{milliseconds}ms"
-        )
 
     @_write_deadline
     async def create_session(
@@ -488,7 +440,6 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         session_key = session_id or new_session_id()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 existing = await self._get_session_with_connection(
                     connection, session_key, include_events=False
                 )
@@ -641,7 +592,6 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         now = time.time()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 inserted = await connection.fetchval(
                     f"INSERT INTO {KSADK_PG_SESSIONS_TABLE} ("
                     "namespace,tenant_id,workspace_id,id,agent_id,user_id,title,"
@@ -746,7 +696,6 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
     async def _delete_session_transaction(self, session_id: str) -> bool:
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 if not await connection.fetchval(
                     f"SELECT 1 FROM {KSADK_PG_SESSIONS_TABLE} "
                     "WHERE namespace=$1 AND id=$2 FOR UPDATE",
@@ -792,7 +741,6 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         await self._ensure_schema()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 row = await connection.fetchrow(
                     f"""
                     SELECT id, agent_id, user_id, title, title_source, summary,
@@ -863,7 +811,6 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         state_column = ", state_json" if event.state_delta else ""
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 session_row = await connection.fetchrow(
                     f"""
                     SELECT agent_id, user_id, created_at, version{state_column}
@@ -1067,7 +1014,9 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         content = _model_history_content() if model_history else _message_projection_content()
         compact = content != "content_json"
         selected_content = f"({content}) AS content_json" if compact else content
-        async with self._connection() as connection:
+        initial_replay = model_history and limit is None and after_seq_id is None
+        acquire = self._model_replay_connection if initial_replay else self._connection
+        async with acquire() as connection:
             if limit is not None:
                 params.extend([limit, offset or 0])
                 limit_param = len(params) - 1
@@ -1109,6 +1058,26 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                     WHERE {where_clause}
                     ORDER BY seq_id ASC
                 """
+                if model_history:
+                    # Filter *after* the model projection. Empty streaming deltas
+                    # carry no prompt or compaction data. Keep every other fact,
+                    # including any extra metadata, state change or legacy row.
+                    # OFFSET 0 prevents evaluating the JSON projection twice.
+                    query = f"""
+                        SELECT * FROM ({query} OFFSET 0) AS projected
+                        WHERE (
+                            event_type = 'item.updated'
+                            AND content_json = '{{}}'::jsonb
+                            AND state_delta_json = '{{}}'::jsonb
+                            AND metadata_json @> '{{"ksadk_session_event_envelope":true,"family":"runtime"}}'::jsonb
+                            AND NOT EXISTS (
+                                SELECT 1 FROM jsonb_object_keys(metadata_json) AS key
+                                WHERE key NOT IN ('canonical_event_id', 'family', 'family_version',
+                                    'ksadk_session_event_envelope', 'run_id', 'schema_version')
+                            )
+                        ) IS NOT TRUE
+                        ORDER BY seq_id ASC
+                    """
             bounded = CURRENT_HISTORY_READ_BUDGET.get() is not None
             async with (connection.transaction(isolation="repeatable_read", readonly=True)
                         if bounded else nullcontext()):
@@ -1132,7 +1101,12 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 if bounded:
                     rows = await connection.fetch_history_page(query, *params, estimated_bytes=body_bytes)
                 elif model_history and limit is None:
-                    rows = await connection.fetch_replay(query, *params, batch_size=128)
+                    # Projected deltas are small. A 64-row ceiling makes large
+                    # sessions spend their replay deadline on cursor round trips.
+                    # Retain byte/time backoff and the same snapshot and deadline.
+                    rows = await connection.fetch_replay(
+                        query, *params, batch_size=128, max_batch_size=512,
+                    )
                 else:
                     fetch = connection.fetch_replay if limit is None else connection.fetch
                     rows = await fetch(query, *params)
@@ -1478,10 +1452,13 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         if before_seq_id is not None:
             params.append(before_seq_id)
             clauses.append(f"seq_id<${len(params)}")
+        # EXISTS can discard ORDER BY and scan a timestamp index from the start
+        # of a long session. Seek one visible row from the requested sequence edge.
+        direction = "ASC" if after_seq_id is not None else "DESC"
         async with self._connection() as connection:
             return bool(await connection.fetchval(
-                f"SELECT EXISTS(SELECT 1 FROM {KSADK_PG_EVENTS_TABLE} "
-                f"WHERE {' AND '.join(clauses)})", *params,
+                f"SELECT TRUE FROM {KSADK_PG_EVENTS_TABLE} "
+                f"WHERE {' AND '.join(clauses)} ORDER BY seq_id {direction} LIMIT 1", *params,
             ))
 
     async def count_events(
@@ -1760,270 +1737,6 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
                 or 0
             )
 
-    async def scan_checkpoint_events(
-        self, query: CheckpointEventQuery
-    ) -> list[SessionEvent]:
-        if query.limit < 1 or query.limit > 50:
-            raise ValueError("checkpoint scan limit must be between 1 and 50")
-        return await self._scan_checkpoint_events_with_connection(None, query)
-
-    async def iter_resume_related_event_pages(
-        self, session_id: str, *, page_size: int = 256,
-        expected_session: Session | None = None,
-    ) -> AsyncIterator[list[SessionEvent]]:
-        """Scan only resume facts by sequence in one read-only snapshot."""
-        await self._ensure_schema()
-        kinds = ["run_checkpoint", "run_resume", "runtime_resume", "continuation.created", "continuation.resumed"]
-        async with self._connection() as connection:
-            async with connection.transaction(isolation="repeatable_read", readonly=True):
-                if expected_session is not None:
-                    from ksadk.sessions.errors import HistoryReloadRequired
-
-                    owner = await connection.fetchrow(
-                        f"SELECT agent_id,user_id,created_at FROM {KSADK_PG_SESSIONS_TABLE} "
-                        "WHERE namespace=$1 AND id=$2",
-                        self.namespace, session_id,
-                    )
-                    if (owner is None or owner["agent_id"] != expected_session.agent_id
-                            or owner["user_id"] != expected_session.user_id
-                            or float(owner["created_at"]) != expected_session.created_at):
-                        raise HistoryReloadRequired("Checkpoint session changed during lookup")
-                upper = int(await connection.fetchval(
-                    f"SELECT COALESCE(MAX(seq_id),0) FROM {KSADK_PG_EVENTS_TABLE} "
-                    "WHERE namespace=$1 AND session_id=$2",
-                    self.namespace, session_id,
-                ) or 0)
-                count = int(await connection.fetchval(
-                    f"SELECT COUNT(*) FROM {KSADK_PG_EVENTS_TABLE} "
-                    "WHERE namespace=$1 AND session_id=$2 AND event_type=ANY($3::text[]) "
-                    "AND seq_id<=$4",
-                    self.namespace, session_id, kinds, upper,
-                ) or 0)
-                if count > 8192:
-                    raise HistoryProjectionBudgetExceeded(
-                        "Checkpoint lookup exceeds 8192 related events"
-                    )
-                cursor = 0
-                used = 0
-                while True:
-                    candidates = (
-                        f"FROM {KSADK_PG_EVENTS_TABLE} WHERE namespace=$1 AND session_id=$2 "
-                        "AND event_type=ANY($3::text[]) AND seq_id>$4 AND seq_id<=$5 "
-                        "ORDER BY seq_id,id LIMIT $6"
-                    )
-                    args = (self.namespace, session_id, kinds, cursor, upper, page_size)
-                    size = int(await connection.fetchval(
-                        "SELECT COALESCE(SUM(octet_length(content_json::text)+"
-                        "octet_length(state_delta_json::text)+"
-                        "octet_length(metadata_json::text)+"
-                        "octet_length(to_jsonb(id)::text)+"
-                        "octet_length(to_jsonb(session_id)::text)+"
-                        "octet_length(to_jsonb(author)::text)+"
-                        "octet_length(to_jsonb(event_type)::text)+"
-                        "COALESCE(octet_length(to_jsonb(invocation_id)::text),0)+256),0) "
-                        "FROM (SELECT id,session_id,author,event_type,invocation_id,"
-                        "content_json,state_delta_json,metadata_json "
-                        + candidates + ") AS resume_candidates",
-                        *args,
-                    ) or 0)
-                    if used + size > 16 * 1024 * 1024:
-                        raise HistoryProjectionBudgetExceeded(
-                            "Checkpoint lookup exceeds 16 MiB of related events"
-                        )
-                    rows = await connection.fetch(
-                        "SELECT id,session_id,author,event_type,content_json,timestamp,"
-                        "state_delta_json,seq_id,invocation_id,metadata_json "
-                        + candidates, *args,
-                    )
-                    if not rows:
-                        break
-                    yield [self._event_from_row(row) for row in rows]
-                    used += size
-                    cursor = int(rows[-1]["seq_id"])
-                    if len(rows) < page_size:
-                        break
-
-    async def _scan_checkpoint_events_with_connection(
-        self,
-        connection: Any | None,
-        query: CheckpointEventQuery,
-        cursor: tuple[float, str, int, str] | None = None,
-    ) -> list[SessionEvent]:
-        event_query = SessionEventQuery(
-            session_ids=query.session_ids,
-            agent_id=query.agent_id,
-            event_types=["run_checkpoint", "continuation.created"],
-            checkpoint_ids=query.checkpoint_ids,
-            run_id=query.run_id,
-            offset=query.offset,
-            limit=query.limit,
-            from_start=True,
-        )
-        if query.framework is None and connection is None:
-            return await self.query_events(event_query)
-        if connection is None:
-            async with self._connection() as owned:
-                bounded = CURRENT_HISTORY_READ_BUDGET.get() is not None
-                async with (owned.transaction(isolation="repeatable_read", readonly=True)
-                            if bounded else nullcontext()):
-                    return await self._scan_checkpoint_events_with_connection(
-                        owned, query, cursor,
-                    )
-        await self._ensure_schema()
-        clauses, params = self._batch_event_where(event_query)
-        if query.framework is not None:
-            params.append(query.framework.lower())
-            clauses.append(
-                "(lower(event_row.metadata_json->>'framework')="
-                f"${len(params)}"
-                " OR (event_row.event_type='continuation.created'"
-                " AND lower(event_row.content_json->'runtime_event'->'source'->>'framework')="
-                f"${len(params)}))"
-            )
-        if cursor is not None:
-            placeholders = []
-            for value in cursor:
-                params.append(value)
-                placeholders.append(f"${len(params)}")
-            clauses.append(
-                "(event_row.timestamp,event_row.session_id,event_row.seq_id,event_row.id) > "
-                f"({','.join(placeholders)})"
-            )
-        params.extend([query.limit, query.offset])
-        candidates = (
-            f"FROM {KSADK_PG_EVENTS_TABLE} event_row "
-            f"JOIN {KSADK_PG_SESSIONS_TABLE} session_row "
-            "ON session_row.namespace=event_row.namespace "
-            "AND session_row.id=event_row.session_id "
-            f"WHERE {' AND '.join(clauses)} ORDER BY event_row.timestamp,event_row.session_id,"
-            f"event_row.seq_id,event_row.id LIMIT ${len(params)-1} OFFSET ${len(params)}"
-        )
-        await self._precheck_history_body(
-            connection,
-            "SELECT event_row.content_json,event_row.state_delta_json,"
-            "event_row.metadata_json " + candidates,
-            params,
-        )
-        rows = await connection.fetch(
-            "SELECT event_row.id,event_row.session_id,event_row.author,event_row.event_type,"
-            "event_row.content_json,event_row.timestamp,event_row.state_delta_json,"
-            "event_row.seq_id,event_row.invocation_id,event_row.metadata_json "
-            + candidates,
-            *params,
-        )
-        return [self._event_from_row(row) for row in rows]
-
-    async def iter_checkpoint_event_chunks(
-        self, query: CheckpointEventQuery
-    ) -> AsyncIterator[list[SessionEvent]]:
-        if query.limit < 1 or query.limit > 50:
-            raise ValueError("checkpoint scan limit must be between 1 and 50")
-        await self._ensure_schema()
-        async with self._connection() as connection:
-            async with connection.transaction(isolation="repeatable_read", readonly=True):
-                token = self._checkpoint_snapshot_connection.set(connection)
-                try:
-                    cursor: tuple[float, str, int, str] | None = None
-                    first_page = True
-                    while True:
-                        batch = await self._scan_checkpoint_events_with_connection(
-                            connection,
-                            CheckpointEventQuery(
-                                **{
-                                    **query.__dict__,
-                                    "offset": query.offset if first_page else 0,
-                                }
-                            ),
-                            cursor,
-                        )
-                        if not batch:
-                            break
-                        yield batch
-                        if len(batch) < query.limit:
-                            break
-                        last = batch[-1]
-                        cursor = (
-                            last.timestamp,
-                            last.session_id,
-                            last.seq_id,
-                            last.id,
-                        )
-                        first_page = False
-                finally:
-                    self._checkpoint_snapshot_connection.reset(token)
-
-    async def get_checkpoint_lookup_stats(
-        self, session_id: str, run_id: str, checkpoint_id: str
-    ) -> dict[str, object]:
-        candidate = None
-        max_seq_id = 0
-        audit = CheckpointResumeAudit()
-        async with asyncio.timeout(self.db_budget.write_operation_seconds):
-            async with aclosing(self.iter_resume_related_event_pages(session_id)) as pages:
-                async for page in pages:
-                    for event in page:
-                        creation = checkpoint_creation_identity(event)
-                        if event.event_type == "run_checkpoint":
-                            metadata = event.metadata or {}
-                            if str(metadata.get("run_id") or "") != run_id:
-                                continue
-                            max_seq_id = max(max_seq_id, event.seq_id)
-                            if str(metadata.get("checkpoint_id") or "") == checkpoint_id:
-                                candidate = event
-                        elif creation is not None:
-                            if creation == (run_id, checkpoint_id):
-                                max_seq_id = max(max_seq_id, event.seq_id)
-                                candidate = event
-                        else:
-                            identity = checkpoint_resume_identity(event)
-                            if identity is not None and identity[:2] == (run_id, checkpoint_id):
-                                audit.record(event, identity)
-        return {"candidate": candidate, "max_seq_id": max_seq_id,
-                "resume_count": audit["resume_count"],
-                "last_resumed_at": audit["last_resumed_at"]}
-
-    async def get_checkpoint_stats(
-        self, keys: list[tuple[str, str, str]]
-    ) -> dict[str, object]:
-        from ksadk.sessions._postgres_checkpoint_stats import get_checkpoint_stats
-
-        if len(keys) > 50:
-            raise ValueError("checkpoint stats batch cannot exceed 50 keys")
-        if not keys:
-            return {"audits": {}, "latest_seq_ids": {}}
-        await self._ensure_schema()
-        active = self._checkpoint_snapshot_connection.get()
-        async with asyncio.timeout(self.db_budget.write_operation_seconds):
-            async with (self._connection() if active is None else nullcontext(active)) as connection:
-                async with (connection.transaction(isolation="repeatable_read", readonly=True)
-                            if active is None else nullcontext()):
-                    # The master aggregation validates every known carrier before
-                    # filtering identity. Bound its duplicated per-key JSON input
-                    # in the same snapshot, preserving fail-loud audit semantics.
-                    sessions = [key[0] for key in dict.fromkeys(keys)]
-                    sizes = await connection.fetchrow(
-                        f"SELECT COUNT(*) AS event_count, COALESCE(SUM("
-                        "octet_length(event_row.content_json::text)+"
-                        "octet_length(event_row.metadata_json::text)+1024),0) AS body_bytes "
-                        f"FROM {KSADK_PG_EVENTS_TABLE} event_row "
-                        "JOIN unnest($2::text[]) requested(session_id) "
-                        "ON event_row.session_id=requested.session_id "
-                        "WHERE event_row.namespace=$1 AND event_row.event_type IN "
-                        "('run_resume','runtime_resume','continuation.resumed','continuation.created')",
-                        self.namespace, sessions,
-                    )
-                    size = int(sizes["body_bytes"])
-                    if int(sizes["event_count"]) > 8192 or size > 16 * 1024 * 1024:
-                        raise HistoryProjectionBudgetExceeded("Checkpoint audit exceeds related-event budget")
-                    budget = CURRENT_HISTORY_READ_BUDGET.get()
-                    if budget is not None:
-                        budget.account(size)
-                    token = self._checkpoint_snapshot_connection.set(connection)
-                    try:
-                        return await get_checkpoint_stats(self, keys)
-                    finally:
-                        self._checkpoint_snapshot_connection.reset(token)
-
     @_write_deadline
     async def claim_tool_receipt(self, session_id: str, **kwargs):
         return await super().claim_tool_receipt(session_id, **kwargs)
@@ -2165,7 +1878,6 @@ class PostgresSessionService(_PostgresToolReceiptMixin, _PostgresSchemaMixin, Ba
         await self._ensure_schema()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 updated_at = time.time()
                 if scope == "session":
                     if not session_id:

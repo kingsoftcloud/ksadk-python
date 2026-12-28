@@ -33,6 +33,7 @@ from ..invocation_identity import resolve_trusted_invocation_identity
 from . import dependencies as deps
 from .common import (
     _action_response,
+    _current_framework,
     _resolve_current_model,
     _workspace_root_dir,
     _workspace_runtime_request,
@@ -446,15 +447,16 @@ def _normalize_model_catalog_items(raw_models: list[Any]) -> list[dict[str, Any]
     """
 
     normalized_by_id: dict[str, dict[str, Any]] = {}
+    adk = _current_framework() == "adk"
     for raw_model in raw_models:
-        item = normalize_model_metadata(raw_model)
+        item = normalize_model_metadata(raw_model, preserve_unknown_file_input=adk)
         normalized_by_id[item["id"]] = item
     return sorted(normalized_by_id.values(), key=lambda item: item["id"])
 
 
 _MODELS_CATALOG_TTL_SECONDS = 60.0
-# api_base -> (monotonic_ts, payload)。进程内短 TTL 缓存，见 _build_models_payload。
-_MODELS_CATALOG_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+# Keep the ADK catalog separate because undeclared file support must stay absent.
+_MODELS_CATALOG_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
 
 
 async def _build_models_payload() -> dict[str, Any]:
@@ -481,7 +483,7 @@ async def _build_models_payload() -> dict[str, Any]:
     # 调用本接口，不能每次都同步打上游。做短 TTL 进程内缓存：
     # 命中直接返回；上游失败时优先回退到过期的缓存值，避免模型列表
     # 因上游抖动整体不可用。
-    cache_key = api_base.rstrip("/")
+    cache_key = (api_base.rstrip("/"), _current_framework() == "adk")
     cached = _MODELS_CATALOG_CACHE.get(cache_key)
     now = time.monotonic()
     if cached is not None and now - cached[0] < _MODELS_CATALOG_TTL_SECONDS:

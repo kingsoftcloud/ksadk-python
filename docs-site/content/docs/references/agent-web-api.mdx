@@ -125,6 +125,8 @@ AgentId、UserId、SessionId 等用于定位资源，不代替身份认证和授
 
 **返回**：Models 为模型数组；Current 为当前模型；Source 为模型目录来源。
 
+Google ADK 分别判断图片与普通文件的输入能力。`capabilities.multimodal_input_file` 的布尔值优先于 `architecture.input_modalities`。模型明确不支持文件时，ADK 仅传递已有文字、可用摘录及缺少原文件的提示，保留附件记录。未声明这两项的自管模型沿用原有文件处理方式。此规则不改变 LangGraph 的 `payload.input` 文本和独立附件字段。
+
 ## 会话与历史
 
 ### 创建会话
@@ -251,7 +253,7 @@ items-v1 返回 Items、NextItemCursor、HasMore、LatestSeqId、HistoryEpoch �
 
 #### 稀疏时间线与思考内容
 
-Web 0.3.26 在 `GetAgentUiBootstrap` 返回 `Capabilities.HistoryRead.Timeline=true` 时选择 `timeline-v1`。该模式用于向前读取更早历史。先检查 `ListSessionEvents` 返回的 `HistoryViews`；支持该模式的持久化后端会包含 `timeline-v1`。时间线合并相邻的正文追加片段，保留工具调用顺序；思考项只返回 `ReasoningRef.SeqId`，正文由独立内容请求加载，不随首屏传输全部思考增量。原始事件和旧分页接口保留。
+Web 0.3.28 在 `GetAgentUiBootstrap` 返回 `Capabilities.HistoryRead.Timeline=true` 时选择 `timeline-v1`。该模式用于向前读取更早历史。先检查 `ListSessionEvents` 返回的 `HistoryViews`；支持该模式的持久化后端会包含 `timeline-v1`。时间线合并相邻的正文追加片段，保留工具调用顺序；思考项只返回 `ReasoningRef.SeqId`，正文由独立内容请求加载，不随首屏传输全部思考增量。原始事件和旧分页接口保留。
 
 ```json
 {"AgentId":"agent-example","SessionId":"session-example","HistoryView":"timeline-v1","Limit":50}
@@ -689,6 +691,8 @@ Authorization: Bearer <API_KEY>
 
 ## 消息反馈
 
+托管 LangGraph 的 RunAgent 文字及附件请求，以成功后最终助手消息的 `ResponseId` 或对应事件的 `Metadata.response_id` 为准。AG-UI 可从成功终帧读取 `metadata.response_id`。恢复、刷新或翻页后仍按原回复关联，已有 ID 保持有效。没有明确的反馈 ID 时隐藏按钮，不用请求 ID、会话 ID 或相邻消息推断。
+
 ### 读取消息反馈
 
 `POST /agentengine/api/v1/GetResponseFeedback`
@@ -847,7 +851,7 @@ AG-UI 不可用时，应按初始化声明选择允许的聊天传输；不能�
 | `messageId` | `string` | 标识已开始的思考消息，只替换其思考内容。 |
 | `content` | `string` | 完整快照，可为空字符串；替换旧内容，不追加。 |
 
-未知或尚无所属消息的快照不能覆盖其他消息、工具或用户输入。内置 Web 0.3.26 已处理该事件；自建客户端需要按上述作用域实现替换。
+未知或尚无所属消息的快照不能覆盖其他消息、工具或用户输入。内置 Web 0.3.28 已处理该事件；自建客户端需要按上述作用域实现替换。
 
 ## 公共返回对象
 
@@ -892,6 +896,18 @@ AG-UI 不可用时，应按初始化声明选择允许的聊天传输；不能�
 | Rating / Comment | up/down 与反馈文字 |
 | EventId / TraceId / RootSpanId | 关联事件和调用链 |
 | CreatedAt / UpdatedAt | 创建和更新时间 |
+
+#### 托管 AG-UI 文本回复
+
+使用支持反馈关联的托管服务和 SDK 时，只在当前会话、本次请求的成功终帧读取反馈 ID。以下为精简示例。
+
+```json
+{"type":"RUN_FINISHED","threadId":"session-example","runId":"wire-example","outcome":{"type":"success"},"metadata":{"response_id":"response-example"},"Metadata":{"response_id":"response-example"}}
+```
+
+请将标准字段 `metadata.response_id` 原样保存到对应的最终助手消息，作为增改、查询和删除反馈时的 `ResponseId`。兼容字段 `Metadata.response_id` 供直接读 SSE 的现有客户端使用。刷新后用历史消息上的 `ResponseId`。不要用请求的 `runId`、用户消息 ID 或时间戳代替。
+
+旧版、独立本地服务、等待审批、失败、取消或没有可评分文本时，ID 可能缺失。此时隐藏按钮。恢复成功后只关联最终答复。仅收到业务码 `409` 且 `ReasonCode` 为 `FEEDBACK_TARGET_PENDING` 时，提示用户稍后在原消息上重试同一笔反馈。不要重发聊天请求。
 
 ## SSE 使用约定
 

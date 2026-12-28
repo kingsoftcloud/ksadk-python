@@ -9,35 +9,7 @@ Channel Connector routes IM messages to an Agent. The Agent opens an outbound We
 IM ──> Channel service ──> outbound WSS ──> local Agent
 ```
 
-The Channel service is deployed separately. The KsADK wheel contains the Connector client and the official Studio Channel UI bundle; it does not install or start the `agentengine-channel` Python service. Local Studio also remains usable when the Channel service is unavailable because the first page does not wait for it.
-
-## Use it from Studio
-
-Start Studio after installing KsADK. The official DSH bundle activates the Channel page in the background by default. The listener starts first; a failed background installation only makes the Channel page unavailable and does not block the rest of Studio.
-
-Configure these fields on the **Channels** page:
-
-| Setting | Purpose |
-| --- | --- |
-| Service URL | HTTPS address of the Channel API; the Connector derives the matching WSS endpoint |
-| Account | Tenant or account identity used by the Channel service |
-| Workspace | Workspace that isolates local Connectors and bindings |
-| API token | Stored locally by Studio for Channel API management |
-| Agent credential | A separate short-lived Connector JWT for each explicitly selected local Agent |
-
-Studio opens an outbound connection only for an Agent that you explicitly enable. Each binding records both `agent_id` and `ConnectorWorkspaceId`; an offline local target is not silently replaced with a cloud Agent.
-
-These environment variables provide startup defaults or disable automatic UI activation:
-
-| Variable | Description |
-| --- | --- |
-| `AGENTENGINE_CHANNEL_URL` | HTTPS address of the Channel service |
-| `KSYUN_ACCOUNT_ID` | Default account identity |
-| `KSADK_CHANNEL_WORKSPACE_ID` | Default Connector workspace; Studio derives a stable value from the workspace when unset |
-| `KSADK_CHANNEL_API_TOKEN` | Channel API management token; treat it as a secret and do not commit it |
-| `KSADK_STUDIO_CHANNEL_DEFAULT` | Defaults to `1`; set `0`, `false`, `no`, or `off` to disable background activation |
-
-These variables only provide launch defaults. Values saved in Studio are stored in the protected `.agentkit/config.yaml` workspace configuration, and status responses never return tokens.
+The SDK ships the outbound WSS client in `ksadk.connector`. Channel UI and the Channel service are distributed separately.
 
 ## Connect a high-code Agent
 

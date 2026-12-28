@@ -26,45 +26,14 @@ LANGCHAIN_ECOSYSTEM_REQUIREMENTS = (
 
 DEEPAGENTS_REQUIREMENTS = ("deepagents>=0.6.8,<1.0.0",)
 
-# codex runtime:openai-codex SDK(自带 codex CLI 二进制,见 PyPI cli-bin wheel)。
-# 版本必须与 pyproject.toml 的 ksadk[codex] extra 保持一致:适配层
-# (ksadk/codex/client.py)依赖 app-server 私有协议,SDK/CLI 是精确 co-pin。
-CODEX_REQUIREMENTS = ("openai-codex==0.154.0",)
-
-# KsADK Harness is a managed LangGraph runtime.  Keep its checkpoint adapter
-# explicit: LangGraph split the SQLite saver into a separately distributed
-# package, so installing only ``langgraph`` leaves
-# ``langgraph.checkpoint.sqlite`` unavailable in a freshly built agent.
-HARNESS_REQUIREMENTS = (
-    LANGGRAPH_REQUIREMENT,
-    "langgraph-checkpoint-sqlite>=2.0.0",
-    "langchain>=1.3.14,<2.0.0",
-    "langchain-core>=1.5.0,<2.0.0",
-    "langchain-openai>=1.4.0,<2.0.0",
-)
-
-
 def code_requirements_for_framework(framework: str) -> list[str]:
-    """Dependencies safe to install into a portable Code artifact.
-
-    Codex carries a platform-selected executable package. ManagedRuntime code
-    bundles must remain system independent, so Codex is deliberately excluded
-    from this dependency policy.
-    """
-    normalized = (framework or "").strip().lower()
-    if normalized == "codex":
-        return []
-    return requirements_for_framework(normalized)
+    return requirements_for_framework(framework)
 
 
 def requirements_for_framework(framework: str) -> list[str]:
     normalized = (framework or "").strip().lower()
     if normalized == "adk":
         return list(ADK_REQUIREMENTS)
-    if normalized == "codex":
-        return list(CODEX_REQUIREMENTS)
-    if normalized == "harness":
-        return list(HARNESS_REQUIREMENTS)
     if normalized in {"langchain", "langgraph", "deepagents"}:
         requirements = list(LANGCHAIN_ECOSYSTEM_REQUIREMENTS)
         if normalized == "deepagents":
@@ -78,10 +47,6 @@ def minimal_requirements_for_framework(framework: str) -> list[str]:
     normalized = (framework or "").strip().lower()
     if normalized == "adk":
         return list(ADK_REQUIREMENTS)
-    if normalized == "codex":
-        return list(CODEX_REQUIREMENTS)
-    if normalized == "harness":
-        return list(HARNESS_REQUIREMENTS)
     if normalized in {"langchain", "langgraph", "deepagents"}:
         requirements = [
             "langchain>=1.3.14,<2.0.0",

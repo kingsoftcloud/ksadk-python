@@ -12,7 +12,7 @@ DOCS_ROOT_URL = "https://kingsoftcloud.github.io/ksadk-python/"
 DOCS_CONTENT_ROOT = ROOT / "docs-site" / "content" / "docs"
 ZH_DOC_URLS = {
     f"{DOCS_ROOT_URL}cn/docs/framework/guides/memory-knowledge/",
-    f"{DOCS_ROOT_URL}cn/docs/framework/guides/upgrade-0-8-10/",
+    f"{DOCS_ROOT_URL}cn/docs/framework/guides/upgrade-0-9-0/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/quickstart/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/why-ksadk/",
     f"{DOCS_ROOT_URL}cn/docs/framework/getting-started/architecture/",
@@ -36,7 +36,7 @@ ZH_DOC_URLS = {
 }
 EN_DOC_URLS = {
     f"{DOCS_ROOT_URL}en/docs/framework/guides/memory-knowledge/",
-    f"{DOCS_ROOT_URL}en/docs/framework/guides/upgrade-0-8-10/",
+    f"{DOCS_ROOT_URL}en/docs/framework/guides/upgrade-0-9-0/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/quickstart/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/why-ksadk/",
     f"{DOCS_ROOT_URL}en/docs/framework/getting-started/architecture/",
@@ -304,7 +304,7 @@ def test_docs_navigation_exposes_the_083_user_journeys():
     english = _read("docs-site/content/docs/framework/meta.en.json")
     for expected in (
         "Studio 与本地开发",
-        "Harness 与插件化",
+        "运行时与迁移",
         "统一事件与互操作",
         "构建与部署",
         "运维与维护",
@@ -312,7 +312,7 @@ def test_docs_navigation_exposes_the_083_user_journeys():
         assert expected in chinese
     for expected in (
         "Studio and Local Development",
-        "Harness and Plugins",
+        "Runtime and migration",
         "Events and Interoperability",
         "Build and Deploy",
         "Operations and Maintenance",
@@ -331,7 +331,7 @@ def test_docs_navigation_exposes_the_083_user_journeys():
     )
 
     landing = _read("docs-site/content/docs/framework/index.mdx")
-    assert "Harness 与插件化" in landing
+    assert "运行时与迁移" in landing
     assert "/cn/docs/framework/guides/runtime-architecture" in landing
     assert "/cn/docs/framework/guides/plugins-and-automations" in landing
 
@@ -371,7 +371,7 @@ def test_docs_versioned_facts_match_084_source():
     version = tomllib.loads(_read("pyproject.toml"))["project"]["version"]
     assert version in _read("docs-site/app/[lang]/(home)/page.tsx")
     reviewed_web = json.loads(
-        _read("ksadk/studio/react-ui/vendor/ksadk-web-source.json")
+        _read("scripts/web-assets/ksadk-web-source.json")
     )
     web_version = reviewed_web["package_version"]
 
@@ -414,7 +414,7 @@ def test_documented_cli_snippets_only_use_registered_top_level_commands():
 
     registered = set(cli.commands)
     assert documented <= registered, sorted(documented - registered)
-    for required in ("init", "run", "web", "studio", "plugin", "eval", "deploy"):
+    for required in ("init", "run", "web", "studio", "eval", "deploy"):
         assert required in documented
 
 
@@ -425,16 +425,13 @@ def test_083_runtime_configuration_is_present_in_the_public_reference():
         "KSADK_AGENT_KERNEL",
         "KSADK_A2A_CONTROL_PLANE_URL",
         "KSADK_A2UI_GENERATION_TIMEOUT_SECONDS",
-        "KSADK_DSH_BIN",
-        "KSADK_DSH_HOME",
-        "KSADK_DSH_PROFILE",
-        "KSADK_STUDIO_SESSION_TOKEN",
         "KSADK_WEB_VERSION",
     ):
         assert name in chinese
         assert name in english
 
     for text in (chinese, english):
+        assert "KSADK_STUDIO_SESSION_TOKEN" not in text
         assert "agentengine.yaml" in text or "AGENTENGINE_MANAGED_RUNTIME_NAME" in text
 
 
@@ -549,20 +546,13 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
     assert "workflow_dispatch:" in workflow
     assert "publish_target:" in workflow
     assert "alias-only" in workflow
-    reviewed_web = json.loads(_read("ksadk/studio/react-ui/vendor/ksadk-web-source.json"))
+    reviewed_web = json.loads(_read("scripts/web-assets/ksadk-web-source.json"))
     web_version = reviewed_web["package_version"]
     assert f'default: "{web_version}"' in workflow
-    assert "approved_source_commit:" in workflow
-    assert "Legacy file-based approval source" in workflow
-    assert "Resolve real PR release sign-offs" in workflow
-    assert "Revalidate real PR release sign-offs" in workflow
-    assert "KSADK_RELEASE_APPROVAL_RECORD" in makefile
+    assert "approved_source_commit:" not in workflow
+    assert "KSADK_APPROVED_SOURCE_COMMIT" not in workflow
+    assert workflow.count("run: make public-publish-gate") == 2
     assert ("KSADK_WEB_VERSION: ${{ github.event.inputs.ksadk_web_version || '" + web_version + "' }}") in workflow
-    assert (
-        "KSADK_APPROVED_SOURCE_COMMIT: "
-        "${{ github.event.inputs.approved_source_commit || "
-        "vars.KSADK_APPROVED_SOURCE_COMMIT }}" in workflow
-    )
     assert "make sync-ksadk-web-static" in workflow
     assert "make public-preflight" in workflow
     assert "make public-audit public-test public-build-alias-check" in workflow
@@ -599,8 +589,8 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
         "PUBLIC_TEST_TARGETS ?= tests/test_check_release_version.py "
         "tests/test_public_release_positioning.py "
         "tests/test_docs_site_output_audit.py tests/test_config_env_registry.py "
-        "tests/test_managed_runtime_builder.py "
-        "tests/test_managed_runtime_resolution.py tests/cli/test_cmd_create_codex.py "
+        "tests/test_custom_agent_boundary.py tests/test_deepagents_integration.py "
+        "tests/runners/test_langchain_hitl_langgraph.py "
         "tests/runners/test_adapter_contract.py" in makefile
     )
     assert "public-sync-ksadk-web-static: sync-ksadk-web-static" in makefile
@@ -608,9 +598,9 @@ def test_pypi_publish_workflow_uses_trusted_publishing_and_bundles_ksadk_web():
     assert "open-source-audit-dist:" in makefile
     assert "public-release-approval-check:" in makefile
     assert "public-publish-gate: public-release-approval-check" in makefile
-    assert "scripts/check_approval_record.py" in makefile
-    assert '--expected-current-commit "$${KSADK_APPROVED_SOURCE_COMMIT:-}"' not in makefile
-    assert "KSADK_APPROVED_SOURCE_COMMIT is required" in makefile
+    assert "scripts/resolve_release_approval.py" in makefile
+    assert "KSADK_RELEASE_APPROVAL_RECORD" not in makefile
+    assert "KSADK_APPROVED_SOURCE_COMMIT" not in makefile
     assert "public-build-check: clean-dist sync-ksadk-web-static" in makefile
     assert "verify-ksadk-web-wheel-static" in makefile
     assert (
@@ -628,10 +618,8 @@ def test_ksadk_web_npm_consumers_use_the_configured_registry():
     registry = "https://registry.example.test/npm"
 
     assert 'KSADK_WEB_NPM := npm --registry="$(KSADK_WEB_REGISTRY)"' in makefile
-    # Registry selection applies to dependency installation, never to selection
-    # of another Hosted UI: both applications are pinned by the reviewed archive.
-    assert "studio-react-test: build-studio-static" in makefile
-    assert '$(KSADK_WEB_NPM) --prefix "$(STUDIO_REACT_DIR)" ci' in makefile
+    assert "studio-react-test" not in makefile
+    assert "ksadk/studio/react-ui" not in makefile
     sync_dry_run = subprocess.run(
         ["make", "-n", "sync-ksadk-web-static", f"KSADK_WEB_REGISTRY={registry}"],
         cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE,
@@ -639,16 +627,6 @@ def test_ksadk_web_npm_consumers_use_the_configured_registry():
     assert "reviewed_web_assets.py sync" in sync_dry_run
     assert "npm " not in sync_dry_run
     assert "curl " not in sync_dry_run
-
-    studio_dry_run = subprocess.run(
-        ["make", "-n", "build-studio-static", f"KSADK_WEB_REGISTRY={registry}"],
-        cwd=ROOT,
-        check=True,
-        text=True,
-        stdout=subprocess.PIPE,
-    ).stdout
-    assert f'npm --registry="{registry}" --prefix "ksadk/studio/react-ui" ci' in studio_dry_run
-
 
 def test_public_ci_runs_gitleaks_and_documents_branch_protection():
     ci_workflow = _read(".github/workflows/ci.yml")
@@ -679,24 +657,17 @@ def test_public_release_approval_matches_current_version_and_state():
     current_version = tomllib.loads(_read("pyproject.toml"))["project"]["version"]
     current_approval = f"| Python package version | {current_version} |"
     assert current_approval in approval_record
-    # A version bump must not silently reuse another release's sign-off.
+    # A version bump must not silently reuse another release's metadata.
     from scripts.check_approval_record import validate_approval_record
 
     checks = validate_approval_record(
         ROOT / "docs/maintainer-approval-record.md", version=current_version,
     )
-    assert all(check.ok for check in checks if check.name.startswith("decision:"))
-    if "Candidate only:" in approval_record:
-        assert "does not authorize PyPI publication" in approval_record
-        for role in ("Maintainer", "Security reviewer", "Release owner"):
-            assert f"| {role} | Pending | Pending |" in approval_record
-        assert {check.name for check in checks if not check.ok} >= {
-            "signoff:Maintainer", "signoff:Security reviewer", "signoff:Release owner",
-        }
-    else:
-        # A later authorized release can record real current-version sign-offs
-        # without weakening or deleting the candidate's regression coverage.
-        assert all(check.ok for check in checks), checks
+    assert all(check.ok for check in checks), checks
+    current = approval_record.split("## Historical", 1)[0]
+    assert "## GitHub Release Policy" in current
+    assert "## Approval Sign-Off" not in current
+    assert "upgrade-0-9-0.mdx" in current
 
 
 def test_0_8_changelog_is_ready_for_authorized_release():
@@ -718,6 +689,13 @@ def test_0_8_1_changelog_pins_the_compatible_ksadk_web_release():
 
     assert "## [0.8.1] - 2026-08-10" in changelog
     assert "@kingsoftcloud/ksadk-web@0.3.1" in release_section
+
+
+def test_public_release_guide_matches_current_evidence_schema():
+    from scripts.release_preflight import RELEASE_EVIDENCE_SCHEMA_VERSION
+
+    guide = _read("docs/public-release-workflow.md")
+    assert f"当前 SDK 本地证据为 schema v{RELEASE_EVIDENCE_SCHEMA_VERSION}" in guide
 
 
 def test_public_release_sync_compares_exported_file_contents():
@@ -768,13 +746,10 @@ def test_compiled_studio_asset_tracking_matches_release_boundary():
         tracked_static_files = []
 
     assert "ksadk/studio/static/**" in gitignore
-    assert '"studio/static/**/*"' in pyproject
-    if editable_source:
-        assert tracked_static_files == []
-    else:
-        assert (ROOT / "ksadk/studio/static/index.html").is_file()
-        if (ROOT / ".git").exists():
-            assert tracked_static_files
+    assert '"studio/static/**/*"' not in pyproject
+    assert '"ksadk.studio*"' in pyproject
+    assert not editable_source
+    assert tracked_static_files == []
 
 
 def test_public_release_materials_do_not_include_internal_environment_details():

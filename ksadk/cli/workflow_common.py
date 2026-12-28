@@ -133,11 +133,6 @@ def should_build_artifact(
     mode = (artifact_type or "Code").strip().lower()
     if mode == "code":
         return not bool(ks3_path)
-    # ManagedRuntime is a declarative server-side manifest.  Deployment does
-    # not upload an artifact, but it must build the canonical manifest locally
-    # to include its SHA-256 in the control-plane request.
-    if mode == "managedruntime":
-        return True
     if mode == "container":
         return not bool(image)
     return False
@@ -171,8 +166,8 @@ def plan_artifact_build(
         should_clear_metadata=bool((no_cache or repackage) and should_build),
         explicit_ref_option=explicit_ref_option,
         will_build=should_build,
-        should_publish=bool(target == "serverless" and should_build and mode != "managedruntime"),
-        will_publish=bool(target == "serverless" and should_build and mode != "managedruntime"),
+        should_publish=bool(target == "serverless" and should_build),
+        will_publish=bool(target == "serverless" and should_build),
         source="external" if explicit_ref_option else ("built" if should_build else None),
     )
 
@@ -203,11 +198,7 @@ def _predict_artifact_reference(
             bucket = f"agentengine-{account_id}-{normalized_region}"
         if not bucket:
             bucket = "<ks3-bucket>"
-        artifact_label = "runtime" if normalized_artifact_type == "managedruntime" else "code"
-        return f"ks3://{bucket}/agents/{normalized_deploy_name}/{artifact_label}_<dry-run>.zip"
-
-    if normalized_artifact_type == "managedruntime":
-        return "inline:managed-runtime"
+        return f"ks3://{bucket}/agents/{normalized_deploy_name}/code_<dry-run>.zip"
 
     if normalized_artifact_type == "container":
         normalized_registry = (registry or "").strip().rstrip("/")

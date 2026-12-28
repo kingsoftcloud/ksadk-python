@@ -27,6 +27,10 @@ async def _finished_resume(graph, snapshot, expected, targets) -> bool:
         or any(str(parent.get(k) or "") != v for k, v in expected.items())
     ):
         return False
+    return await _recorded_resume(graph, expected, targets)
+
+
+async def _recorded_resume(graph, expected, targets) -> bool:
     read = getattr(graph.checkpointer, "aget_tuple", None)
     if not callable(read):
         return False
@@ -47,7 +51,47 @@ async def _finished_resume(graph, snapshot, expected, targets) -> bool:
     return interrupted == recorded and resumed == {task for task, _ in recorded}
 
 
-async def retire_cancelled_wait(runner, handle) -> None:
+async def _cancelled_continuation(graph, snapshot, expected, targets) -> bool:
+    """An explicit stop can retire one interrupted continuation, never a later turn.
+
+    A worker can exit after the submitted node and tool have both committed.
+    Only the recovered (not streaming) owner may abandon one pending task.
+    Require a continuous chain of loop steps back to this exact answer.
+    Never replay the tool.
+    """
+    read = getattr(graph.checkpointer, "aget_tuple", None)
+    if (not callable(read) or len(targets) != 1 or len(snapshot.tasks) != 1
+            or len(snapshot.next) != 1 or snapshot.interrupts or collect_native_waits(snapshot)):
+        return False
+    task = snapshot.tasks[0]
+    address = snapshot.config["configurable"]
+    seen = set()
+    # Bound work even for a corrupted history or an unusually deep graph.
+    for _ in range(32):
+        cid = address.get("checkpoint_id")
+        if (not cid or cid in seen or any(str(address.get(k) or "") != expected[k]
+                                         for k in ("thread_id", "checkpoint_ns"))):
+            return False
+        if cid == expected["checkpoint_id"]:
+            return await _recorded_resume(graph, expected, targets)
+        saved = await read({"configurable": {**expected, "checkpoint_id": cid}})
+        if (saved is None or saved.checkpoint.get("id") != cid
+                or saved.metadata.get("source") != "loop"):
+            return False
+        writes = saved.pending_writes or ()
+        if not seen:
+            # Process exit can precede persistence of the task cancellation.
+            if writes and (len(writes) != 1 or writes[0][:2] != (task.id, "__error__")
+                    or str(writes[0][2]) != "CancelledError()"):
+                return False
+        elif not writes or any(channel.startswith("__") for _, channel, _ in writes):
+            return False
+        seen.add(cid)
+        address = (saved.parent_config or {}).get("configurable", {})
+    return False
+
+
+async def retire_cancelled_wait(runner, handle, *, recovery_hold: bool = False) -> None:
     """Called only after the owner has persisted its canonical cancellation fact.
 
     LangGraph's public END update clears scheduled tasks, preserving completed
@@ -80,11 +124,17 @@ async def retire_cancelled_wait(runner, handle) -> None:
             graph, snapshot, expected, targets
         ):
             return
-        raise ValueError("Native wait checkpoint changed before cancellation")
-    actual = {(wait.task_id, wait.interrupt.native_id) for wait in collect_native_waits(snapshot)}
-    recorded = {(str(target.get("task_id") or ""), str(target.get("call_id") or ""))
-                for target in targets.values()}
-    if not actual or actual != recorded:
-        raise ValueError("Native wait cancellation does not match all suspended tasks")
+        if not recovery_hold or not await _cancelled_continuation(graph, snapshot, expected, targets):
+            raise ValueError("Native wait checkpoint changed before cancellation")
+        # Recheck the head after reading ancestors. The Kernel holds the session fence.
+        latest = await graph.aget_state(config)
+        if latest.config["configurable"].get("checkpoint_id") != address["checkpoint_id"]:
+            raise ValueError("Native wait checkpoint changed before cancellation")
+    else:
+        actual = {(wait.task_id, wait.interrupt.native_id) for wait in collect_native_waits(snapshot)}
+        recorded = {(str(target.get("task_id") or ""), str(target.get("call_id") or ""))
+                    for target in targets.values()}
+        if not actual or actual != recorded:
+            raise ValueError("Native wait cancellation does not match all suspended tasks")
     config["metadata"] = {_CANCELLED_CHECKPOINT: expected["checkpoint_id"]}
     await graph.aupdate_state(config, None, as_node=END)

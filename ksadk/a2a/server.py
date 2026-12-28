@@ -5,7 +5,7 @@ request handler + durable task store。装配进 create_runtime_app(§8),
 **不再是独立 Starlette app**(旧 demo 的 ``A2AStarletteApplication`` 已废弃)。
 
 路由由 ``ksadk.a2a.routes.add_a2a_protocol_routes`` 统一装配,一份实现,
-普通 runtime app 与 HarnessApp 共用。
+供各运行入口共用。
 """
 
 from __future__ import annotations

@@ -153,17 +153,8 @@ class _MinimalAdapter(RuntimeAdapter):
         return None
 
 
-def _codex_adapter() -> RuntimeAdapter:
-    from ksadk.codex.runtime import CodexRuntimeAdapter
-
-    return CodexRuntimeAdapter(_FakeCodexClient())  # type: ignore[arg-type]
 
 
-class _FakeCodexClient:
-    """CodexClient 替身:capability 查询不允许触碰 client。"""
-
-    def __getattr__(self, name: str) -> Any:
-        raise AssertionError(f"capabilities() must not touch the codex client: {name}")
 
 
 def _all_adapters() -> list[tuple[str, RuntimeAdapter]]:
@@ -181,24 +172,9 @@ def _all_adapters() -> list[tuple[str, RuntimeAdapter]]:
         ),
         ("adk", ADKRuntimeAdapter(_FakeRunner())),
         ("langgraph", LangGraphRuntimeAdapter(_FakeRunner())),
-        ("codex", _codex_adapter()),
     ]
 
 
-def test_codex_capability_matrix_distinguishes_controls_from_internal_loop() -> None:
-    """Goal/Plan 是原生控制；普通 agent loop 不能冒充可选的改进循环。"""
-
-    matrix = _codex_adapter().capabilities()
-    for mode_name in ("goal", "plan"):
-        capability = getattr(matrix, mode_name)
-        assert capability is not None, mode_name
-        assert capability.supported is True, mode_name
-        assert capability.mode == "native", mode_name
-    assert matrix.loop is not None
-    assert matrix.loop.supported is False
-    assert matrix.loop.mode == "unavailable"
-    assert matrix.loop.reason == "codex_loop_requires_run_control_spec"
-    assert matrix.interaction_mode == "live_submit"
 
 
 def test_interaction_mode_tracks_real_provider_delivery_path() -> None:
@@ -382,31 +358,8 @@ async def test_runner_adapter_in_memory_checkpoint_is_not_durable() -> None:
     assert matrix.durable_restore.reason == "durable_restore_requires_cross_process_checkpoint"
 
 
-def test_codex_matrix_is_honest() -> None:
-    adapter = _codex_adapter()
-    matrix = adapter.capabilities()
-    assert matrix.cancel.supported is True and matrix.cancel.mode == "native"
-    assert matrix.pause.supported is True and matrix.pause.mode == "native"
-    assert matrix.resume.supported is True and matrix.resume.mode == "native"
-    assert matrix.submit_interaction.supported is True
-    assert matrix.checkpoint.supported is True and matrix.checkpoint.mode == "native"
-    # Codex adapter 没有 attach 实现:attach/durable_restore 必须诚实 unavailable。
-    assert matrix.attach.supported is False
-    assert matrix.attach.reason == "codex_process_local_thread_table"
-    assert matrix.durable_restore.supported is False
-    assert matrix.inject.supported is False
-    assert matrix.inject.reason == "runtime_no_native_inject"
 
 
-@pytest.mark.asyncio
-async def test_codex_unsupported_verbs_fail_closed() -> None:
-    adapter = _codex_adapter()
-    with pytest.raises(UnsupportedControlError):
-        await adapter.attach(_handle("codex"))
-    with pytest.raises(UnsupportedControlError):
-        await adapter.steer(_handle("codex"), {"text": "x"})
-    with pytest.raises(UnsupportedControlError):
-        await adapter.inject(_handle("codex"), {"text": "x"})
 
 
 # --------------------------------------------------------------- legacy projection

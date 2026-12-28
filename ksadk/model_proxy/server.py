@@ -110,7 +110,7 @@ def create_app(config: ProxyConfig) -> FastAPI:
         """chat 直通端点(env 框架发 chat 经代理原样转发上游,不转换)。
 
         让代理成为统一模型出口:env 框架(ADK/langchain/deepagents 发 chat)经此直通,
-        codex(发 responses)经 /v1/responses 转换。统一出口为后续能力探测/路由打底。
+        Responses 请求经 /v1/responses 转换。统一出口为后续能力探测/路由打底。
         chat 直通字节级转发 + 流式透传,前缀缓存不受影响。
         """
         if (
@@ -141,7 +141,7 @@ def create_app(config: ProxyConfig) -> FastAPI:
 
     @app.post("/v1/responses")
     async def responses(req: Request):
-        # 本地鉴权:codex -> 本地 proxy 用 KSADK_PROXY_TOKEN;上游凭证独立保存于 config.api_key
+        # 本地鉴权:客户端 -> 本地 proxy 用 KSADK_PROXY_TOKEN;上游凭证独立保存于 config.api_key
         if (
             config.local_token
             and req.headers.get("authorization", "") != f"Bearer {config.local_token}"
@@ -166,24 +166,7 @@ def create_app(config: ProxyConfig) -> FastAPI:
                     }
                 },
             )
-        # codex 会对内建能力发内部伪模型名(如 auto_review guardian 用 codex-auto-review),
-        # 单上游代理必须落回配置的真实模型,否则上游按未知模型 403。
-        # 真实模型名(codex 端已配置 model= 或 thread 级 model 覆盖)必须原样透传:
-        # RunAgent 的 Model 覆盖靠它生效,整体改写会把覆盖吞掉(终验 403 根因)。
-        requested_model = str(chat_req.get("model") or "")
-        if (
-            config.upstream_model
-            and requested_model.startswith("codex-")
-            and requested_model != config.upstream_model
-        ):
-            logger.debug(
-                "responses pseudo model rewrite: %s -> %s",
-                requested_model,
-                config.upstream_model,
-            )
-            chat_req["model"] = config.upstream_model
-        # 上游模型族的 reasoning_effort 上限不同(qwen3.7 对 xhigh 400),
-        # 按改写后的真实上游模型钳位(codex 对自家模型默认发 xhigh)。
+        # Keep the custom Agent’s requested model when adapting the payload.
         if chat_req.get("reasoning_effort"):
             chat_req["reasoning_effort"] = clamp_reasoning_effort(
                 chat_req["model"], chat_req["reasoning_effort"]

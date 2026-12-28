@@ -222,6 +222,44 @@ def session_db_budget() -> DatabaseBudget:
     return DatabaseBudget(**values)
 
 
+# All placeholders are driver bind markers. pg_settings reports these values in
+# milliseconds. A single aggregate row also works with a fetch-one driver.
+_POSTGRES_LIMITS = """
+    SELECT array_agg(set_config(name, LEAST(NULLIF(setting::bigint, 0),
+        CASE name WHEN 'lock_timeout' THEN CAST({lock} AS bigint)
+                  WHEN 'statement_timeout' THEN CAST({statement} AS bigint)
+                  ELSE CAST({idle} AS bigint) END)::text, {local}))
+    FROM pg_settings WHERE name IN (
+        'lock_timeout', 'statement_timeout', 'idle_in_transaction_session_timeout'
+    )
+"""
+_ASYNCPG_LIMITS = _POSTGRES_LIMITS.format(lock="$1", statement="$2", idle="$3", local="$4")
+PSYCOPG_SESSION_LIMITS = _POSTGRES_LIMITS.format(lock="%s", statement="%s", idle="%s", local="false")
+
+
+def postgres_limit_values(budget: DatabaseBudget, *, write: bool) -> tuple[int, int, int]:
+    sql = budget.write_sql_seconds if write else max(budget.read_sql_seconds, budget.replay_sql_seconds)
+    idle = budget.write_operation_seconds if write else budget.replay_operation_seconds
+    return max(1, int(budget.lock_seconds * 1000)), max(1, int(sql * 1000)), max(1, int(idle * 1000))
+
+
+async def set_transaction_limits(connection: Any, budget: DatabaseBudget, *, write: bool) -> None:
+    """Apply local limits without relaxing a tighter role or database setting."""
+    await connection.fetchval(_ASYNCPG_LIMITS, *postgres_limit_values(budget, write=write), True)
+
+
+def install_asyncpg_limits(engine: Any, budget: DatabaseBudget) -> None:
+    """Guard SDK-owned SQLAlchemy pools, including startup DDL, once per connection."""
+    from sqlalchemy import event
+
+    async def configure(connection):
+        await connection.fetchval(_ASYNCPG_LIMITS, *postgres_limit_values(budget, write=True), False)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def on_connect(dbapi_connection, _record):
+        dbapi_connection.run_async(configure)
+
+
 class TimedDatabaseConnection:
     """Delegate driver calls under the configured SQL and lock phase limits."""
 
@@ -259,9 +297,7 @@ class TimedDatabaseConnection:
         await bounded_driver_call(transaction.__aenter__(), self._connection, seconds,
                                   self._budget.cleanup_seconds)
         try:
-            milliseconds = max(1, int(self._budget.lock_seconds * 1000))
-            await self.fetchval("SELECT set_config('lock_timeout', $1, true)",
-                                f"{milliseconds}ms")
+            await set_transaction_limits(self, self._budget, write=self._write)
             yield transaction
         except BaseException as exc:
             try:

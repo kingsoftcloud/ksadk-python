@@ -167,6 +167,16 @@ If the backend is Langfuse, a platform service or OTel Collector can map `score.
 Do not put raw prompts, credentials, private URLs, customer names, or uploaded file contents into span attributes.
 </Callout>
 
+## Conversation identity and run traces
+
+Use the existing request fields for the business user. RunAgent accepts an explicit user ID. AG-UI accepts `forwardedProps.userId` or `forwardedProps.user_id`. An explicit value may match a default name. A trusted platform identity takes precedence. The SDK omits storage defaults when the business identity is missing and filters legacy defaults when the source is unknown. Trace attributes grant no access to a session, a pending interaction, or a tool.
+
+### Finding a trace for a completed run
+
+For a recorded Kernel conversation span, read `source.metadata.trace_ref` on the root `run.completed` event. Match both the session and run IDs. The reference includes the `trace_id` and the conversation's `root_span_id`. After a disconnect, look up the same event in session history.
+
+Older events, unsampled or disabled tracing, and invalid span IDs can leave the reference empty. Use the original run status. Do not resubmit a request or substitute a child or previous turn's trace. The reference does not replace the feedback `ResponseId` or confirm ingestion by a trace backend.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Check |

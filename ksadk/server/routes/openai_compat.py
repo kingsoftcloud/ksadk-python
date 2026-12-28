@@ -114,7 +114,10 @@ async def responses(
     """OpenAI Responses 兼容接口。"""
     invocation_identity = coerce_trusted_invocation_identity(invocation_identity)
     executor, launch_context = get_runtime_execution()
-    if kernel_route_active():
+    resume_input = extract_responses_resume_input(request.input)
+    if kernel_route_active() and (
+        resume_input is None or launch_context.runtime_type != "langgraph"
+    ):
         return await _kernel_responses(request, launch_context, invocation_identity)
     resolved_session_id, resolved_user_id = _resolve_responses_session_and_user(request)
     agent_id = _runtime_agent_id(launch_context)
@@ -129,9 +132,9 @@ async def responses(
     resolved_user_id = authorized_session.user_id
     from .local_kernel_control import require_idle_local_session
 
-    await require_idle_local_session(launch_context, resolved_session_id)
-
-    resume_input = extract_responses_resume_input(request.input)
+    await require_idle_local_session(
+        launch_context, resolved_session_id, legacy_resume=resume_input is not None
+    )
     resume_input = await _resolve_checkpoint_resume_input_from_session(
         service=deps.resolve_session_service(),
         agent_id=agent_id,

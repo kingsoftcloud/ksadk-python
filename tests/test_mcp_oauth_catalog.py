@@ -114,12 +114,44 @@ async def test_restored_tool_returns_durable_result_without_dispatch(authorized)
     authorized.extension.finish_dispatch.assert_not_awaited()
 
 
-async def test_lost_dispatch_receipt_is_not_returned_as_a_retryable_error(authorized):
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_replayed_unknown_claim_survives_transport_task_groups(authorized, mixed):
+    from ksadk.mcp_runtime.oauth.client import MCPToolOutcomeUnknown
+
+    unknown = MCPToolOutcomeUnknown("MCP_TOOL_OUTCOME_UNKNOWN")
+    nested = ExceptionGroup("session", [unknown])
+    errors = [nested, OSError("other failure")] if mixed else [nested]
+    group = ExceptionGroup("transport", errors)
+    authorized.extension.claim_dispatch.side_effect = group
+    with pytest.raises(ExceptionGroup if mixed else MCPToolOutcomeUnknown) as caught:
+        await call_mcp_tool("cloud", "CallApi", {"query": "q"}, request_key="call")
+    assert caught.value is (group if mixed else unknown)
+    authorized.session.call_tool.assert_not_awaited()
+    authorized.extension.release_declined_dispatch.assert_not_awaited()
+
+
+async def test_remote_error_diagnostics_do_not_log_content_or_release_claim(authorized, caplog):
+    from ksadk.mcp_runtime.oauth.client import MCPToolOutcomeUnknown
+
+    error = RuntimeError("sensitive-response")
+    error.error = SimpleNamespace(code=-32603)
+    authorized.session.call_tool.side_effect = error
+    with pytest.raises(MCPToolOutcomeUnknown):
+        await call_mcp_tool("cloud", "CallApi", {"query": "sensitive-query"}, request_key="call")
+    assert "phase=call_tool rpc=-32603" in caplog.text
+    assert "sensitive" not in caplog.text
+    authorized.extension.finish_dispatch.assert_not_awaited()
+    authorized.extension.release_declined_dispatch.assert_not_awaited()
+
+
+async def test_lost_dispatch_receipt_is_not_returned_as_a_retryable_error(authorized, caplog):
     from ksadk.mcp_runtime.oauth.client import MCPToolOutcomeUnknown
 
     authorized.extension.finish_dispatch.side_effect = OSError("receipt write disconnected")
     with pytest.raises(MCPToolOutcomeUnknown):
         await call_mcp_tool("cloud", "CallApi", {"query": "q"}, request_key="call")
+    assert "phase=save_receipt rpc=unknown" in caplog.text
+    assert "receipt write disconnected" not in caplog.text
     authorized.session.call_tool.assert_awaited_once()
     authorized.extension.release_declined_dispatch.assert_not_awaited()
 

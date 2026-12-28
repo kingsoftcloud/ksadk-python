@@ -362,13 +362,14 @@ async def test_finished_block_rejects_late_mutation(late_native_type: str) -> No
 
 
 @pytest.mark.asyncio
-async def test_real_reasoning_and_text_blocks_are_distinct_typed_items() -> None:
+@pytest.mark.parametrize("reasoning", ["think", "[start] literal [start] retained"])
+async def test_real_reasoning_and_text_blocks_are_distinct_typed_items(reasoning) -> None:
     """Break caught: reasoning is appended as DataContent on a message item."""
 
     model = _TypedBlockChatModel(
         responses=[AIMessage(content="unused")],
         blocks=[
-            {"type": "reasoning", "reasoning": "think", "index": 0},
+            {"type": "reasoning", "reasoning": reasoning, "index": 0},
             {"type": "text", "text": "answer", "index": 1},
         ],
     )
@@ -383,7 +384,7 @@ async def test_real_reasoning_and_text_blocks_are_distinct_typed_items() -> None
         ("reasoning", "commentary"),
         ("message", "final_answer"),
     ]
-    assert [item.parts[0].text for item in completed] == ["think", "answer"]
+    assert [item.parts[0].text for item in completed] == [reasoning, "answer"]
     assert len({item.item_id for item in completed}) == 2
 
 

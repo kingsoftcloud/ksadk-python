@@ -25,7 +25,7 @@ from ksadk.a2a.resume_store import PostgresA2AResumeStateStore
 from ksadk.a2a.routes import A2AConfig, add_a2a_protocol_routes
 from ksadk.a2a.task_adapter import A2ARuntimeTaskAdapter
 from ksadk.a2a.task_store import A2AOwnerContextBuilder, build_a2a_task_store
-from ksadk.harness.engine.postgres_checkpointer import create_bounded_postgres_saver
+from ksadk.runtime.postgres_checkpointer import create_bounded_postgres_saver
 from ksadk.runners.langgraph_runner import LangGraphRunner
 from ksadk.runtime.framework_adapters import LangGraphRuntimeAdapter
 from ksadk.sessions import bind_session_service

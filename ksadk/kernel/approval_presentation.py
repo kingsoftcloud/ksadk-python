@@ -57,6 +57,28 @@ class _Preview:
         return value
 
 
+def _legacy_review_actions(detail: Mapping, preview: _Preview):
+    """Read only an explicitly declared legacy preview, never a decision schema."""
+    if "review_configs" in detail or "legacy_review" not in (detail.get("kind"), detail.get("type")):
+        return None
+    if "action_requests" in detail:
+        actions = detail["action_requests"]
+    else:
+        actions = [{
+            "name": detail.get("tool_name", detail.get("name")),
+            "args": detail.get("arguments", detail.get("args", {})),
+        }]
+    if not isinstance(actions, list) or not actions or any(
+        not isinstance(action, Mapping)
+        or not isinstance(action.get("name"), str)
+        or not action["name"].strip()
+        for action in actions[:32]
+    ):
+        preview.truncated = True
+        return None
+    return actions
+
+
 def approval_presentation(request: ApprovalRequest) -> InteractionPresentation:
     detail = request.detail if isinstance(request.detail, Mapping) else {}
     # Unwrap only the typed child request. Handles, policy references and other
@@ -79,6 +101,8 @@ def approval_presentation(request: ApprovalRequest) -> InteractionPresentation:
     }
     preview = _Preview()
     actions = approval_actions(detail) if request.kind == "tool" else None
+    if actions is None and request.kind == "tool":
+        actions = _legacy_review_actions(detail, preview)
     if actions:
         # A LangChain decision covers every declared action. Exclude the
         # provider descriptions, review schemas and checkpoint metadata.
@@ -96,7 +120,11 @@ def approval_presentation(request: ApprovalRequest) -> InteractionPresentation:
             title = f"确认 {len(actions)} 项工具操作"
             preview.truncated = len(actions) > 32
             arguments = {"actions": [public_action(action) for action in actions[:32]]}
-    elif isinstance(detail.get("name"), str) and isinstance(detail.get("args"), Mapping):
+    elif (
+        not preview.truncated
+        and isinstance(detail.get("name"), str)
+        and isinstance(detail.get("args"), Mapping)
+    ):
         title, arguments = detail["name"], detail["args"]
     payload = {"arguments": preview.value(arguments)}
     risk = detail.get("risk")

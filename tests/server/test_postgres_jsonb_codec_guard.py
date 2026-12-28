@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 
 import pytest
 
@@ -54,24 +55,16 @@ async def test_postgres_jsonb_aggregate_text_is_decoded() -> None:
                 }
             ]
 
-    class FakePool:
-        def __init__(self) -> None:
-            self.connection = FakeConnection()
-
-        async def acquire(self) -> FakeConnection:
-            return self.connection
-
-        async def release(self, connection: FakeConnection) -> None:
-            return None
-
     class FakeSnapshot:
         def get(self):
             return None
 
     class FakeService:
         namespace = "default"
-        _pool = FakePool()
         _checkpoint_snapshot_connection = FakeSnapshot()
+
+        def _connection(self):
+            return nullcontext(FakeConnection())
 
         async def _ensure_schema(self) -> None:
             return None

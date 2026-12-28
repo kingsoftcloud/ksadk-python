@@ -32,6 +32,10 @@ class LocalAuthorizationExtension(MCPAuthorizationExtension):
             issuer="ksadk-local-mcp-oauth",
         )
 
+    def _connection(self, *, write=False):
+        # The project-local SQLite adapter owns its transaction and write lock.
+        return self.pool.acquire()
+
     async def ensure_schema(self):
         # LocalVault owns the project lock; this adapter stores its waits in SQLite.
         async with self.pool.acquire() as conn:

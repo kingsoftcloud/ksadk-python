@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Agent Kernel ingress 收敛层（Kernel Task 8）。
 
-把 KsADK 现有五个入口（RunAgent / Responses / AG-UI / A2A / Studio）的
+把 RunAgent、Responses、AG-UI、A2A 入口的
 mutation 统一收敛到 ``AgentKernel.submit``：
 
 - **opt-in 灰度**：只有 ``KSADK_AGENT_KERNEL=1`` 且进程内注册了 kernel

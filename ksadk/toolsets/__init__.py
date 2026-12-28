@@ -30,13 +30,6 @@ from ksadk.toolsets.sandbox import (
     sandbox_status,
     stop_command,
 )
-from ksadk.toolsets.skill_management import (
-    _SKILL_MANAGEMENT_TOOL_POLICIES,
-    get_skill_management_tools,
-    skill_bind_agent,
-    skill_discover_github,
-    skill_install,
-)
 from ksadk.toolsets.skills import (
     _SKILL_TOOL_POLICIES,
     _skill_execution_backend,
@@ -77,7 +70,6 @@ from ksadk.toolsets.workspace import (
 
 _DEFAULT_GROUPS = (
     "skill",
-    "skill-management",
     "workspace",
     "platform",
     "sandbox",
@@ -111,9 +103,6 @@ _FOCUSED_TOOL_NAMES = (
     "stop_command",
     "run_code",
     "browser_inspect_workspace",
-    "skill_discover_github",
-    "skill_install",
-    "skill_bind_agent",
     "web_fetch",
     "web_search",
     _TOOL_SEARCH_NAME,
@@ -133,7 +122,6 @@ def _sandbox_tool_boundary() -> str:
 _TOOLSET_FACTORIES = {
     "skill": get_skill_tools,
     "skills": get_skill_tools,
-    "skill-management": get_skill_management_tools,
     "workspace": get_workspace_tools,
     "platform": get_platform_tools,
     "sandbox": get_sandbox_tools,
@@ -144,23 +132,6 @@ _TOOLSET_FACTORIES = {
 _TOOLSET_DESCRIPTORS: dict[
     str, tuple[tuple[Callable[..., Any], ToolPolicy, dict[str, Any]], ...]
 ] = {
-    "skill-management": (
-        (
-            skill_discover_github,
-            _SKILL_MANAGEMENT_TOOL_POLICIES["skill_discover_github"],
-            {"boundary": "studio_skill_catalog"},
-        ),
-        (
-            skill_install,
-            _SKILL_MANAGEMENT_TOOL_POLICIES["skill_install"],
-            {"boundary": "studio_skill_catalog"},
-        ),
-        (
-            skill_bind_agent,
-            _SKILL_MANAGEMENT_TOOL_POLICIES["skill_bind_agent"],
-            {"boundary": "current_studio_agent_revision"},
-        ),
-    ),
     "skill": (
         (list_skills, _SKILL_TOOL_POLICIES["list_skills"], {}),
         (list_skill_spaces, _SKILL_TOOL_POLICIES["list_skill_spaces"], {}),

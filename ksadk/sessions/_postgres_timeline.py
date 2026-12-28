@@ -146,6 +146,15 @@ def timeline_candidates(table: str) -> str:
 
 
 def reasoning_events_sql(table: str) -> str:
+    # The final page can reach every later turn. CASE prevents PostgreSQL from
+    # detoasting unrelated payloads before it checks the inexpensive run marker.
+    # Only SDK writers guarantee this binding. Imports and unmarked rows still
+    # use the payload, even with a missing or different invocation column.
+    # A join can rescan the anchor for every delta under stale statistics.
+    # The anchor is unique by namespace, session and sequence. Uncorrelated
+    # scalar reads share the CTE and the existence check rejects missing or
+    # hidden anchors before scanning the rest of the session.
+    anchor_event = "(SELECT event FROM anchor)"
     payload = frame("e")
     return f"""
     WITH anchor AS (
@@ -160,17 +169,26 @@ def reasoning_events_sql(table: str) -> str:
                     nullif(frame.event->'snapshot', 'null'::jsonb),
                     nullif(frame.event->'initial', 'null'::jsonb)) AS body
     FROM {table} e
-    CROSS JOIN anchor
     CROSS JOIN LATERAL (
         SELECT {payload} AS event
     ) frame
-    WHERE e.namespace=$1 AND e.session_id=$2 AND e.seq_id >= $3
+    WHERE EXISTS (SELECT 1 FROM anchor)
+      AND e.namespace=$1 AND e.session_id=$2 AND e.seq_id >= $3
       AND e.seq_id > $4 AND e.seq_id <= $5
       AND e.event_type=ANY($6::text[])
-      AND frame.event->>'item_kind'='reasoning'
-      AND {reasoning_public("frame.event")}
-      AND frame.event->>'run_id'=anchor.event->>'run_id'
-      AND frame.event->>'scope_id'=anchor.event->>'scope_id'
-      AND frame.event->>'item_id'=anchor.event->>'item_id'
+      AND CASE
+          WHEN e.invocation_id <> '' AND e.invocation_id <> {anchor_event}->>'run_id'
+               AND (e.metadata_json->>'ksadk_canonical_runtime_event'='true'
+                    OR (e.metadata_json->>'ksadk_session_event_envelope'='true'
+                        AND e.metadata_json->>'family'='runtime'
+                        AND e.metadata_json->>'family_version'='2'
+                        AND e.metadata_json->>'run_id'=e.invocation_id))
+          THEN false
+          ELSE frame.event->>'item_kind'='reasoning'
+            AND {reasoning_public("frame.event")}
+            AND frame.event->>'run_id'={anchor_event}->>'run_id'
+            AND frame.event->>'scope_id'={anchor_event}->>'scope_id'
+            AND frame.event->>'item_id'={anchor_event}->>'item_id'
+          END
     ORDER BY e.seq_id LIMIT $7
     """

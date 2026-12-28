@@ -41,7 +41,7 @@ from ksadk.kernel.contract_fingerprints import (
 from ksadk.kernel.contracts import RuntimeCapabilityMatrix
 from ksadk.kernel.control import AgentKernel, default_capability_matrix
 from ksadk.kernel.errors import InvalidCommandError, StaleFenceError
-from ksadk.kernel.recovery import RecoveryCoordinator
+from ksadk.kernel.recovery import RecoveryCoordinator, is_checkpointed_native_wait
 from ksadk.kernel.runtime_config import AgentKernelRuntimeConfig
 from ksadk.kernel.runtime_identity import runtime_identity
 from ksadk.kernel.store import AgentKernelStore
@@ -237,9 +237,6 @@ class AgentKernelReadiness:
         # 诊断字段（additive，runtime 内部端点非 wire 冻结合同）：
         # degraded 时必须能从 health 直接回答 "为什么降级、何时降级"，
         # 出问题的 session 明细同样可见，运维不必再对着布尔值猜。
-        teams_descriptor = getattr(self.runtime, "teams_host_descriptor", None)
-        if teams_descriptor is not None:
-            health["teams_host"] = await teams_descriptor()
         if quarantined:
             health["quarantined_session_ids"] = sorted(quarantined)
         if self.runtime._session_retry_after:
@@ -525,7 +522,9 @@ class AgentKernelRuntime:
                     and execution.stream_guard.activation_id == lease.activation_id
                     and execution.stream_guard.fencing_token == lease.fencing_token
                 )
-                if not live_owner:
+                native_wait = is_checkpointed_native_wait(active)
+                took_over = native_wait and (took_over or execution is None)
+                if not native_wait and not live_owner:
                     await self.recovery.settle_interrupted(
                         self.config.agent_instance_id, lease, session_id=session_id,
                         reason="runtime_backend_timeout",
@@ -540,7 +539,6 @@ class AgentKernelRuntime:
                 await self._quarantine_session(session_id, error, context="backend recovery")
                 return False
             self._session_retry_after.pop(session_id, None)
-            took_over = False
         if took_over:
             failure = await self._recover_safely(lease, session_id)
             if failure is not None:

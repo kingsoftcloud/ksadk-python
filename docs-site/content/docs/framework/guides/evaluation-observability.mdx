@@ -21,7 +21,7 @@ description: "使用 EvalSet、agentengine eval、Studio、OTLP 和 RuntimeEvent
 | 运行事件回放 | `agentengine replay` | 只读还原文本、推理、工具、产物和运行状态 |
 
 <Callout type="warning" title="当前 Target 边界">
-CLI 可实际执行本地 `--agent-dir` 和远端 `--a2a-url`。`--codex-worktree` 目前只可配合 `--validate-only` 校验，执行会明确返回“评测执行尚未实现”。Studio 额外支持已成功构建且具有不可变 digest 的 Studio Build。
+CLI 支持本地 `--agent-dir` 和远端 `--a2a-url`。
 </Callout>
 
 ## 安装与快速开始
@@ -245,20 +245,6 @@ agentengine eval \
 
 运行成功只代表 Target 调用成功。请同时查看 `EvalRunReport.status` 与每条必需指标的状态。
 
-## 使用 Studio
-
-启动 Studio 后，进入左侧 **评测**：
-
-```bash
-agentengine studio ./my-agent-workspace
-```
-
-在 **新建评测** 中上传 YAML 或 JSON EvalSet，选择 A2A Agent、本地源码或 Studio Build，设置超时、Fail fast 和评估器，然后启动后台任务。评测列表显示状态和汇总；详情页展示 Case、指标、Target 用量与 `TraceRef`，运行中的任务可取消。
-
-选择 Studio Build 时，必须先完成 Build。Studio 只会评测成功且带不可变 digest 的构建产物，不会把尚未冻结源码的 Codex Build 当作可复现 Target。
-
-进入 **可观测** 可打开 Trace Explorer，查看本地 Trace 列表、Span 父子树、耗时瀑布图、属性、事件、Resource、instrumentation scope、Raw OTLP JSON 和 `traceparent`。本地 OTLP 文件位于工作区 `.agentkit/traces/`，仅用于本地诊断。
-
 ## 导出到 OTLP 后端
 
 标准 OTLP HTTP 配置适用于 Langfuse、OTel Collector 和其他兼容后端：
@@ -316,7 +302,6 @@ agentengine replay <session-id> \
 
 | 现象 | 检查 |
 | --- | --- |
-| Codex worktree 提示执行尚未实现 | 当前仅支持 `--validate-only`；改用本地源码或 A2A Target 执行 |
 | 工具断言为 `UNAVAILABLE` | 检查 Target 是否提供 RuntimeEvent 工具证据；A2A 常缺少标准化工具轨迹 |
 | Token 预算为 `UNAVAILABLE` | Target 没有上报用量；KsADK 不会把未知值伪装为 `0` |
 | 结果是质量不可用 | Case 缺少参考答案和回复断言；补充业务标准或使用显式评估器 |

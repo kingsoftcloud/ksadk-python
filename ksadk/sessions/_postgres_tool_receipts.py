@@ -47,7 +47,6 @@ class _PostgresToolReceiptMixin:
         await self._ensure_schema()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 # Share the session parent fence with delete_session. The
                 # key-share lock permits parallel claims, while deletion's
                 # update lock waits until the claim is durable.
@@ -112,7 +111,6 @@ class _PostgresToolReceiptMixin:
         await self._ensure_schema()
         async with self._connection(write=True) as connection:
             async with connection.transaction():
-                await self._set_lock_timeout(connection)
                 row = await connection.fetchrow(
                     f"SELECT session_id,idempotency_key,tool_name,arguments_digest,state,claim_id,"
                     f"output_json FROM {pg_tool_receipts_table} "

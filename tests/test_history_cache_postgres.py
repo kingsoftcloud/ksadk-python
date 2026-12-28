@@ -523,6 +523,43 @@ async def test_boundary_probe_uses_no_event_bodies_and_preserves_scope(pg, monke
 
 
 @pytest.mark.asyncio
+async def test_boundary_probe_seeks_to_the_page_edge(pg, monkeypatch):
+    from ksadk.sessions.postgres_service import _TimedConnection
+
+    async with pg._connection(write=True) as conn:
+        await conn.execute("""
+            INSERT INTO ksadk_events
+                (namespace, session_id, id, author, event_type, timestamp, seq_id)
+            SELECT $1, 'session', 'event-' || n, 'assistant', 'assistant_message', n, n
+            FROM generate_series(1, 8192) n
+        """, pg.namespace)
+        await conn.execute("ANALYZE ksadk_events")
+
+    plans = []
+    fetchval = _TimedConnection.fetchval
+
+    async def record(self, sql, *args, **kwargs):
+        if args[:2] == (pg.namespace, "session") and "ksadk_events" in sql:
+            plan = await fetchval(
+                self, "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + sql, *args,
+            )
+            plans.append(json.loads(plan)[0]["Plan"])
+        return await fetchval(self, sql, *args, **kwargs)
+
+    monkeypatch.setattr(_TimedConnection, "fetchval", record)
+    assert await pg.has_events("session", after_seq_id=8100, before_seq_id=8193)
+    assert not await pg.has_events("session", after_seq_id=8192, before_seq_id=8193)
+    assert await pg.has_events("session", before_seq_id=8192)
+    assert len(plans) == 3
+    for plan in plans:
+        # EXISTS can discard inner ordering, then filter an unrelated timestamp index.
+        assert plan["Node Type"] == "Limit"
+        scan, = plan["Plans"]
+        assert "seq_id" in scan["Index Cond"]
+        assert scan.get("Rows Removed by Filter", 0) == 0
+
+
+@pytest.mark.asyncio
 async def test_real_pg_small_history_transfers_complete_under_command_budget(pg):
     from ksadk.sessions.postgres_service import _TimedConnection
     query = 'SELECT i, pg_sleep(0.02) FROM generate_series(1,24) i'
@@ -863,3 +900,114 @@ async def test_single_source_deep_event_page_transfers_only_requested_rows(pg, m
         session_ids=['session'], agent_id='different-agent', offset=400, limit=64)) == []
     service._deleted_session_ids.add('session')
     assert await service.query_events(query) == []
+
+
+@pytest.mark.asyncio
+async def test_full_model_history_leaves_capacity_for_writes_and_suffix_reads(pg, monkeypatch):
+    """A burst of initial model history reads must not consume the entire pool."""
+    from ksadk.sessions.model_history import read_model_history
+    from ksadk.sessions.postgres_service import _TimedConnection
+
+    original = _TimedConnection.fetch_replay
+    started, release = asyncio.Event(), asyncio.Event()
+    active = peak = 0
+
+    async def stall_initial(self, query, *args, **kwargs):
+        nonlocal active, peak
+        if len(args) == 2:
+            active += 1
+            peak = max(active, peak)
+            try:
+                if active >= 2:
+                    started.set()
+                await release.wait()
+            finally:
+                active -= 1
+        return await original(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(_TimedConnection, 'fetch_replay', stall_initial)
+    readers = [asyncio.create_task(read_model_history(pg, "session")) for _ in range(8)]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        async with asyncio.timeout(1):
+            await pg.update_session_metadata("session", title="still writable")
+            assert await read_model_history(pg, "session", after_seq_id=0) == []
+        assert peak == 2
+    finally:
+        release.set()
+        results = await asyncio.gather(*readers, return_exceptions=True)
+    assert results == [[]] * 8
+    assert (await pg.get_session_metadata("session")).title == "still writable"
+    assert pg._pool.get_idle_size() == pg._pool.get_size()
+
+
+@pytest.mark.asyncio
+async def test_model_history_queue_honours_deadline_cancel_and_existing_lease(pg, monkeypatch):
+    from ksadk.sessions.model_history import read_model_history
+    from ksadk.sessions.postgres_service import _TimedConnection
+
+    original = _TimedConnection.fetch_replay
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def stall_first_two(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            if calls == 2:
+                started.set()
+            await release.wait()
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(_TimedConnection, "fetch_replay", stall_first_two)
+    readers = [asyncio.create_task(read_model_history(pg, "session")) for _ in range(2)]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        queued = asyncio.create_task(read_model_history(pg, "session"))
+        await asyncio.sleep(0)
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        pg.db_budget = DatabaseBudget(read_sql_seconds=0.15)
+        with pytest.raises(TimeoutError):
+            await read_model_history(pg, "session")
+        assert calls == 2
+        pg.db_budget = DatabaseBudget(replay_operation_seconds=0.15)
+        with pytest.raises(TimeoutError):
+            await read_model_history(pg, "session")
+        pg.db_budget = DatabaseBudget()
+        assert calls == 2
+        async with pg.history_read_scope():
+            assert await read_model_history(pg, "session") == []
+    finally:
+        release.set()
+        await asyncio.gather(*readers)
+    assert await read_model_history(pg, "session") == []
+    assert calls == 4
+    assert pg._pool.get_idle_size() == pg._pool.get_size()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [1, 2, 10])
+async def test_model_replay_keeps_pool_checkout_timeout_and_recovers(dsn, size):
+    from contextlib import AsyncExitStack
+
+    from ksadk.sessions.model_history import read_model_history
+
+    service = PostgresSessionService(
+        dsn=dsn, namespace="replay_" + uuid.uuid4().hex, min_size=1, max_size=size,
+    )
+    try:
+        await service.create_session("agent", "user", "session")
+        service.db_budget = DatabaseBudget(read_acquire_seconds=0.15)
+        async with AsyncExitStack() as stack:
+            for _ in range(size):
+                await stack.enter_async_context(service._pool.acquire())
+            async with asyncio.timeout(2):
+                with pytest.raises(TimeoutError):
+                    await read_model_history(service, "session")
+        assert await read_model_history(service, "session") == []
+        assert service._pool.get_idle_size() == size
+    finally:
+        await service.delete_session("session")
+        await service.aclose()

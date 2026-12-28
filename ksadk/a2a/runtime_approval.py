@@ -82,8 +82,9 @@ class ManagedA2AApprovalWaiter:
 
     def deliver(self, receipt, response=None):
         if (receipt.interaction_id != approval_id(self.request)
-                or receipt.status != "resolved"
-                or receipt.outcome not in {"approved", "rejected"}):
+                or (receipt.status, receipt.outcome) not in {
+                    ("resolved", "approved"), ("resolved", "rejected"), ("cancelled", "cancelled")
+                }):
             raise ValueError("A2A_APPROVAL_RECEIPT_INVALID")
         if not self._future.done():
             self._future.set_result(receipt.outcome)

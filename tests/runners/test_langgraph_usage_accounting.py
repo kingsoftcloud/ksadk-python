@@ -1,6 +1,5 @@
 """Exercise per-call usage from real LangGraph runs and checkpoint replay."""
 
-import asyncio
 import json
 from types import SimpleNamespace
 
@@ -16,17 +15,14 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.types import interrupt
 
-from ksadk.events.canonical import InteractionRequested, UsageReported, parse_runtime_event
+from ksadk.events.canonical import UsageReported
 from ksadk.runners.langgraph_runner import LangGraphRunner
 from ksadk.runtime import RuntimeExecutor, RuntimeLaunchContext, RuntimeRegistry
-from ksadk.runtime.adapter import ResumePayload, ResumeTarget, RunHandle
 from ksadk.runtime.framework_adapters import LangGraphRuntimeAdapter
 from ksadk.server.composition import configure_runtime_app
 from ksadk.server.factory import RuntimeAppConfig, create_runtime_app
 from ksadk.sessions.in_memory import InMemorySessionService
-from ksadk.studio.contracts import RunRecord, RunStatus
-from ksadk.studio.run_service import StudioRunService, StudioRunSpec, _apply_usage_event
-from ksadk.studio.workspace import Workspace
+from ksadk.events.usage import apply_usage_report
 
 
 def _usage(total):
@@ -74,41 +70,34 @@ async def test_manual_message_usage_snapshots_declare_new_delta_contract(tmp_pat
     builder.add_node("work", work)
     builder.add_edge(START, "work")
     builder.add_edge("work", END)
-    usage, events = await _studio_usage(builder, tmp_path)
+    usage, events = await _runner_usage(builder, tmp_path)
     assert usage.total_tokens == 20
     assert [event.total_tokens for event in events] == [8, 12]
     assert all(event.source.metadata["usage_contract"] == "model_call_delta_v1" for event in events)
     assert all("usage_origin" not in event.source.metadata for event in events)
 
 
-async def _studio_usage(graph, tmp_path):
+async def _runner_usage(graph, tmp_path):
     runner = LangGraphRunner(SimpleNamespace(), str(tmp_path))
     runner._agent = graph.compile()
-    record = RunRecord(
-        id="usage-run",
-        build_id="test-build",
-        agent_id="test-agent",
-        session_id="test-session",
-        trace_id="test-trace",
-        input="question",
-    )
+    counters = {}
     events = []
     try:
         async for event in runner.stream_canonical_events(
-            {"input": record.input, "run_id": record.id, "session_id": record.session_id}
+            {"input": "question", "run_id": "usage-run", "session_id": "test-session"}
         ):
             events.append(event)
             if isinstance(event, UsageReported):
-                _apply_usage_event(record, event)
+                counters = apply_usage_report(counters, event)
     finally:
         await runner.close()
 
     assert events[-1].event_type == "run.completed"
-    return record.usage, [event for event in events if isinstance(event, UsageReported)]
+    return SimpleNamespace(**counters), [event for event in events if isinstance(event, UsageReported)]
 
 
 @pytest.mark.parametrize("parallel", [False, True], ids=["serial", "parallel"])
-async def test_studio_applies_usage_deltas_from_two_model_calls(tmp_path, parallel):
+async def test_runner_applies_usage_deltas_from_two_model_calls(tmp_path, parallel):
     async def first(state):
         return {"messages": [await _streaming_model(8).ainvoke(state["messages"])]}
 
@@ -124,7 +113,7 @@ async def test_studio_applies_usage_deltas_from_two_model_calls(tmp_path, parall
         graph.add_edge("first", END)
     graph.add_edge("second", END)
 
-    usage, events = await _studio_usage(graph, tmp_path)
+    usage, events = await _runner_usage(graph, tmp_path)
     assert (usage.input_tokens, usage.output_tokens, usage.total_tokens) == (14, 6, 20)
     assert [event.mode for event in events] == ["delta", "delta"]
     totals = [event.total_tokens for event in events]
@@ -148,7 +137,7 @@ async def test_studio_applies_usage_deltas_from_two_model_calls(tmp_path, parall
         "stream-and-snapshot",
     ],
 )
-async def test_studio_counts_each_model_call_once_when_graph_renames_messages(tmp_path, sources):
+async def test_runner_counts_each_model_call_once_when_graph_renames_messages(tmp_path, sources):
     async def node(state):
         messages = []
         for index, source in enumerate(sources):
@@ -170,7 +159,7 @@ async def test_studio_counts_each_model_call_once_when_graph_renames_messages(tm
     graph.add_edge(START, "node")
     graph.add_edge("node", END)
 
-    usage, events = await _studio_usage(graph, tmp_path)
+    usage, events = await _runner_usage(graph, tmp_path)
     calls = len(sources)
     assert [(event.total_tokens, event.mode) for event in events] == [(8, "delta")] * calls
     assert (usage.input_tokens, usage.output_tokens, usage.total_tokens) == (
@@ -181,7 +170,7 @@ async def test_studio_counts_each_model_call_once_when_graph_renames_messages(tm
 
 
 @pytest.mark.parametrize("copy_checkpoint_message", [False, True], ids=["resume", "rename-history"])
-async def test_studio_keeps_usage_after_reopening_a_real_langgraph_checkpoint(
+async def test_runner_keeps_usage_after_reopening_a_real_langgraph_checkpoint(
     tmp_path, copy_checkpoint_message
 ):
     async def before(state):
@@ -210,108 +199,31 @@ async def test_studio_keeps_usage_after_reopening_a_real_langgraph_checkpoint(
     graph.add_edge(START, "before").add_edge("before", "pause")
     graph.add_edge("pause", "after").add_edge("after", END)
     checkpoint_path = str(tmp_path / "checkpoint.sqlite")
-    workspace = Workspace(tmp_path)
-    workspace.initialize()
-    spec = StudioRunSpec(
-        launch_context=RuntimeLaunchContext(runtime_type="langgraph", project_dir=tmp_path),
-        build_id="test-build",
-        agent_id="test-agent",
-    )
-
-    def make_service(saver, replay=None):
-        runner = LangGraphRunner(SimpleNamespace(), str(tmp_path))
-        runner._agent = graph.compile(checkpointer=saver)
-
-        class Adapter(LangGraphRuntimeAdapter):
-            async def stream(self, handle):
-                if replay is not None:
-                    yield replay
-                async for event in super().stream(handle):
-                    yield event
-
-        registry = RuntimeRegistry()
-        adapter = Adapter(runner)
-        registry.register("langgraph", lambda _: adapter)
-        return StudioRunService(workspace, RuntimeExecutor(registry)), adapter
-
-    async with AsyncSqliteSaver.from_conn_string(checkpoint_path) as saver:
-        first, _ = make_service(saver)
-        task = asyncio.create_task(first.run(spec, "question", session_id="usage-session"))
-        try:
-            async with asyncio.timeout(5):
-                while not first._waiting_modes:
-                    if task.done():
-                        pytest.fail(f"Studio did not wait: {(await task).error}")
-                    await asyncio.sleep(0.01)
-            run_id = next(iter(first._waiting_modes))
-            saved = first.event_store.get(run_id)
-            assert saved.status == RunStatus.WAITING_INPUT
-            assert saved.usage.total_tokens == 8
-            handle = RunHandle.model_validate_json(first._active_handles[run_id].model_dump_json())
-            prior_events = [
-                parse_runtime_event(row.data["runtimeEvent"])
-                for row in first.event_store.events(run_id)
-                if "runtimeEvent" in row.data
-            ]
-            (prior_usage,) = (event for event in prior_events if isinstance(event, UsageReported))
-        finally:
-            first._detaching_recoveries = True
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    async with AsyncSqliteSaver.from_conn_string(checkpoint_path) as saver:
-        second, adapter = make_service(saver, replay=prior_usage)
-        restored = second.event_store.get(run_id)
-        assert restored.usage.total_tokens == 8
-        interaction_id, wait = next(iter(handle.native_ref["native_waits"].items()))
-        handle.native_ref.update(
-            {key: wait[key] for key in ("checkpoint_id", "checkpoint_ns", "thread_id")}
-        )
-        handle = await second.executor.attach(spec.launch_context, handle)
-        await adapter.restore_interaction_context(
-            handle,
-            [event for event in prior_events if isinstance(event, InteractionRequested)],
-            prior_events,
-        )
-        handle = await second.executor.resume(
-            handle,
-            ResumeTarget(kind="checkpoint_id", id=wait["checkpoint_id"]),
-            ResumePayload(
-                kind="approval_decision", call_id=interaction_id, data={"decision": "yes"}
-            ),
-        )
-        result = await second._execute_runtime_record(
-            spec, restored.input, record=restored, restored_handle=handle
-        )
-
-    assert result.status == RunStatus.COMPLETED, result.error
-    calls = 2 if copy_checkpoint_message else 3
-    assert (result.usage.input_tokens, result.usage.output_tokens, result.usage.total_tokens) == (
-        20 - 3 * calls,
-        3 * calls,
-        20,
-    )
-    assert result.usage.reasoning_output_tokens == calls
-    assert second.event_store.get(run_id).usage == result.usage
-    rows = [
-        row.data
-        for row in second.event_store.events(run_id) if row.type == "usage.reported"
-    ]
-    usage_rows = [row["runtimeEvent"] for row in rows]
-    assert sum(event["event_id"] == prior_usage.event_id for event in usage_rows) == 1
+    segments = []
+    for resume in (False, True):
+        async with AsyncSqliteSaver.from_conn_string(checkpoint_path) as saver:
+            runner = LangGraphRunner(SimpleNamespace(), str(tmp_path))
+            runner._agent = graph.compile(checkpointer=saver)
+            try:
+                segments.append([event async for event in runner.stream_canonical_events({
+                    "input": True if resume else "question", "run_id": "usage-run",
+                    "session_id": "usage-session", "resume": resume,
+                })])
+            finally:
+                await runner.close()
+    assert [segment[-1].event_type for segment in segments] == ["run.interrupted", "run.completed"]
+    reports = [e for part in segments for e in part if isinstance(e, UsageReported)]
     expected = [8, 12] if copy_checkpoint_message else [8, 5, 7]
-    assert [event["mode"] for event in usage_rows] == ["delta"] * calls
-    assert [event["total_tokens"] for event in usage_rows] == expected
-    assert [row["totalTokens"] for row in rows] == expected
-    assert [row["reasoningTokens"] for row in rows] == [1] * calls
-    for key, field in (
-        ("inputTokens", "input_tokens"),
-        ("outputTokens", "output_tokens"),
-        ("totalTokens", "total_tokens"),
-        ("cachedTokens", "cached_input_tokens"),
-        ("reasoningTokens", "reasoning_output_tokens"),
-    ):
-        assert sum(row[key] for row in rows) == getattr(result.usage, field)
+    assert [e.total_tokens for e in reports] == expected
+    assert len({e.event_id for e in reports}) == len(expected)
+    counters = {}
+    for report in reports:
+        assert report.mode == "delta"
+        counters = apply_usage_report(counters, report)
+    assert counters["input_tokens"] == 20 - 3 * len(expected)
+    assert counters["output_tokens"] == 3 * len(expected)
+    assert counters["reasoning_tokens"] == len(expected)
+    assert counters["total_tokens"] == 20
 
 
 @pytest.mark.parametrize("api", ["invoke", "ainvoke", "stream", "astream"])
@@ -355,7 +267,7 @@ async def test_canonical_usage_survives_model_return_round_trip(tmp_path, api, c
     graph = StateGraph(MessagesState)
     graph.add_node("node", async_node if api.startswith("a") else sync_node)
     graph.add_edge(START, "node").add_edge("node", END)
-    usage, events = await _studio_usage(graph, tmp_path)
+    usage, events = await _runner_usage(graph, tmp_path)
     assert usage.total_tokens == 8 * calls, [event.total_tokens for event in events]
     assert [(event.total_tokens, event.mode) for event in events] == [(8, "delta")] * calls
 
@@ -387,17 +299,14 @@ async def test_canonical_usage_same_public_run_through_two_resumes(tmp_path, col
     for a, b in zip(path, path[1:]):
         graph.add_edge(a, b)
 
-    record = RunRecord(
-        id="same-run", build_id="test-build", agent_id="test-agent",
-        session_id="usage-session", trace_id="test-trace", input="question",
-    )
+    counters = {}
 
     async def collect(runner, *, resume):
         return [
             event async for event in runner.stream_canonical_events({
-                "input": True if resume else record.input,
-                "session_id": record.session_id,
-                "run_id": record.id,
+                "input": True if resume else "question",
+                "session_id": "usage-session",
+                "run_id": "same-run",
                 "resume": resume,
             })
         ]
@@ -434,11 +343,11 @@ async def test_canonical_usage_same_public_run_through_two_resumes(tmp_path, col
     ]
     assert len({event.scope_id for event in usage_events}) == 1
     for event in usage_events:
-        assert event.run_id == record.id
-        _apply_usage_event(record, event)
+        assert event.run_id == "same-run"
+        counters = apply_usage_report(counters, event)
         if event.total_tokens == 12:
-            assert record.usage.total_tokens == 20
-    assert record.usage.total_tokens == 25, [
+            assert counters["total_tokens"] == 20
+    assert counters["total_tokens"] == 25, [
         (event.total_tokens, event.mode) for event in usage_events
     ]
     assert [(event.total_tokens, event.mode) for event in usage_events] == [

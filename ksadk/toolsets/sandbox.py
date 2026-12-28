@@ -96,11 +96,6 @@ def local_command_state_scope(state_root: Path):
 
 
 def _background_state_root() -> Path | None:
-    from ksadk.harness.execution_policy import current_execution_policy
-
-    policy = current_execution_policy()
-    if policy is not None and policy.tool_state_root is not None:
-        return policy.tool_state_root / ".harness-tools" / "background"
     return _COMMAND_STATE_ROOT.get()
 
 
@@ -206,7 +201,7 @@ def _e2b_background_session(
     # kill the instance while background commands still run.
     from ksadk.sandbox.backends.e2b import E2BSandboxBackend
     from ksadk.sandbox.factory import sandbox_spec_from_env
-    from ksadk.studio.native_background_connection import make_explicit_connection
+    from ksadk.sandbox.background_connection import make_explicit_connection
 
     connection = make_explicit_connection(declaration)
     sandbox_backend = E2BSandboxBackend(spec=sandbox_spec_from_env(), connection=connection)
@@ -396,14 +391,7 @@ def _run_command_impl(
         if background_timeout is not None:
             return {"ok": False, "error_message": "background_timeout requires background=True"}
         entry, _created = _sandbox_entry("ksadk-direct")
-        from ksadk.harness.tool_output import current_tool_output_observer
-
-        observer = current_tool_output_observer()
-        observed = getattr(entry.session, "run_command_observed", None)
-        if observer is not None and callable(observed):
-            result = observed(command_text, timeout=timeout, env=env, cwd=cwd, on_output=observer)
-        else:
-            result = entry.session.run_command(command_text, timeout=timeout, env=env, cwd=cwd)
+        result = entry.session.run_command(command_text, timeout=timeout, env=env, cwd=cwd)
         payload = {
             "ok": True,
             "backend": f"sandbox/{_sandbox_execution_backend_name()}",

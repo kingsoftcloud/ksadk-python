@@ -58,7 +58,7 @@ from ksadk.a2a.resume_store import PostgresA2AResumeStateStore
 from ksadk.a2a.task_event_outbox_owned import OwnedPostgresA2ATaskEventOutbox
 from ksadk.a2a.task_store import build_a2a_task_store
 from ksadk.events.canonical_store import RuntimeEventStore
-from ksadk.harness.engine.postgres_checkpointer import create_bounded_postgres_saver
+from ksadk.runtime.postgres_checkpointer import create_bounded_postgres_saver
 from ksadk.kernel.bootstrap import clear_agent_kernel_runtime
 from ksadk.kernel.ingress import clear_agent_kernel, map_run_request, trusted_context
 from ksadk.kernel.runtime_environment import bootstrap_runtime_from_env

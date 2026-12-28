@@ -95,7 +95,7 @@ async def serve_agent_ui_static(requested_path: str):
 
 
 # ============================================================
-# goal-01: create_runtime_app factory 装配(普通 runtime app 与 HarnessApp 共用入口)
+# 由 create_runtime_app 统一装配
 # ============================================================
 
 # ---- builder 域(ADK-Web stub)----

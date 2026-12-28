@@ -8,7 +8,7 @@ from typing import Any
 
 from ksadk.conversations.runtime_persistence import ensure_conversation_session
 from ksadk.kernel.contracts import AgentControlCommand
-from ksadk.kernel.conversation_input import is_responses_attachment_turn
+from ksadk.kernel.conversation_input import is_langgraph_chat, is_responses_attachment_turn
 from ksadk.sessions.agent_identity import session_agent_ids
 from ksadk.sessions.invocation_identity import identity_native_user_id
 
@@ -38,6 +38,7 @@ async def prepare_worker_identity(
     command: AgentControlCommand,
     defaults: Mapping[str, object],
     session_service: object | None,
+    runtime_type: str | None = None,
 ) -> tuple[str, Mapping[str, Any] | None, str]:
     """Resolve storage user, admitted identity and Agent from one owner snapshot."""
 
@@ -96,7 +97,12 @@ async def prepare_worker_identity(
     # session again after a concurrent deletion/recreation could replace it.
     resolved_agent_id = (
         canonical_session.agent_id
-        if hosted or command.source.kind == "agui" or is_responses_attachment_turn(command)
+        if (
+            hosted
+            or is_langgraph_chat(command, runtime_type)
+            or command.source.kind == "agui"
+            or is_responses_attachment_turn(command)
+        )
         else fallback_agent_id
     )
     return canonical_session.user_id, invocation_identity, resolved_agent_id

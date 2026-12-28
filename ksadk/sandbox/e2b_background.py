@@ -50,7 +50,7 @@ from uuid import uuid4
 from ksadk.sandbox.base import SandboxCommandResult, SandboxError
 
 if TYPE_CHECKING:
-    from ksadk.studio.native_background_connection import BackgroundHostDeclaration
+    from ksadk.sandbox.background_connection import BackgroundHostDeclaration
 
 logger = logging.getLogger(__name__)
 
@@ -369,7 +369,7 @@ class E2BCommandStore:
             data = _json(self._sandbox_root / "sandbox.json")
         except Exception:
             return None
-        from ksadk.studio.native_background_connection import BackgroundConnectionTarget
+        from ksadk.sandbox.background_connection import BackgroundConnectionTarget
 
         return BackgroundConnectionTarget.from_dict(data.get("connection"))
 

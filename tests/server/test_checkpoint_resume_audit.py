@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from uuid import uuid4
 
 import pytest
@@ -22,7 +23,7 @@ from ksadk.sessions.base import SessionEvent
 from ksadk.sessions.in_memory import InMemorySessionService
 from ksadk.sessions.local_service import LocalSessionService
 
-pytest_plugins = ("tests.kernel.teams_host_harness",)
+pytest_plugins = ("tests.server.postgres_fixtures",)
 
 
 def _continuation_created() -> ContinuationCreated:
@@ -612,24 +613,16 @@ async def test_postgres_stats_prefers_payload_timestamp_over_stale_carrier() -> 
                 }
             ]
 
-    class FakePool:
-        def __init__(self) -> None:
-            self.connection = FakeConnection()
-
-        async def acquire(self) -> FakeConnection:
-            return self.connection
-
-        async def release(self, connection: FakeConnection) -> None:
-            return None
-
     class FakeSnapshot:
         def get(self):
             return None
 
     class FakeService:
         namespace = "default"
-        _pool = FakePool()
         _checkpoint_snapshot_connection = FakeSnapshot()
+
+        def _connection(self):
+            return nullcontext(FakeConnection())
 
         async def _ensure_schema(self) -> None:
             return None
@@ -748,24 +741,16 @@ async def test_postgres_stats_fails_loud_on_corrupt_canonical_carrier() -> None:
                 }
             ]
 
-    class FakePool:
-        def __init__(self) -> None:
-            self.connection = FakeConnection()
-
-        async def acquire(self) -> FakeConnection:
-            return self.connection
-
-        async def release(self, connection: FakeConnection) -> None:
-            return None
-
     class FakeSnapshot:
         def get(self):
             return None
 
     class FakeService:
         namespace = "default"
-        _pool = FakePool()
         _checkpoint_snapshot_connection = FakeSnapshot()
+
+        def _connection(self):
+            return nullcontext(FakeConnection())
 
         async def _ensure_schema(self) -> None:
             return None

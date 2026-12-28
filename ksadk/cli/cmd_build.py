@@ -2,7 +2,6 @@
 agentengine build - 构建 Agent 应用
 
 支持三种模式:
-- managed: 仅打包系统无关 runtime manifest
 - code: 打包 zip + 依赖 → 上传 KS3 (默认)
 - container: 构建 Docker 镜像
 """
@@ -42,16 +41,16 @@ from ksadk.cli.workflow_common import print_workflow_header, render_workflow_res
 @click.option(
     "--mode",
     "-m",
-    type=click.Choice(["auto", "managed", "container", "code"]),
+    type=click.Choice(["auto", "container", "code"]),
     default="auto",
-    help="构建模式: auto (按配置推断)、managed、code 或 container",
+    help="构建模式: auto (按配置推断)、code 或 container",
 )
 @click.option("--tag", "-t", help="镜像标签 (container 模式)")
 @click.option("--registry", help="镜像仓库地址 (container 模式)")
 @click.option(
     "--push",
     is_flag=True,
-    help="构建后推送（仅 Container 镜像或 Code zip；ManagedRuntime 不支持）",
+    help="构建后推送（仅 Container 镜像或 Code zip）",
 )
 @click.option(
     "--no-cache",
@@ -66,7 +65,7 @@ from ksadk.cli.workflow_common import print_workflow_header, render_workflow_res
     "-r",
     default="cn-beijing-6",
     envvar="KSYUN_REGION",
-    help="Code 的 KS3 区域，或 ManagedRuntime catalog 查询区域",
+    help="Code 的 KS3 区域",
 )
 @click.option("--ks3-bucket", help="KS3 bucket 名称 (code 模式, 默认: agentengine-{region})")
 @cli_output_option()
@@ -90,7 +89,6 @@ def build(
     \b
     模式:
         auto:      按 artifact_type 推断 (默认)
-        managed:   只打包 ManagedRuntime manifest
         code:      打包 zip + 依赖，上传 KS3
         container: 构建 Docker 镜像
 
@@ -113,17 +111,13 @@ def build(
                 subtitle=f"mode: {effective_mode}",
                 project_dir=agent_path,
                 target="build",
-                region=region if effective_mode in {"code", "managed"} else None,
+                region=region if effective_mode == "code" else None,
                 mode_label="构建模式",
                 mode_value=effective_mode,
             )
 
             if effective_mode == "container":
                 result = _build_container(agent_path, tag, registry, push, no_cache)
-            elif effective_mode == "managed":
-                result = asyncio.run(
-                    _build_managed_runtime(agent_path, push, region, ks3_bucket)
-                )
             else:
                 result = asyncio.run(
                     _build_code(agent_path, push, region, ks3_bucket, no_cache, repackage)
@@ -155,72 +149,9 @@ def _resolve_build_mode(agent_path: Path, requested_mode: str) -> str:
         return normalized
     config = _load_build_config(agent_path)
     artifact_type = str(config.get("artifact_type") or "").strip().lower()
-    return "managed" if artifact_type == "managedruntime" else "code"
-
-
-async def _build_managed_runtime(
-    agent_path: Path,
-    push: bool,
-    region: str,
-    ks3_bucket: str | None = None,
-):
-    """Build a local, system-independent runtime manifest for review/audit.
-
-    ManagedRuntime deployment is an inline server contract.  Its optional local
-    zip is deliberately never published to KS3; the server receives the
-    normalized manifest and resolves the managed image itself.
-    """
-    import json
-    from dataclasses import asdict
-
-    from ksadk.builders import ManagedRuntimeBuilder
-    from ksadk.managed_runtime import resolve_managed_runtime
-
-    if push or ks3_bucket:
-        raise validation_error(
-            "ManagedRuntime 不使用 KS3；请移除 --push 和 --ks3-bucket。"
-            "构建出的本地 zip 仅用于审计，直接执行 `ksadk deploy .` 即可部署。"
-        )
-
-    config = _load_build_config(agent_path)
-    resolved = await resolve_managed_runtime(config, region=region)
-    builder = ManagedRuntimeBuilder(agent_path, runtime_version=resolved.version)
-    result = builder.build()
-    if not result.success or result.artifact_path is None:
-        raise validation_error(result.error_message or "ManagedRuntime manifest 构建失败")
-
-    metadata_file = agent_path / ".agentengine" / "build-metadata.json"
-    metadata_file.parent.mkdir(parents=True, exist_ok=True)
-    data = asdict(result)
-    metadata_file.write_text(
-        json.dumps(
-            data,
-            ensure_ascii=False,
-            indent=2,
-            default=lambda value: str(value) if isinstance(value, Path) else value,
-        ),
-        encoding="utf-8",
-    )
-
-    _print_summary("ManagedRuntime", result, show_next_step=True)
-    return {
-        "framework": str(result.metadata.get("framework") or "codex"),
-        "artifact_type": "managedruntime",
-        "artifact_source": "built",
-        "artifact_reused": False,
-        "artifact_built": True,
-        "artifact_reference": str(result.artifact_path),
-        "artifact_path": str(result.artifact_path),
-        "artifact_size_mb": float(result.artifact_size_mb),
-        "ks3_path": "",
-        "ks3_public_url": "",
-        "ks3_internal_url": "",
-        "runtime_name": resolved.name,
-        "runtime_version": resolved.version,
-        "runtime_version_source": resolved.source,
-        "manifest_sha256": str(result.metadata.get("manifest_sha256") or ""),
-        "push": False,
-    }
+    if artifact_type == "managedruntime":
+        raise validation_error("当前 SDK 仅构建自定义 Agent 的 Code 或 Container 制品")
+    return "code"
 
 
 def _build_container(agent_path: Path, tag: str, registry: str, push: bool, no_cache: bool):

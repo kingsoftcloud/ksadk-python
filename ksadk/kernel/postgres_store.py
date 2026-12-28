@@ -26,13 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ksadk.events.session_event import (
-    _timestamp_to_float,
-    envelope_to_session_event,
-    session_event_storage_id,
-    session_event_to_envelope,
-    validate_write_guard,
-)
+from ksadk.kernel._postgres_event_log import PostgresEventLogMixin
 from ksadk.kernel.contracts import (
     ActivationLease,
     ActivationWriteGuard,
@@ -68,7 +62,6 @@ from ksadk.sessions._postgres_tables import (
     KSADK_PG_SESSIONS_TABLE,
 )
 from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
-from ksadk.sessions.history_state import postgres_snapshot_content
 from ksadk.sessions.history_budget import CURRENT_HISTORY_READ_BUDGET
 
 SCHEMA_PATH = Path(__file__).parent / "sql" / "001_agent_kernel.sql"
@@ -94,7 +87,26 @@ def _now() -> datetime:
 
 
 
-class PostgresKernelEventLog:
+# Interruption closes open items by identity. Preserve every event, including
+# part IDs, but leave opaque, already-closed private graph state in PostgreSQL.
+# Fail open to full replay for unknown shapes, public data and protocol cards.
+_SETTLEMENT_CONTENT = """
+    CASE WHEN event_type = 'item.completed'
+        AND content_json #>> '{runtime_event,item_kind}' = 'data'
+        AND content_json #>> '{runtime_event,source,framework}' = 'langgraph'
+        AND content_json #>> '{runtime_event,source,metadata,channel}' IN ('values', 'updates')
+        AND COALESCE(content_json #>> '{runtime_event,source,metadata,conversation_visibility}',
+                     content_json #>> '{runtime_event,source,metadata,visibility}') IN ('internal', 'hidden')
+        AND COALESCE(content_json #>> '{runtime_event,source,protocol}', '') = ''
+        AND COALESCE(content_json #>> '{runtime_event,source,metadata,protocol}', '') = ''
+        AND content_json #>> '{runtime_event,snapshot,parts,0,content_type}' = 'data'
+        AND content_json #> '{runtime_event,snapshot,parts,1}' IS NULL
+    THEN jsonb_set(content_json, '{runtime_event,snapshot,parts,0,data}', 'null'::jsonb, false)
+    ELSE content_json END
+"""
+
+
+class PostgresKernelEventLog(PostgresEventLogMixin):
     """把 ``SessionEventEnvelope`` 写进共享 session log（ksadk_events）。
 
     ``append_on(connection, ...)`` 允许调用方把 event insert 并入一个已经
@@ -122,154 +134,11 @@ class PostgresKernelEventLog:
         ) as connection:
             yield connection
 
-    async def append_on(
-        self,
-        connection: Any,
-        envelope: SessionEventEnvelope,
-        guard: Any | None = None,
-    ) -> SessionEventEnvelope:
-        if guard is not None:
-            validate_write_guard(envelope, guard)
-        if not envelope.session_id.strip():
-            raise ValueError("session_id must be nonempty")
-        packed = envelope_to_session_event(envelope)
-        storage_id = session_event_storage_id(envelope.session_id, str(envelope.event_id))
-        # 锁 session 行串行化 seq 分配，与 PostgresSessionService.append_event 相同。
-        session_row = await connection.fetchrow(
-            f"SELECT id FROM {KSADK_PG_SESSIONS_TABLE} WHERE namespace=$1 AND id=$2 FOR UPDATE",
-            self._namespace,
-            envelope.session_id,
-        )
-        if session_row is None:
-            raise InvalidCommandError(
-                f"session {envelope.session_id!r} does not exist in the shared event log"
-            )
-        next_seq = await connection.fetchval(
-            f"SELECT COALESCE(MAX(seq_id), 0) + 1 FROM {KSADK_PG_EVENTS_TABLE}"
-            " WHERE namespace=$1 AND session_id=$2",
-            self._namespace,
-            envelope.session_id,
-        )
-        seq = int(next_seq or 1)
-        packed.bind_seq_id(seq)  # 把物理 seq 绑定回 runtime/session envelope 内容
-        # Standalone ingress may connect to a previous Session schema during rollout.
-        # Decide once per writer; legacy INSERTs keep working until its next restart.
-        if self._history_insert_fields is None:
-            from ksadk.sessions._postgres_schema import history_item_insert_fields
-
-            self._history_insert_fields = await history_item_insert_fields(connection)
-        history_column, history_value = self._history_insert_fields
-        shared = postgres_snapshot_content(packed)
-        if shared is not None:
-            # The manifest synthesizes the header for hidden state. Omit the
-            # opt-in display-chunk trigger, just as for pre-manifest writers.
-            # Keep the full runtime fact for replay, recovery and older readers.
-            history_column, history_value = "", ""
-        inserted = await connection.fetchrow(
-            f"""
-            INSERT INTO {KSADK_PG_EVENTS_TABLE} (
-                namespace, tenant_id, workspace_id, id, session_id, author,
-                event_type, content_json, timestamp, state_delta_json,
-                seq_id, invocation_id, metadata_json{history_column}
-            ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
-                '{{}}'::jsonb, $10, $11, $12::jsonb{history_value}
-            )
-            ON CONFLICT (namespace, id) DO NOTHING
-            RETURNING seq_id, timestamp
-            """,
-            self._namespace,
-            self._tenant_id,
-            self._workspace_id,
-            storage_id,
-            envelope.session_id,
-            packed.author,
-            packed.event_type,
-            json.dumps(shared if shared is not None else packed.content, ensure_ascii=False),
-            _timestamp_to_float(envelope.timestamp),
-            int(next_seq or 1),
-            packed.invocation_id,
-            json.dumps(packed.metadata, ensure_ascii=False),
-        )
-        if inserted is not None:
-            # The INSERT has the full runtime fact. Returning its small
-            # receipt avoids downloading a full graph snapshot again while
-            # holding both the session row and activation fence locks.
-            packed.bind_seq_id(int(inserted["seq_id"]))
-            packed.timestamp = inserted["timestamp"]
-            return session_event_to_envelope(packed)
-        stored = await self._fetch_event(connection, envelope.session_id, storage_id)
-        if stored is not None:
-            return stored
-        raise RuntimeError("kernel event insert did not persist")  # pragma: no cover
-
-    async def _fetch_event(
-        self, connection: Any, session_id: str, storage_id: str
-    ) -> SessionEventEnvelope | None:
-        row = await connection.fetchrow(
-            f"SELECT content_json, metadata_json, seq_id, timestamp FROM {KSADK_PG_EVENTS_TABLE}"
-            " WHERE namespace=$1 AND session_id=$2 AND id=$3",
-            self._namespace,
-            session_id,
-            storage_id,
-        )
-        if row is None:
-            return None
-        from ksadk.sessions.base import SessionEvent
-
-        event = SessionEvent(
-            id=storage_id,
-            session_id=session_id,
-            author="",
-            event_type="",
-            content=json.loads(row["content_json"]),
-            timestamp=row["timestamp"],
-            seq_id=row["seq_id"],
-            metadata=json.loads(row["metadata_json"]),
-        )
-        return session_event_to_envelope(event)
-
-    async def append(
-        self, envelope: SessionEventEnvelope, *, guard: Any | None = None
-    ) -> SessionEventEnvelope:
-        async with self._connection(write=True) as connection:
-            async with connection.transaction():
-                return await self.append_on(connection, envelope, guard)
-
-    async def get_by_id(self, session_id: str, event_id: Any) -> SessionEventEnvelope | None:
-        storage_id = session_event_storage_id(session_id, str(event_id))
-        async with self._connection() as connection:
-            return await self._fetch_event(connection, session_id, storage_id)
-
-    async def get_max_seq_id(self, session_id: str) -> int:
-        """Indexed metadata read; never decode historical event bodies."""
-        async with self._connection() as connection:
-            return int(await connection.fetchval(
-                f"SELECT COALESCE(MAX(seq_id),0) FROM {KSADK_PG_EVENTS_TABLE} "
-                "WHERE namespace=$1 AND session_id=$2", self._namespace, session_id,
-            ) or 0)
-
-    async def read(self, session_id: str, after_seq: int, limit: int) -> list[SessionEventEnvelope]:
-        if limit < 1:
-            raise ValueError("limit must be positive")
-        async with self._connection() as connection:
-            rows = await connection.fetch(
-                f"SELECT id, content_json, metadata_json, seq_id, timestamp, author,"
-                f" event_type, invocation_id FROM {KSADK_PG_EVENTS_TABLE}"
-                " WHERE namespace=$1 AND session_id=$2 AND seq_id > $3"
-                " ORDER BY seq_id LIMIT $4",
-                self._namespace,
-                session_id,
-                int(after_seq),
-                int(limit),
-            )
-        return self._decode_rows(session_id, rows)
-
     async def read_runtime(
         self, session_id: str, *, after_seq: int = 0, before_seq: int | None = None,
         run_id: str | None = None, event_types: list[str] | None = None,
         item_kinds: list[str] | None = None, scope_id: str | None = None,
-        limit: int = 256, newest_first: bool = False,
+        limit: int = 256, newest_first: bool = False, _for_settlement: bool = False,
     ) -> list[SessionEventEnvelope]:
         if limit < 1:
             raise ValueError("limit must be positive")
@@ -288,7 +157,8 @@ class PostgresKernelEventLog:
         args.append(limit)
         order = "DESC" if newest_first else "ASC"
         async with self._connection() as connection:
-            query = (f"SELECT id, content_json, metadata_json, seq_id, timestamp, author,"
+            content = _SETTLEMENT_CONTENT if _for_settlement else "content_json"
+            query = (f"SELECT id, {content} AS content_json, metadata_json, seq_id, timestamp, author,"
                 f" event_type, invocation_id FROM {KSADK_PG_EVENTS_TABLE} WHERE "
                 + " AND ".join(where) + f" ORDER BY seq_id {order} LIMIT ${len(args)}")
             if limit > 32 and event_types is None:
@@ -302,92 +172,14 @@ class PostgresKernelEventLog:
                     connection, budget.read_sql_seconds, budget.cleanup_seconds,
                     budget.replay_operation_seconds, budget.replay_sql_seconds,
                 )
-                rows = await replay.fetch_replay(query, *args, batch_size=1)
+                # Structural replay has many tiny deltas. Avoid one network
+                # round trip per token under the same bounded replay deadline.
+                rows = await replay.fetch_replay(
+                    query, *args, batch_size=64 if _for_settlement else 1
+                )
             else:
                 rows = await connection.fetch(query, *args)
         return self._decode_rows(session_id, rows)
-
-    async def has_run_transition(self, session_id, run_id, state):
-        async with self._connection() as connection:
-            return bool(await connection.fetchval(
-                f"SELECT EXISTS(SELECT 1 FROM {KSADK_PG_EVENTS_TABLE} "
-                "WHERE namespace=$1 AND session_id=$2 AND invocation_id=$3 "
-                "AND event_type='control.run_transition' AND metadata_json->>'family'='control' "
-                "AND content_json->'session_event'->'payload'->>'state'=$4)",
-                self._namespace, session_id, run_id, state))
-
-    async def find_interaction_resolution(self, record):
-        keys = ("interaction_id", "tenant_id", "agent_instance_id", "session_id", "run_id", "kind", "revision")
-        args = [self._namespace, record.session_id, record.run_id]
-        clauses = ["namespace=$1", "session_id=$2", "invocation_id=$3",
-                   "event_type='interaction.resolved'", "metadata_json->>'family'='interaction'",
-                   "metadata_json->>'family_version'='1'"]
-        for key in keys:
-            args.append(str(getattr(record, key)))
-            clauses.append(f"content_json->'session_event'->'payload'->>'{key}'=${len(args)}")
-        async with self._connection() as connection:
-            rows = await connection.fetch(
-                "SELECT id,content_json,metadata_json,seq_id,timestamp,author,event_type,invocation_id "
-                f"FROM {KSADK_PG_EVENTS_TABLE} WHERE " + " AND ".join(clauses)
-                + " ORDER BY seq_id LIMIT 1", *args)
-        decoded = self._decode_rows(record.session_id, rows)
-        return decoded[0] if decoded else None
-
-    async def read_subscription_page(
-        self, session_id: str, after_seq: int, *, limit: int = 64,
-        byte_limit: int = 512 * 1024,
-    ) -> list[SessionEventEnvelope]:
-        """Drain every fact using small byte-bounded subscription batches.
-
-        Unlike `read`, this may return a short page with more facts remaining.
-        One indivisible oversized fact always advances the sequence cursor.
-        """
-        if limit < 1 or byte_limit < 1:
-            raise ValueError("subscription limits must be positive")
-        async with self._connection() as connection:
-            rows = await connection.fetch(
-                f"""WITH candidates AS (
-                    SELECT id,content_json,metadata_json,seq_id,timestamp,author,
-                           event_type,invocation_id,
-                           COALESCE(octet_length(content_json::text),0) +
-                           COALESCE(octet_length(metadata_json::text),0) + 1024 AS bytes
-                    FROM {KSADK_PG_EVENTS_TABLE}
-                    WHERE namespace=$1 AND session_id=$2 AND seq_id>$3
-                      AND metadata_json @> '{{"ksadk_session_event_envelope": true}}'::jsonb
-                    ORDER BY seq_id LIMIT $4
-                ), measured AS (
-                    SELECT *,ROW_NUMBER() OVER (ORDER BY seq_id) AS position,
-                           SUM(bytes) OVER (ORDER BY seq_id) AS cumulative_bytes
-                    FROM candidates
-                )
-                SELECT id,content_json,metadata_json,seq_id,timestamp,author,
-                       event_type,invocation_id FROM measured
-                WHERE cumulative_bytes <= $5 OR position=1 ORDER BY seq_id""",
-                self._namespace, session_id, int(after_seq), limit, byte_limit,
-            )
-        return self._decode_rows(session_id, rows)
-
-    @staticmethod
-    def _decode_rows(session_id, rows) -> list[SessionEventEnvelope]:
-        from ksadk.sessions.base import SessionEvent
-
-        envelopes: list[SessionEventEnvelope] = []
-        for row in rows:
-            event = SessionEvent(
-                id=row["id"],
-                session_id=session_id,
-                author=row["author"],
-                event_type=row["event_type"],
-                content=json.loads(row["content_json"]),
-                timestamp=row["timestamp"],
-                seq_id=row["seq_id"],
-                invocation_id=row["invocation_id"],
-                metadata=json.loads(row["metadata_json"]),
-            )
-            envelope = session_event_to_envelope(event)
-            if envelope is not None:
-                envelopes.append(envelope)
-        return envelopes
 
 
 class PostgresNonceStore:
@@ -1090,9 +882,9 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                     assert_inbox_transition(
                         InboxState(row["status"]), InboxState.CLAIMED
                     )
-                await connection.execute(
+                claimed = await connection.fetchrow(
                     "UPDATE kernel_inbox SET status='claimed', claimed_fence=$1"
-                    " WHERE message_id=$2::uuid",
+                    " WHERE message_id=$2::uuid RETURNING *",
                     int(fencing_token),
                     message_id,
                 )
@@ -1110,7 +902,11 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                     activation,
                     fencing_token,
                 )
-        return await self.load_message(message_id)  # type: ignore[return-value]
+        # Return only after the claim and its activation fact have committed.
+        message = self._row_to_message(claimed)
+        if message is None:
+            raise InvalidCommandError("claim did not update the Inbox row")
+        return message
 
     async def discard_claim(self, message_id: str, *, expected_fence: int) -> None:
         """typed rejection 的确定性收口：CLAIMED -> DISCARDED。"""
@@ -1203,6 +999,22 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                     metadata=json.loads(row["metadata"]),
             )
         return None
+
+    async def can_start_enqueue(
+        self, agent_instance_id: str, session_id: str, activation_id: str
+    ) -> bool:
+        """Scheduling hint only. claim_message still fences and locks the grant."""
+        async with self._connection() as connection:
+            return await connection.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM kernel_activations"
+                " WHERE agent_instance_id=$1 AND session_id=$2 AND activation_id=$3"
+                " AND NOT released AND lease_expires_at > clock_timestamp())"
+                " AND NOT EXISTS (SELECT 1 FROM kernel_runs"
+                " WHERE agent_instance_id=$1 AND session_id=$2 AND tenant_id=$4"
+                " AND (session_namespace=$5 OR session_namespace IS NULL)"
+                " AND state IN ('running','paused','waiting'))",
+                agent_instance_id, session_id, activation_id, self.tenant_id, self._events._namespace,
+            )
 
     async def current_lease(
         self, agent_instance_id: str, session_id: str | None = None
@@ -1540,6 +1352,21 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             raise InvalidCommandError("ambiguous runs for the same command")
         return await self.load_run(rows[0]["run_id"]) if rows else None
 
+    async def find_run_for_start(
+        self, run_id: str, agent_instance_id: str, session_id: str, command_id: str
+    ) -> RunRecord | None:
+        """Preserve stable-ID precedence and reject ambiguous legacy matches."""
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                "SELECT * FROM kernel_runs WHERE run_id=$1 OR"
+                " (agent_instance_id=$2 AND session_id=$3 AND metadata->>'command_id'=$4)"
+                " ORDER BY (run_id=$1) DESC LIMIT 2",
+                run_id, agent_instance_id, session_id, command_id,
+            )
+        if len(rows) > 1 and rows[0]["run_id"] != run_id:
+            raise InvalidCommandError("ambiguous runs for the same command")
+        return self._run_record(rows[0]) if rows else None
+
     async def load_run(self, run_id: str) -> RunRecord | None:
         async with self._connection() as connection:
             row = await connection.fetchrow(
@@ -1547,6 +1374,10 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             )
         if row is None:
             return None
+        return self._run_record(row)
+
+    @staticmethod
+    def _run_record(row: Any) -> RunRecord:
         return RunRecord(
             run_id=row["run_id"],
             agent_instance_id=row["agent_instance_id"],
@@ -1777,10 +1608,12 @@ class PostgresFencedSessionEventStore:
             async with asyncio.timeout(session_db_budget().write_operation_seconds):
                 async with self._connection() as connection:
                     async with connection.transaction():
-                        await self._assert_activation_fence(
-                            connection, guard, envelope.session_id
+                        return await self._log.append_on(
+                            connection, envelope, guard,
+                            check_fence=lambda: self._assert_activation_fence(
+                                connection, guard, envelope.session_id
+                            ),
                         )
-                        return await self._log.append_on(connection, envelope, guard)
         return await self._log.append(envelope, guard=guard)
 
     async def _assert_activation_fence(
@@ -1837,6 +1670,9 @@ class PostgresFencedSessionEventStore:
 
     async def read_runtime(self, session_id: str, **query) -> list[SessionEventEnvelope]:
         return await self._log.read_runtime(session_id, **query)
+
+    async def read_runtime_for_settlement(self, session_id: str, **query) -> list[SessionEventEnvelope]:
+        return await self._log.read_runtime(session_id, _for_settlement=True, **query)
 
     async def subscribe(
         self, session_id: str, after_seq: int, *, poll_interval: float = 0.25

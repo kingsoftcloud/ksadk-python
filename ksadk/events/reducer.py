@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -183,12 +185,29 @@ class _RecentEvent:
     fingerprint: str
 
 
+def _internal_graph_state(event: ItemCompleted) -> bool:
+    source = event.source
+    metadata = source.metadata
+    visibility = metadata.get("conversation_visibility")
+    if visibility is None:
+        visibility = metadata.get("visibility")
+    return (
+        event.item_kind == "data" and source.framework == "langgraph"
+        and metadata.get("channel") in ("values", "updates")
+        and visibility in ("internal", "hidden")
+        and source.protocol in (None, "") and metadata.get("protocol") in (None, "")
+    )
+
+
 class StreamReducer:
     """Reduce canonical mutations into one identity-aware run projection."""
 
     RECENT_EVENT_LIMIT = 1024
 
-    def __init__(self) -> None:
+    def __init__(self, *, retain_internal_state: bool = True) -> None:
+        # Public snapshots and general replay keep complete payloads. Internal
+        # text/usage projections need only the identities of closed graph data.
+        self._retain_internal_state = retain_internal_state
         self._run_id: str | None = None
         self._root_scope_id: str | None = None
         self._managed_scopes: set[str] = set()
@@ -202,6 +221,44 @@ class StreamReducer:
         self._output_refs: tuple[OutputRef, ...] = ()
         self._recent_events: OrderedDict[int, _RecentEvent] = OrderedDict()
         self._recent_event_ids: dict[str, int] = {}
+
+    @property
+    def last_seq(self) -> int | None:
+        """Read the cursor without materializing the full tool transcript."""
+        return self._last_seq
+
+    def preview(self, event: RuntimeEvent) -> ProjectionPatch:
+        """Validate one event without committing any reducer mutation.
+
+        Reducer transitions replace entries, never mutate stored models in place.
+        Own all mutable containers while sharing their read-only values for this
+        synchronous call. Public snapshots still deep-copy the complete state.
+        """
+        if type(self) is not StreamReducer:
+            return copy.deepcopy(self).apply(event)
+        trial = copy.copy(self)
+        trial._managed_scopes = self._managed_scopes.copy()
+        trial._items = self._items.copy()
+        trial._interactions = self._interactions.copy()
+        trial._continuations = self._continuations.copy()
+        trial._context_compactions = self._context_compactions.copy()
+        trial._recent_events = self._recent_events.copy()
+        trial._recent_event_ids = self._recent_event_ids.copy()
+        return trial.apply(event)
+
+    def is_reasoning_item(self, scope_id: str, item_id: str) -> bool:
+        item = self._items[(scope_id, item_id)]
+        return item.item_kind == "reasoning" or item.phase == "commentary"
+
+    def flat_output_text(self) -> str:
+        """Read just the text used by the flat compatibility transports."""
+        return "".join(
+            part.text
+            for item in self._items.values()
+            if item.item_kind != "reasoning" and item.phase != "commentary"
+            for part in item.parts
+            if isinstance(part, TextContent)
+        )
 
     @property
     def recent_event_count(self) -> int:
@@ -444,7 +501,15 @@ class StreamReducer:
         key, item = self._open_item(event)
         self._validate_unique_parts(event, event.snapshot.parts)
         reconciled = item.parts != event.snapshot.parts
-        completed = item.model_copy(update={"parts": event.snapshot.parts, "status": "completed"})
+        parts = event.snapshot.parts
+        if not self._retain_internal_state and _internal_graph_state(event):
+            # Keep part references valid. The input, published patch and stored
+            # event must continue to carry the exact original values.
+            parts = tuple(
+                part.model_copy(update={"data": None}) if isinstance(part, DataContent) else part
+                for part in parts
+            )
+        completed = item.model_copy(update={"parts": parts, "status": "completed"})
         self._items[key] = completed
         return self._patch(event, reconciled=reconciled)
 
@@ -686,12 +751,15 @@ class StreamReducer:
 
     @staticmethod
     def _fingerprint(event: RuntimeEvent) -> str:
-        return json.dumps(
+        # Retain a fixed-size identity instead of another serialized copy of
+        # every recent snapshot. Compare the original, never the reduced data.
+        canonical = json.dumps(
             dump_runtime_event(event),
             ensure_ascii=False,
             separators=(",", ":"),
             sort_keys=True,
         )
+        return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()
 
     @staticmethod
     def _patch(event: RuntimeEvent, *, reconciled: bool = False) -> ProjectionPatch:

@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator, Dict
 
 from langgraph.types import Command
 
+from ksadk.common.diagnostics import public_langgraph_failure
 from ksadk.events.runtime_event import RuntimeEvent
 from ksadk.runners._langgraph_tools_transformer import _CanonicalToolsTransformer
 from ksadk.runners.usage_accumulator import accumulate_usage
@@ -267,7 +268,7 @@ class _LangGraphCanonicalStreamMixin:
             publication_epoch=publication_epoch,
         )
         adapter = LangGraphEventAdapter()
-        reducer = StreamReducer()
+        reducer = StreamReducer(retain_internal_state=False)
         accumulated_usage: dict[str, Any] = {}
         final_result_fields: dict[str, Any] = {}
 
@@ -480,7 +481,7 @@ class _LangGraphCanonicalStreamMixin:
                 status="failed",
                 error=ErrorInfo(
                     code=error_code,
-                    message=str(exc) or type(exc).__name__,
+                    message=public_langgraph_failure(exc),
                     source="langgraph",
                     scope_id=run_scope_id,
                 ),

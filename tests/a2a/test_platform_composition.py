@@ -248,10 +248,12 @@ async def test_outbound_only_platform_projection_needs_no_inbound_registration(
     control_context = ssl.create_default_context()
     monkeypatch.setattr(platform, "_managed_http_verify", lambda: control_context)
     engine_options = {}
+    capacities = []
     create_engine = platform.create_async_engine
 
     def capture_engine(dsn, **options):
         engine_options.update(options)
+        capacities.append(options["pool_size"] + options["max_overflow"])
         return create_engine(dsn, **options)
 
     monkeypatch.setattr(platform, "create_async_engine", capture_engine)
@@ -260,6 +262,9 @@ async def test_outbound_only_platform_projection_needs_no_inbound_registration(
         assert bootstrap.outbound_enabled and not bootstrap.inbound_enabled
         assert bootstrap.runtime_metadata.a2a_agent_id == ""
         assert bootstrap.invocation_checkpoint_store is not None
+        assert sorted(capacities) == [5, 10]
+        store = bootstrap.invocation_checkpoint_store
+        assert store._engine is not store._lease_engine
         assert engine_options["pool_pre_ping"] is True
         assert engine_options["connect_args"]["server_settings"] == {
             "tcp_keepalives_idle": "30",

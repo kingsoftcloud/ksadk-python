@@ -57,7 +57,7 @@ class AGUIResumeMixin:
                 seq=0,
                 timestamp=time.time(),
                 run_id=current.handle.run_id,
-                scope_id=f"ksadk:{current.handle.run_id}",
+                scope_id=current.root_scope_id or f"ksadk:{current.handle.run_id}",
                 source=SourceRef(
                     framework="ksadk",
                     metadata={
@@ -235,7 +235,7 @@ class AGUIResumeMixin:
                 seq=0,
                 timestamp=time.time(),
                 run_id=run.handle.run_id,
-                scope_id=f"ksadk:{run.handle.run_id}",
+                scope_id=run.root_scope_id or f"ksadk:{run.handle.run_id}",
                 source=SourceRef(
                     framework="ksadk",
                     metadata={

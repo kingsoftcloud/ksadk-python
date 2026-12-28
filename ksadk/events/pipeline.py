@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import json
 from collections import Counter
@@ -103,10 +102,9 @@ class CanonicalEventPipeline:
         if getattr(self.store, "session_id", None) != self.session_id:
             raise ValueError("typed RuntimeEventStore session does not match pipeline")
         # 先在影子 reducer 上预检 conformance，非法事实绝不落库。
-        shadow = copy.deepcopy(self.reducer)
-        shadow.apply(event.model_copy(update={"seq": self._validation_seq(event)}))
+        self.reducer.preview(event.model_copy(update={"seq": self._validation_seq(event)}))
         persisted = await self.store.append(event, guard=write_context)
-        last_seq = self.reducer.snapshot().last_seq
+        last_seq = self.reducer.last_seq
         if last_seq is None or persisted.seq > last_seq:
             self.reducer.apply(persisted)
         await self._publish(persisted)
@@ -116,16 +114,15 @@ class CanonicalEventPipeline:
         await self._hydrate_run_if_needed(event.run_id)
         existing = await self.store.resolve_existing(self.session_id, event)
         if existing is not None:
-            last_seq = self.reducer.snapshot().last_seq
+            last_seq = self.reducer.last_seq
             if last_seq is None or existing.seq > last_seq:
                 self.reducer.apply(existing)
             await self._publish(existing)
             return (existing,)
 
         candidate = event.model_copy(update={"seq": self._validation_seq(event)})
-        shadow = copy.deepcopy(self.reducer)
         try:
-            preview = shadow.apply(candidate)
+            preview = self.reducer.preview(candidate)
         except StreamConformanceError as error:
             return await self._recover(event, error)
         reconciliation_reason = _reconciliation_reason(candidate) if preview.reconciled else None
@@ -153,7 +150,7 @@ class CanonicalEventPipeline:
         self._hydrated_run_id = run_id
 
     def _validation_seq(self, event: RuntimeEvent) -> int:
-        last_seq = self.reducer.snapshot().last_seq
+        last_seq = self.reducer.last_seq
         return max((last_seq or 0) + 1, event.seq)
 
     async def _recover(
@@ -191,7 +188,7 @@ class CanonicalEventPipeline:
             persisted_group.append(persisted)
         # Apply the complete durable group before the first publish attempt.
         for persisted in persisted_group:
-            last_seq = self.reducer.snapshot().last_seq
+            last_seq = self.reducer.last_seq
             if last_seq is None or persisted.seq > last_seq:
                 self.reducer.apply(persisted)
         # A retry republishes the whole group from its first member.  Duplicate

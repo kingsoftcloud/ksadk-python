@@ -196,3 +196,18 @@ def test_query_failure_returns_safe_structured_result(provider):
     assert result.status == "failed" and result.records == []
     assert result.error_code == "provider_error"
     assert provider.delete(MemoryDeleteRequest("m1", "user", "u")).status == "failed"
+
+
+def test_contended_memory_lock_times_out_and_connection_is_reusable(database, monkeypatch):
+    import psycopg
+
+    monkeypatch.setenv("KSADK_DB_LOCK_SECONDS", "0.1")
+    provider = PostgresMemoryProvider(dsn=database, tenant_id="t", workspace_id="w")
+    try:
+        with psycopg.connect(database) as owner:
+            owner.execute("SELECT pg_advisory_xact_lock(hashtext('m1'))")
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                provider.upsert(record(), expected_version=None)
+        assert provider.upsert(record(), expected_version=None).version == 1
+    finally:
+        provider.close()

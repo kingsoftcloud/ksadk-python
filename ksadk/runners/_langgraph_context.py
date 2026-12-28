@@ -114,6 +114,40 @@ def _receipt_count(rows: list) -> int:
     return sum(str(row.get("content", "")).startswith("[tool_result]") for row in rows)
 
 
+def _without_joined_projection(native: list, missing: list[tuple[list, list]]) -> list:
+    """Drop only exact legacy text replays of two missing, distinct inputs.
+
+    Old projections joined a stranded question to its successor and appended
+    this unmarked block to the preceding native turn on every new request.
+    Never discard native tool calls, rich content or application metadata.
+    """
+    if len(missing) < 2:
+        return native
+    stranded, following = missing[-1][1], missing[-2][1]
+    if [m.type for m in stranded] != ["human"] or len(following) < 2:
+        return native
+    if following[0].type != "human" or any(m.type != "ai" for m in following[1:]):
+        return native
+    expected = [("human", stranded[0].text + "\n" + following[0].text)]
+    expected.extend(("ai", m.content) for m in following[1:])
+    end = len(native)
+    while end >= len(expected):
+        block = native[end - len(expected) : end]
+        if any(
+            m.response_metadata
+            or m.additional_kwargs
+            or m.name
+            or getattr(m, "tool_calls", None)
+            or getattr(m, "invalid_tool_calls", None)
+            or getattr(m, "usage_metadata", None)
+            or (m.type, m.content) != signature
+            for m, signature in zip(block, expected)
+        ):
+            break
+        end -= len(expected)
+    return native[:end]
+
+
 def _split_unmarked_replies(native: list, rows: list, missing: list[tuple[list, list]]) -> list:
     """Recover native replies that lost their input marker, newest first.
 
@@ -125,6 +159,7 @@ def _split_unmarked_replies(native: list, rows: list, missing: list[tuple[list, 
     def reply_texts(messages):
         return [m.text.strip() for m in messages if m.type == "ai"]
 
+    native = _without_joined_projection(native, missing)
     answers = [i for i, m in enumerate(native) if m.type == "ai" and not m.tool_calls]
     own = reply_texts(text_history(rows))
     pending = [reply_texts(messages) for _, messages in missing]
@@ -242,12 +277,107 @@ def _restore_progress(previous: list, rows: list, following: list) -> None:
         del previous[index + 1 :]
 
 
+def _align_complete_replies(groups: dict, turns: list, *, allow_prefix: bool) -> dict | None:
+    """Restore missing question boundaries when every retained reply is present.
+
+    A delayed marker can be on the second call, after progress, or on the answer.
+    Counting all receipts in that marker's group also counts unmarked *later*
+    turns. Walk the retained sequence once instead, stopping at each confirmed
+    answer. Never split a tool batch or cross a conflicting turn marker.
+    """
+    if not turns:
+        return None
+    first = turns[0]["invocation_id"]
+    keys = list(groups)
+    if first in groups and groups[first][0].type == "human":
+        start = keys.index(first)
+    elif allow_prefix and keys and keys[0] in ("", first):
+        start = 0
+    else:
+        return None  # Never recover an unmarked prefix behind a summary.
+
+    native = [m for key in keys[start:] for m in groups[key]]
+    aligned = {}
+    cursor = 0
+    for turn in turns:
+        key, rows = turn["invocation_id"], turn["history"]
+        projected = text_history(rows)
+        if [m.type for m in projected] != ["human", "ai"] or cursor == len(native):
+            return None
+        receipts = _receipt_count(rows)
+        if native[cursor].type == "human":
+            if native[cursor].response_metadata.get(TURN_KEY) != key:
+                return None
+            messages = [native[cursor]]
+            cursor += 1
+        else:
+            question = projected[0]
+            question.response_metadata[TURN_KEY] = key
+            messages = [question]
+        pending = Counter()
+        while cursor < len(native):
+            m = native[cursor]
+            if m.response_metadata.get(TURN_KEY) not in (None, "", key):
+                return None
+            cursor += 1
+            if m.type == "tool":
+                if not pending[m.tool_call_id]:
+                    return None
+                pending[m.tool_call_id] -= 1
+                if not pending[m.tool_call_id]:
+                    del pending[m.tool_call_id]
+                receipts -= 1
+            elif m.type != "ai" or pending:
+                return None
+            elif m.tool_calls:
+                if len(m.tool_calls) > receipts:
+                    return None
+                pending.update(call["id"] for call in m.tool_calls)
+            elif not receipts:
+                if m.text.strip() != projected[-1].text.strip():
+                    return None
+                messages.append(m)
+                break
+            elif not aligned and not native[0].response_metadata.get(TURN_KEY):
+                # No preceding anchor distinguishes progress from unrelated text.
+                return None
+            messages.append(m)
+        else:
+            return None
+        aligned[key] = messages
+    return aligned if cursor == len(native) else None
+
+
+def _canceled_tool_call(message):
+    """Keep native tool records and opaque/signed blocks, not unfinished plans."""
+    content = message.content
+    if isinstance(content, str):
+        content = ""
+    elif isinstance(content, list):
+        content = [
+            block for block in content
+            if not isinstance(block, str) and not (
+                isinstance(block, dict)
+                and block.get("type") in ("text", "output_text")
+                # Responses uses id, annotations and phase on ordinary text.
+                # Leave unknown fields (including signatures and extras) opaque.
+                and block.keys() <= {"type", "text", "index", "id", "annotations", "phase"}
+            )
+        ]
+    if content == message.content:
+        return message
+    return message.model_copy(update={"content": content})
+
+
 def effective_history(context: dict, saved: list) -> list:
     """Keep native tool/content blocks for retained turns when a saver has them."""
-    from langchain_core.messages import SystemMessage
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from ksadk.conversations._canceled_turns import CANCELED_TOOL_HISTORY
 
     previous = []
     groups: dict[str, list] = {}
+    canceled = set(context.get("canceled_invocations") or ())
     turn = ""
     for message in saved:
         if isinstance(message, SystemMessage) and message.response_metadata.get(TURN_KEY):
@@ -257,6 +387,19 @@ def effective_history(context: dict, saved: list) -> list:
             turn = marker
         if turn == context.get("invocation_id"):
             break  # A retry must not append its current input again.
+        if turn in canceled and not isinstance(message, SystemMessage):
+            # Do not restore an abandoned human input via the native fast path.
+            # Preserve paired tool messages, including unknown-outcome markers.
+            if not getattr(message, "tool_calls", None) and message.type != "tool":
+                continue
+            if message.type == "ai":
+                message = _canceled_tool_call(message)
+            if turn not in groups:
+                notice = HumanMessage(
+                    content=CANCELED_TOOL_HISTORY, response_metadata={TURN_KEY: turn}
+                )
+                groups[turn] = [notice]
+                previous.append(notice)
         previous.append(message)
         if not isinstance(message, SystemMessage):
             groups.setdefault(turn, []).append(message)
@@ -293,6 +436,13 @@ def effective_history(context: dict, saved: list) -> list:
     # Application-owned system messages may live in checkpoint state; they are
     # not part of the SDK transcript summary and must remain available.
     result = [m for m in previous if isinstance(m, SystemMessage)]
+    if turns and any(t["invocation_id"] not in input_turns for t in turns):
+        aligned = _align_complete_replies(
+            groups, turns, allow_prefix=bool(context.get("uncompacted"))
+        )
+        if aligned is not None:
+            groups = aligned
+            input_turns = set(aligned)
     _attach_leading_tools(groups, turns, allow_prefix=bool(context.get("uncompacted")))
     # Align from the latest turn so an identical, compacted prefix cannot
     # claim a retained turn. Consume its rows even when no checkpoint survived.
@@ -428,12 +578,15 @@ def merge_hook_current(
                     if isinstance(replacement.content, list)
                     else [{"type": "text", "text": replacement.content}]
                 )
+                # Each block supplied by the hook accounts for one occurrence.
+                # Two different uploads can produce identical image data URLs.
+                unmatched = list(blocks)
                 for block in original.content:
-                    if (
-                        isinstance(block, dict)
-                        and block.get("type") not in {"text", "input_text"}
-                        and block not in blocks
-                    ):
+                    if not isinstance(block, dict) or block.get("type") in {"text", "input_text"}:
+                        continue
+                    if block in unmatched:
+                        unmatched.remove(block)
+                    else:
                         blocks.append(deepcopy(block))
                 replacement = replacement.model_copy(update={"content": blocks})
             current[-1] = replacement

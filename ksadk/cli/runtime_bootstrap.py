@@ -50,34 +50,6 @@ def create_local_runtime_composition(
     """Build the canonical Runtime boundary without creating an HTTP app."""
 
     config = dict(getattr(detection, "raw_config", None) or {})
-    managed_runtime = os.getenv("AGENTENGINE_MANAGED_RUNTIME") == "1"
-    if managed_runtime:
-        from ksadk.resource_runtime.managed_projection import native_codex_plugin_bindings
-
-    if managed_runtime and native_codex_plugin_bindings(config):
-        import hashlib
-        import json
-
-        from ksadk.builders.managed_runtime_builder import serialize_managed_runtime_manifest
-
-        launch = json.loads((agent_path / ".agentkit/cloud-plugin-launch.json").read_text())
-        if (
-            launch["manifest_sha256"]
-            != hashlib.sha256(serialize_managed_runtime_manifest(config)).hexdigest()
-        ):
-            raise ValueError("Restored plugin launch does not match the runtime declaration")
-        config.update(launch["config"])
-    if managed_runtime:
-        from ksadk.resource_runtime.managed_projection import apply_managed_platform_resources
-
-        apply_managed_platform_resources(config)
-    if str(detection.type.value) == "codex":
-        from ksadk.plugins.providers.codex import _bundle_a2a_experts
-        experts = _bundle_a2a_experts(config)
-        if "a2a_experts" in config and config["a2a_experts"] != experts:
-            raise ValueError("A2A_BINDING_MANIFEST_CONFLICT")
-        if experts:
-            config["a2a_experts"] = experts
     context = RuntimeLaunchContext(
         runtime_type=str(detection.type.value),
         project_dir=agent_path,

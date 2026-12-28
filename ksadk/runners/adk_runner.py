@@ -24,7 +24,7 @@ from opentelemetry import trace
 
 from ksadk.compat.adk_compat import genai_types as types
 from ksadk.conversations.attachments import classify_attachment_kind, read_attachment_uri_bytes
-from ksadk.conversations.model_context import supports_native_image_input
+from ksadk.conversations.model_context import native_file_input_support, supports_native_image_input
 from ksadk.runners._session_identity import ADKSessionIdentityMixin
 from ksadk.runners.base_runner import BaseRunner
 from ksadk.runners.usage_accumulator import ADKUsageAccumulator
@@ -1324,13 +1324,19 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
             parts.append(types.Part(text=text))
         skipped_images: list[str] = []
         image_input_supported = supports_native_image_input(model_metadata)
+        file_input_supported = native_file_input_support(model_metadata)
+        skipped_files = False
         for att in attachments:
             mime_type = att.get("mime_type", "application/octet-stream")
             display_name = att.get("display_name", "")
-            if (
-                classify_attachment_kind(str(mime_type), str(display_name)) == "image"
-                and not image_input_supported
-            ):
+            kind = classify_attachment_kind(str(mime_type), str(display_name))
+            is_media = str(mime_type).lower().startswith(("audio/", "video/"))
+            if kind != "image" and not is_media and file_input_supported is False:
+                # Preparation already included any available text or excerpt.
+                # Do not open the original or modify attachments in state_delta.
+                skipped_files = True
+                continue
+            if kind == "image" and not image_input_supported:
                 skipped_images.append(str(display_name or "未命名图片"))
                 continue
 
@@ -1347,24 +1353,19 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
             if data is None:
                 file_uri = att.get("file_uri")
                 if file_uri:
-                    data = read_attachment_uri_bytes(file_uri)
+                    _, owner_scope = self._invocation_session_owner()
+                    data = read_attachment_uri_bytes(file_uri, owner_scope_ref=owner_scope or None)
                     if data is None:
-                        logger.warning("Failed to load stored attachment %s", file_uri)
-
-            if data is None:
-                file_uri = att.get("file_uri", "")
-                if file_uri.startswith("local:"):
-                    logger.warning(
-                        (
-                            "Ignoring direct local attachment reference %s; "
-                            "only resolved storage paths are allowed."
-                        ),
-                        file_uri,
-                    )
+                        logger.warning("Stored attachment unavailable for this invocation")
 
             if data is not None:
                 parts.append(types.Part.from_bytes(data=data, mime_type=mime_type))
 
+        if skipped_files:
+            parts.append(types.Part(text=(
+                "系统提示：当前模型不支持文件输入，未向模型发送原文件。"
+                "请仅依据已有文字或摘要回答。若缺少内容，请提示用户提供文本或切换模型。"
+            )))
         if skipped_images:
             image_list = "、".join(skipped_images)
             parts.append(

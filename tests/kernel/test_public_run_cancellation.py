@@ -12,20 +12,20 @@ from tests.kernel.control_harness import (
 )
 
 
-def admitted(wire, *, agui=False, session="s1", tenant=TENANT):
-    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if agui else wire
+def admitted(wire, *, agui=False, hosted=False, session="s1", tenant=TENANT):
+    key = "agui.enqueue:" + hashlib.sha256(wire.encode()).hexdigest() if agui or hosted else wire
     return command(idempotency_key=key, session_id=session, tenant_id=tenant).model_copy(
         update={"source": ControlSource(kind="agui" if agui else "responses", ref=wire)}
     )
 
 
-@pytest.mark.parametrize("agui", [False, True])
-async def test_interrupt_resolves_wire_id_to_original_live_run(agui):
+@pytest.mark.parametrize(("agui", "hosted"), [(False, False), (True, True), (False, True)])
+async def test_interrupt_resolves_wire_id_to_original_live_run(agui, hosted):
     adapter = FakeAdapter(matrix=default_matrix().model_copy(update={"cancel": native()}))
     adapter.stream_error = AgentKernelError("persistence_uncertain", "keep run open", retryable=True)
     stack = await kernel_stack(adapter=adapter)
     lease = await stack.lease()
-    start = admitted("browser-wire-run", agui=agui)
+    start = admitted("browser-wire-run", agui=agui, hosted=hosted)
     await stack.kernel.submit(start, permit=stack.permit("enqueue"))
     worker = AgentKernelWorker(stack.store, adapter_factory=lambda: adapter)
     first = await worker.run_once(AGENT, lease)
@@ -43,10 +43,10 @@ async def test_interrupt_resolves_wire_id_to_original_live_run(agui):
     assert len(adapter.start_requests) == 1
 
 
-@pytest.mark.parametrize("agui", [False, True])
-async def test_public_lookup_resolves_wire_reference_before_run_starts(agui):
+@pytest.mark.parametrize(("agui", "hosted"), [(False, False), (True, True), (False, True)])
+async def test_public_lookup_resolves_wire_reference_before_run_starts(agui, hosted):
     stack = await kernel_stack()
-    start = admitted("before-start", agui=agui)
+    start = admitted("before-start", agui=agui, hosted=hosted)
     await stack.kernel.submit(start, permit=stack.permit("enqueue"))
     query = AgentStatusQuery(tenant_id=TENANT, agent_instance_id=AGENT, session_id="s1", authorization_ref=PERMIT_REF)
     from ksadk.kernel.execution_grants import execution_grant_run_id
@@ -71,15 +71,16 @@ async def test_lookup_rejects_foreign_or_unrelated_agui_alias(mismatch, monkeypa
     assert await stack.kernel.public_run_id(query, "foreign-wire", permit=stack.permit("get_status")) is None
 
 
-async def test_stale_wire_alias_cannot_cancel_a_newer_active_run():
+@pytest.mark.parametrize("agui", [False, True])
+async def test_stale_wire_alias_cannot_cancel_a_newer_active_run(agui):
     adapter = FakeAdapter(matrix=default_matrix().model_copy(update={"cancel": native()}))
     stack = await kernel_stack(adapter=adapter)
     lease = await stack.lease()
     worker = AgentKernelWorker(stack.store, adapter_factory=lambda: adapter)
-    await stack.kernel.submit(admitted("old-wire", agui=True), permit=stack.permit("enqueue"))
+    await stack.kernel.submit(admitted("old-wire", agui=agui, hosted=True), permit=stack.permit("enqueue"))
     assert (await worker.run_once(AGENT, lease)).outcome == "completed"
     adapter.stream_error = AgentKernelError("persistence_uncertain", "keep run open", retryable=True)
-    await stack.kernel.submit(admitted("new-wire", agui=True), permit=stack.permit("enqueue"))
+    await stack.kernel.submit(admitted("new-wire", agui=agui, hosted=True), permit=stack.permit("enqueue"))
     await worker.run_once(AGENT, lease)
     new = await stack.store.find_active_run(AGENT, "s1")
     await stack.kernel.submit(command("interrupt", payload={"run_id": "old-wire"}), permit=stack.permit("interrupt"))
@@ -90,16 +91,17 @@ async def test_stale_wire_alias_cannot_cancel_a_newer_active_run():
     assert (await stack.store.find_active_run(AGENT, "s1")).run_id == new.run_id
 
 
-async def test_wire_alias_can_cancel_queued_run_without_stopping_active_run():
+@pytest.mark.parametrize("agui", [False, True])
+async def test_wire_alias_can_cancel_queued_run_without_stopping_active_run(agui):
     adapter = FakeAdapter(matrix=default_matrix().model_copy(update={"cancel": native()}))
     adapter.stream_error = AgentKernelError("persistence_uncertain", "keep run open", retryable=True)
     stack = await kernel_stack(adapter=adapter)
     lease = await stack.lease()
     worker = AgentKernelWorker(stack.store, adapter_factory=lambda: adapter)
-    await stack.kernel.submit(admitted("active-wire", agui=True), permit=stack.permit("enqueue"))
+    await stack.kernel.submit(admitted("active-wire", agui=agui, hosted=True), permit=stack.permit("enqueue"))
     await worker.run_once(AGENT, lease)
     active = await stack.store.find_active_run(AGENT, "s1")
-    queued = admitted("queued-wire", agui=True)
+    queued = admitted("queued-wire", agui=agui, hosted=True)
     receipt = await stack.kernel.submit(queued, permit=stack.permit("enqueue"))
     await stack.kernel.submit(command("interrupt", payload={"run_id": "queued-wire"}), permit=stack.permit("interrupt"))
     assert (await worker.run_once(AGENT, lease)).outcome == "completed"

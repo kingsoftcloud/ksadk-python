@@ -342,39 +342,6 @@ async def test_run_sse_distinguishes_existing_owner_from_explicit_user(
 
 
 @pytest.mark.asyncio
-async def test_plugin_storage_scope_is_limited_to_the_studio_turn(spans):
-    from ksadk.runtime.conversation_execution import invoke_runtime_conversation_once
-    from ksadk.tracing.identity import storage_only_turn
-
-    service = InMemorySessionService()
-    registry = RuntimeRegistry()
-    registry.register("ksadk", lambda _: RunnerRuntimeAdapter(Runner(), runtime_type="ksadk"))
-    executor = RuntimeExecutor(registry)
-    context = RuntimeLaunchContext(
-        runtime_type="ksadk", project_dir=Path("."), detection=Runner.detection_result
-    )
-
-    async def run(invocation_id, expected):
-        previous = len(spans())
-        await invoke_runtime_conversation_once(
-            executor=executor, launch_context=context, agent_id="fixture_agent",
-            user_id="local-user", session_id="sess", invocation_id=invocation_id,
-            messages=[{"role": "user", "content": "hello"}], model=None,
-            session_service_provider=lambda: service,
-        )
-        assert_identity(spans()[previous:], expected, "sess")
-
-    try:
-        with bind_session_service(service):
-            with storage_only_turn("sess", "studio", "local-user"):
-                await run("studio", None)
-                await run("nested", "local-user")
-            await run("explicit", "local-user")
-    finally:
-        await executor.close_all()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["userId", "user_id"])
 @pytest.mark.parametrize("user", [None, *DEFAULT_NAMES])
 async def test_agui_marks_only_its_own_fallback(spans, key, user):
@@ -702,41 +669,6 @@ async def test_restore_pre_fix_kernel_snapshot_keeps_storage_and_trace_separate(
     assert span.attributes["session.id"] == handle.session_id
     for key in USER_KEYS:
         assert span.attributes.get(key) == ("subject" if verified else None)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("verified", [False, True])
-async def test_managed_codex_expert_keeps_tenant_out_of_trace(spans, monkeypatch, verified):
-    from ksadk.a2a.codex_runtime import managed_codex_events
-
-    authority = SimpleNamespace(
-        session_id="sess",
-        register_managed_a2a=lambda _: None,
-        managed_invocation_policy=lambda: None,
-    )
-    monkeypatch.setattr("ksadk.a2a.codex_runtime.current_run_event_authority", lambda: authority)
-    request = StartRequest(
-        input="hello",
-        session_id="sess",
-        user_id="tenant",
-        trace_user_id="",
-        metadata={TRUSTED_IDENTITY_METADATA_KEY: IDENTITY.to_payload()} if verified else {},
-    )
-
-    async def native_events():
-        assert get_current_invocation_context().user_id == "tenant"
-        with trace.get_tracer(__name__).start_as_current_span("native"):
-            yield SimpleNamespace(event_type="run.started", source=SimpleNamespace())
-
-    client = SimpleNamespace(_a2a_expert_bridge=SimpleNamespace(experts={}))
-    bootstrap = SimpleNamespace(
-        outbound_enabled=True, runtime_metadata=SimpleNamespace(agent_id="a")
-    )
-    events = managed_codex_events(client, bootstrap, native_events(), request=request)
-    assert len([event async for event in events]) == 1
-    (span,) = spans()
-    assert span.attributes["session.id"] == "sess"
-    assert span.attributes.get("user.id") == ("business-user" if verified else None)
 
 
 @pytest.mark.asyncio

@@ -225,6 +225,10 @@ def build_a2a_task_store(
         if not dsn:
             raise ValueError("build_a2a_task_store 需要 dsn 或 engine 之一")
         engine = create_async_engine(dsn)
+        if engine.dialect.name == "postgresql" and engine.dialect.driver == "asyncpg":
+            from ksadk.sessions.db_budget import install_asyncpg_limits, session_db_budget
+
+            install_asyncpg_limits(engine, session_db_budget())
     return _KsADKDatabaseTaskStore(
         engine=engine,
         create_table=create_table,

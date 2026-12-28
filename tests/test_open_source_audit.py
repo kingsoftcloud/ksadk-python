@@ -248,8 +248,11 @@ def test_public_allows_build_inputs_but_packages_exclude_editable_studio_source(
     for target in ("sdist", "wheel"):
         result = audit.audit_paths(target, paths)
         assert [violation.rule for violation in result.violations] == [
-            "studio-frontend-source",
-            "studio-frontend-source",
+            "retired-studio",
+            "retired-studio",
+            "retired-studio",
+            "retired-studio",
+
         ]
 
 

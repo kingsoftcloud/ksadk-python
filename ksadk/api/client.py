@@ -1577,12 +1577,7 @@ class AgentEngineClient(MCPActions):
         }
         if manifest_sha256:
             payload["ManifestSHA256"] = manifest_sha256
-        if isinstance(declaration, dict) and declaration.get("plugin_artifacts"):
-            payload["PluginArtifacts"] = declaration["plugin_artifacts"]
         return payload
-
-    async def get_plugin_delivery_capabilities(self) -> Dict[str, Any]:
-        return await self._action_async("GetPluginDeliveryCapabilities", {})
 
     async def create_agent(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Create an Agent through the established order workflow.
