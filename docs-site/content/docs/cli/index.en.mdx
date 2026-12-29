@@ -183,6 +183,12 @@ agentengine hermes --help
 agentengine openclaw --help
 ```
 
+`agentengine openclaw gateway open` opens a private link in your browser. Use `--no-open` to print the URL only. Sign in to the console with the account that created the link.
+
+The URL printed by `gateway ws-url` does not grant access on its own. Each time the SDK connects or reconnects, it sends a signed request with your current cloud credentials to obtain a single-use ticket. Scripts that parse JSON output should expect `openclaw-wss` in `auth_mode` instead of `cookie-session`. Both `gateway doctor` and `channel doctor` now report the handshake check as `ticket_ws_handshake` instead of `cookie_ws_handshake`.
+
+The service must support `CreateDashboardAccessLink` with `LinkType=openclaw-wss` before you upgrade the CLI. The response must include a matching `AgentId`, a `Ticket` and a `WsUrl`. The CLI sends the ticket in the `X-AgentEngine-Connection-Ticket` header during the handshake.
+
 <Callout type="info">
   Use `--dry-run` where supported when documenting or reviewing deployment-shaped commands.
 </Callout>
