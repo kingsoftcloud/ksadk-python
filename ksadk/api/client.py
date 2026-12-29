@@ -772,6 +772,9 @@ class AgentEngineClient(MCPActions):
     ) -> Dict[str, Any]:
         """同步 HTTP 请求"""
         action = path.rstrip("/").split("/")[-1] if path else ""
+        ticket_request = (
+            action == "CreateDashboardAccessLink" and (body or {}).get("LinkType") == "openclaw-wss"
+        )
         _kop_mode, headers, full_url = self._build_action_request_target(path, action)
         body_str = json.dumps(body, ensure_ascii=False) if body else ""
 
@@ -846,6 +849,8 @@ class AgentEngineClient(MCPActions):
                 _kop_mode, headers, full_url = self._build_action_request_target(path, action)
                 continue
 
+            if ticket_request:
+                raise AgentEngineAPIError(response.status_code, "Connection ticket request failed")
             self._log_http_error(
                 method=method,
                 full_url=full_url,
@@ -864,9 +869,16 @@ class AgentEngineClient(MCPActions):
             try:
                 payload = response.json()
             except Exception as e:
+                if ticket_request:
+                    # A truncated response may already contain the bearer credential.
+                    raise AgentEngineAPIError(502, "Invalid connection ticket response") from None
                 raise Exception(f"Invalid JSON response from {full_url}: {response.text}") from e
             if not isinstance(payload, dict):
                 raise Exception(f"Invalid JSON response from {full_url}: expected an object")
+            if ticket_request and (payload.get("Error") or payload.get("Code", 0) != 0):
+                raise AgentEngineAPIError(
+                    payload.get("Code") or 502, "Connection ticket request failed"
+                )
             return payload
         return {}
 
@@ -1792,7 +1804,11 @@ class AgentEngineClient(MCPActions):
         expires_seconds: Optional[int] = None,
         force_new: bool = False,
     ) -> Dict[str, Any]:
-        """创建 Dashboard 短链接。"""
+        """创建网页短链，或为指定 Agent 签发一次性程序票据。
+
+        openclaw-wss 响应必须包含与请求一致的 AgentId、Ticket 和 WsUrl。
+        Python 返回的字典使用 agent_id、ticket 和 ws_url，每次连接需重新取票。
+        """
         params: Dict[str, Any] = {
             "LinkType": link_type,
             "ForceNew": bool(force_new),
@@ -1805,7 +1821,7 @@ class AgentEngineClient(MCPActions):
             params["AgentId"] = agent_id
         if name:
             params["Name"] = name
-        return self._action("CreateDashboardAccessLink", params)
+        return await self._action_async("CreateDashboardAccessLink", params)
 
     async def get_client_bootstrap_config(
         self,
