@@ -8,6 +8,7 @@ identity header.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -24,7 +25,8 @@ import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from starlette.requests import Request
 
@@ -286,6 +288,37 @@ def _claim(claims: dict[str, Any], name: str) -> str:
     return value
 
 
+def _install_checkout_probe(engine: AsyncEngine, seconds: float) -> None:
+    """Bound the liveness check before a pooled connection can carry a lease.
+
+    PostgreSQL statement timeouts cannot help when an idle TCP path silently
+    drops the very first packet. Probe outside a transaction so a lost reply
+    cannot strand a rollback. Only checkout can reconnect, never an operation
+    that might already have acquired a lock or dispatched a remote call.
+    """
+    import asyncpg
+
+    async def probe(connection):
+        try:
+            async with asyncio.timeout(seconds):
+                await connection.execute("SELECT 1")
+        except asyncio.CancelledError:
+            connection.terminate()
+            raise
+        except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError) as exc:
+            connection.terminate()
+            raise DisconnectionError("A2A database connection unavailable on checkout") from exc
+
+    @event.listens_for(engine.sync_engine, "checkout")
+    def on_checkout(dbapi_connection, record, _proxy):
+        # A new connection just completed the limits query. Record.info is
+        # cleared by SQLAlchemy when the physical connection is replaced.
+        if not record.info.get("a2a_checked_out"):
+            record.info["a2a_checked_out"] = True
+            return
+        dbapi_connection.run_async(probe)
+
+
 def build_managed_a2a_bootstrap_from_env() -> AgentEngineA2ABootstrap:
     """Create the only supported managed A2A composition root.
 
@@ -313,12 +346,12 @@ def build_managed_a2a_bootstrap_from_env() -> AgentEngineA2ABootstrap:
 
     budget = session_db_budget()
     engine_options = dict(
-        pool_pre_ping=True,
+        # The checkout probe below replaces the unbounded dialect pre-ping.
         # Session advisory locks outlive transactions. Detect a disappeared
         # worker's TCP peer promptly instead of inheriting
         # PostgreSQL's multi-hour defaults. These are connection-local and do
         # not expire an idle but reachable owner or change global DB settings.
-        connect_args={"server_settings": {
+        connect_args={"timeout": budget.connect_seconds, "server_settings": {
             "tcp_keepalives_idle": "30",
             "tcp_keepalives_interval": "10",
             "tcp_keepalives_count": "3",
@@ -329,8 +362,9 @@ def build_managed_a2a_bootstrap_from_env() -> AgentEngineA2ABootstrap:
     # without exceeding the original 5 + 10 physical connection ceiling.
     engine = create_async_engine(database_dsn, pool_size=5, max_overflow=5, **engine_options)
     lease_engine = create_async_engine(database_dsn, pool_size=1, max_overflow=4, **engine_options)
-    install_asyncpg_limits(engine, budget)
-    install_asyncpg_limits(lease_engine, budget)
+    for pool in (engine, lease_engine):
+        install_asyncpg_limits(pool, budget)
+        _install_checkout_probe(pool, budget.read_acquire_seconds)
     metadata = RuntimeA2AMetadata(
         account_id=_required_env("KSADK_A2A_ACCOUNT_ID"),
         tenant_id=_required_env("KSADK_A2A_TENANT_ID"),

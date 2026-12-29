@@ -33,6 +33,7 @@ from .common import (
     _ensure_session,
 )
 from .history_items import read_item_page, supports_timeline
+from .history_messages import message_page
 from .models import (
     CreateSessionActionRequest,
     ListSessionCheckpointsActionRequest,
@@ -660,24 +661,10 @@ async def _project_readable_session_message_page(request, service, invocation_id
             default=int(request.AfterSeqId or 0),
         )
     )
-    return _action_response(
-        "ListSessionMessages",
-        {
-            "SessionId": request.SessionId,
-            "Messages": page,
-            "LatestSeqId": latest_seq_id,
-            "HasMore": has_more,
-            "NextCursor": next_cursor,
-            "DataSource": "runtime",
-            "CursorSource": "runtime",
-            "HistoryEpoch": epoch,
-            "SnapshotSeqId": snapshot_seq,
-            "PersistenceDegraded": is_live,
-            "Degraded": False,
-            "CursorCompatibleWithRuntime": True,
-            "SessionContractVersion": 2,
-        },
-    )
+    return _action_response("ListSessionMessages", message_page(
+        request, page, epoch=epoch, is_live=is_live, snapshot_seq=snapshot_seq,
+        latest_seq_id=latest_seq_id, has_more=has_more, next_cursor=next_cursor,
+    ))
 
 
 def _count_resumable_checkpoints(checkpoints: list[dict[str, Any]]) -> int:

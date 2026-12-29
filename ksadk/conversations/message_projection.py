@@ -5,6 +5,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ksadk.conversations.a2ui_projection import project_a2ui_activities as _project_a2ui_activities
+from ksadk.conversations.message_attachments import event_attachments
 from ksadk.conversations.message_projection_blocks import (
     _canonical_message_windows,
     _event_metadata,
@@ -69,7 +70,7 @@ def project_session_messages(
         for message in projected:
             for attachment in message.get("Attachments") or []:
                 file_uri = str(attachment.get("file_uri") or "")
-                if file_uri.startswith(("ksadk-upload://", "ae-upload://")):
+                if file_uri.startswith(("ksadk-upload://", "ae-upload://", "ae-history://")):
                     attachment["url"] = (
                         "/agentengine/api/v1/AttachmentContent?FileUri="
                         f"{quote(file_uri, safe='')}&SessionId={quote(str(session_id), safe='')}"
@@ -135,7 +136,7 @@ def _project_event_group(
         if event_type == "user_message":
             message = _base_message(event, "user")
             if include_attachments:
-                attachments = _event_attachments(event)
+                attachments = event_attachments(event)
                 if attachments:
                     message["Attachments"] = attachments
             projected.append(message)
@@ -987,28 +988,3 @@ def _input_text(value: Any) -> str:
     if isinstance(value, list):
         return "".join(_input_text(item) for item in value)
     return "" if value is None else str(value)
-
-
-def _event_attachments(event: Mapping[str, Any]) -> list[dict[str, Any]]:
-    metadata = _event_metadata(event)
-    attachments: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for item in metadata.get("attachments") or []:
-        if not isinstance(item, Mapping):
-            continue
-        file_uri = str(item.get("file_uri") or item.get("fileUri") or "")
-        if not file_uri or file_uri in seen:
-            continue
-        mime = str(item.get("mime_type") or item.get("mimeType") or "")
-        attachments.append(
-            {
-                "file_uri": file_uri,
-                "name": str(item.get("display_name") or item.get("displayName") or ""),
-                "mime": mime,
-                "size": int(item.get("size_bytes") or item.get("sizeBytes") or 0),
-                "is_image": mime.startswith("image/"),
-                "url": "/agentengine/api/v1/AttachmentContent?FileUri=" + quote(file_uri, safe=""),
-            }
-        )
-        seen.add(file_uri)
-    return attachments

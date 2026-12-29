@@ -67,8 +67,11 @@ def normalize_interaction_history_envelope(
             **request, "approval_request_id": identity, "id": identity,
             "tool_name": request.get("tool_name") or payload.get("kind") or "approval",
         }
-    elif event_type == "interaction.resolved":
-        outcome = str(payload.get("outcome") or "")
+    elif event_type in {"interaction.resolved", "interaction.cancelled"}:
+        # Cancellation is a terminal fact in its own right and has no outcome field.
+        outcome = "cancelled" if event_type == "interaction.cancelled" else str(
+            payload.get("outcome") or ""
+        )
         normalized["EventType"] = "approval_response"
         normalized["Content"] = {"detail": {"outcome": outcome}}
         projected_metadata["resume_input"] = {

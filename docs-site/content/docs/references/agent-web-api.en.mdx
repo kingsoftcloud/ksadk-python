@@ -244,6 +244,8 @@ Example request:
 {"AgentId":"agent-example","SessionId":"session-example","Limit":50,"IncludeReasoning":false}
 ```
 
+When you omit `HistoryView`, read `Data.Messages[].Content.text` and each user message’s `Attachments`. Each attachment has `file_uri`, `name`, `mime`, `size`, `is_image`, and `url`. GET the returned relative `url` with the same session identity. Do not construct URLs or reuse history references as upload credentials. Compatible services can retrieve inline images and files retained in history on demand. Deleted content or changes in permissions may prevent retrieval. Set `IncludeAttachments=false` to omit attachments.
+
 **Response:** Data contains SessionId, Messages, LatestSeqId, HasMore, NextCursor, and history context such as HistoryEpoch, SnapshotSeqId, and CursorSource.
 
 Reuse the returned CursorSource, HistoryEpoch, and SnapshotSeqId. When the service requires a history reload, discard the old cursor before querying again.
