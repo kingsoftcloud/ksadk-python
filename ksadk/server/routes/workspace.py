@@ -87,11 +87,44 @@ async def upload_file_action(
 @workspace_router.get("/agentengine/api/v1/AttachmentContent", include_in_schema=False)
 async def attachment_content_action(
     FileUri: str = Query(...),
+    HistoryEpoch: str | None = Query(None, max_length=128),
     SessionId: str | None = Query(None),
     AgentId: str | None = Query(None),
     UserId: str | None = Query(None),
     invocation_identity: PlatformIdentityContext = Depends(resolve_trusted_invocation_identity),
 ):
+    if FileUri.startswith("ae-history://"):
+        from ksadk.conversations.history_attachments import history_seq, read_inline
+
+        from .models import ListSessionEventsActionRequest
+        from .sessions import list_session_events_action
+
+        seq = history_seq(FileUri)
+        if not seq or not SessionId or not SessionId.strip():
+            raise HTTPException(status_code=404, detail="Attachment not found")
+        from ksadk.sessions.errors import HistoryReloadRequired
+
+        try:
+            result = await list_session_events_action(
+                ListSessionEventsActionRequest(
+                    AgentId=AgentId, UserId=UserId, SessionId=SessionId, HistoryEpoch=HistoryEpoch,
+                    EventTypes=["user_message"], AfterSeqId=seq-1, BeforeSeqId=seq+1, Limit=1,
+                ), invocation_identity=invocation_identity,
+            )
+        except HistoryReloadRequired as exc:
+            raise HTTPException(status_code=404, detail="Attachment not found") from exc
+        for event in result["Data"]["Events"]:
+            if event.get("SessionId") == SessionId:
+                loaded = read_inline(event, FileUri)
+                if loaded:
+                    raw, name, mime, disposition = loaded
+                    return Response(content=raw, media_type=mime, headers={
+                        "Content-Disposition": build_content_disposition(name, disposition=disposition),
+                        "X-Content-Type-Options": "nosniff",
+                        "Content-Security-Policy": "default-src 'none'; sandbox",
+                        "Cache-Control": "private, no-store",
+                    })
+        raise HTTPException(status_code=404, detail="Attachment not found")
     service = deps.resolve_session_service()
     owner_scope_ref = (
         identity_scope_ref(invocation_identity) if not invocation_identity.is_empty else None

@@ -660,11 +660,19 @@ async def _project_readable_session_message_page(request, service, invocation_id
             default=int(request.AfterSeqId or 0),
         )
     )
+    if is_live and request.IncludeAttachments:
+        from urllib.parse import quote
+
+        for msg in page:
+            for att in msg.get("Attachments", []):
+                if att["file_uri"].startswith("ae-history://"):
+                    att["url"] += "&HistoryEpoch=" + quote(epoch, safe="")
     return _action_response(
         "ListSessionMessages",
         {
             "SessionId": request.SessionId,
             "Messages": page,
+            "AttachmentProjectionVersion": 1,
             "LatestSeqId": latest_seq_id,
             "HasMore": has_more,
             "NextCursor": next_cursor,
