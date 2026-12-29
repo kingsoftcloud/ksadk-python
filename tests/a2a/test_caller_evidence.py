@@ -293,7 +293,18 @@ async def test_concurrent_model_inputs_on_one_agent_span(recording, monkeypatch)
         await after(first)
         await after(first)  # Redelivery cannot duplicate a consumption.
         with tracer.start_as_current_span("call_llm") as native_span:
-            await after(await before(parts[2:]))
+            await before(parts[2:])
+            # ADK 1.x builds a fresh callback context for the same call_llm span.
+            fresh = SimpleNamespace(invocation_id="i", _event_actions=object())
+            with tracer.start_as_current_span("call_llm"):
+                await before(parts[:2])
+                await plugin.on_model_error_callback(
+                    callback_context=fresh, llm_request=None, error=RuntimeError("model failed")
+                )
+                await after(fresh)  # Failed requests cannot consume a tool reply.
+            await after(fresh, partial=True)
+            await after(fresh)
+            await after(fresh)  # Redelivery cannot duplicate a native consumption.
 
     assert [c["output_id"] for c in recording.consumptions] == ["three", "one", "two", "three"]
     consumers = [c["consumer_span"] for c in recording.consumptions]
