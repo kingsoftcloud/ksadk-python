@@ -244,11 +244,19 @@ async def test_outbound_only_platform_projection_needs_no_inbound_registration(
     # independently trusted Gateway data-plane client.
     import ssl
     from ksadk.a2a import platform
+    from ksadk.sessions.db_budget import session_db_budget
 
     control_context = ssl.create_default_context()
     monkeypatch.setattr(platform, "_managed_http_verify", lambda: control_context)
     engine_options = {}
     capacities = []
+    probes = {}
+    install_probe = platform._install_checkout_probe
+
+    def capture_probe(engine, seconds):
+        probes[engine] = seconds
+        install_probe(engine, seconds)
+
     create_engine = platform.create_async_engine
 
     def capture_engine(dsn, **options):
@@ -257,6 +265,7 @@ async def test_outbound_only_platform_projection_needs_no_inbound_registration(
         return create_engine(dsn, **options)
 
     monkeypatch.setattr(platform, "create_async_engine", capture_engine)
+    monkeypatch.setattr(platform, "_install_checkout_probe", capture_probe)
     bootstrap = build_managed_a2a_bootstrap_from_env()
     try:
         assert bootstrap.outbound_enabled and not bootstrap.inbound_enabled
@@ -265,7 +274,12 @@ async def test_outbound_only_platform_projection_needs_no_inbound_registration(
         assert sorted(capacities) == [5, 10]
         store = bootstrap.invocation_checkpoint_store
         assert store._engine is not store._lease_engine
-        assert engine_options["pool_pre_ping"] is True
+        assert probes == {
+            store._engine: session_db_budget().read_acquire_seconds,
+            store._lease_engine: session_db_budget().read_acquire_seconds,
+        }
+        assert not engine_options.get("pool_pre_ping")
+        assert engine_options["connect_args"]["timeout"] == session_db_budget().connect_seconds
         assert engine_options["connect_args"]["server_settings"] == {
             "tcp_keepalives_idle": "30",
             "tcp_keepalives_interval": "10",

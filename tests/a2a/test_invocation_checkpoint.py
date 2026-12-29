@@ -223,3 +223,60 @@ async def test_recovery_backoff_releases_pool_slot(monkeypatch):
         assert await asyncio.wait_for(task, 2) == saved
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_stale_checkout_reconnects_before_lease_but_never_replays_cancellation(cancel):
+    import asyncpg
+
+    from ksadk.a2a.platform import _install_checkout_probe
+
+    probing = asyncio.Event()
+    checked_out = []
+
+    class StaleFirstConnection(asyncpg.Connection):
+        async def execute(self, query, *args, **kwargs):
+            if checked_out and self is checked_out[0] and query == "SELECT 1":
+                probing.set()
+                await asyncio.Event().wait()
+            return await super().execute(query, *args, **kwargs)
+
+    engine = create_async_engine(
+        dsn(), pool_size=1, max_overflow=0,
+        connect_args={"connection_class": StaleFirstConnection},
+    )
+    _install_checkout_probe(engine, 5 if cancel else 0.1)
+    store = PostgresA2AInvocationCheckpointStore(
+        engine, account_id="test-account", tenant_id="test-tenant", runtime_id="test-runtime"
+    )
+    state = checkpoint(str(uuid.uuid4()))
+    attempts = []
+
+    async def acquire():
+        async with store.lease(state.handle.scope_id) as lease:
+            attempts.append(state.handle)
+            assert await lease.load() is None
+            await lease.save(state)
+
+    try:
+        await store.initialize()
+        async with engine.connect() as connection:
+            checked_out.append((await connection.get_raw_connection()).driver_connection)
+        task = asyncio.create_task(acquire())
+        await asyncio.wait_for(probing.wait(), 2)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert not attempts
+            await asyncio.wait_for(acquire(), 3)
+        else:
+            await asyncio.wait_for(task, 3)
+        assert checked_out[0].is_closed()
+        assert attempts == [state.handle]
+        async with store.lease(state.handle.scope_id) as lease:
+            assert await lease.load() == state
+        assert engine.pool.checkedout() == 0
+    finally:
+        await engine.dispose()
