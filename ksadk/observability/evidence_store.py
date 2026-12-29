@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -593,7 +593,7 @@ class EvidenceStore:
         seq = self._next_seq(db, stream_id)
         now_ns = time.time_ns()
         seconds, nanos = divmod(now_ns, 10**9)
-        occurred_at = datetime.fromtimestamp(seconds, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        occurred_at = datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         event = {
             "schema_version": "ksadk.collaboration.event/v2",
             "event_id": uuid.uuid4().hex,

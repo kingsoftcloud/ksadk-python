@@ -40,6 +40,13 @@ def started(store):
     return stream
 
 
+def test_evidence_timestamp_preserves_utc_and_nanoseconds(tmp_path, monkeypatch):
+    store = EvidenceStore(tmp_path / "facts.sqlite")
+    monkeypatch.setattr("time.time_ns", lambda: 1_704_067_200_000_000_123)
+    stream = started(store)
+    assert store.fact(stream, "start")["occurred_at"] == "2024-01-01T00:00:00.000000123Z"
+
+
 def test_concurrent_journal_replay_and_conflict(tmp_path):
     path = tmp_path / "facts.sqlite"
     stream = started(EvidenceStore(path))

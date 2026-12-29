@@ -7,8 +7,10 @@ from ksadk.observability.session_log import (
     export_session_log,
     verify_session_log,
 )
-# The trajectory projector loads Studio. Keep the evidence exporter usable in SDK workers.
+
+
 def __getattr__(name: str):
+    """Import the UI projection only when a caller requests a trajectory helper."""
     if name in {"PROJECTION_VERSION", "encode_sse", "project_trajectory_event"}:
         from ksadk.observability import trajectory
 
