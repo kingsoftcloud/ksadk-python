@@ -217,7 +217,8 @@ def test_exporter_requires_the_configured_private_ca(tmp_path, tls_certificates)
 
     ca_file, leaf = tls_certificates
     cert, key = leaf()
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     requests = []
 
