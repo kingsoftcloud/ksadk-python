@@ -113,7 +113,12 @@ def test_gateway_urls_reject_blocked_instances_before_issuing_links(control, com
 
 
 @pytest.fixture
-def gateway_socket(monkeypatch, request):
+def rpc_errors():
+    return {}
+
+
+@pytest.fixture
+def gateway_socket(monkeypatch, request, rpc_errors):
     methods = getattr(request, "param", ["web.login.start", "web.login.wait"])
     handshakes = []
     frames = []
@@ -127,6 +132,14 @@ def gateway_socket(monkeypatch, request):
         async def send(self, data):
             frame = json.loads(data)
             frames.append(frame)
+            if frame["method"] in rpc_errors:
+                self.reply = {
+                    "type": "res",
+                    "id": frame["id"],
+                    "ok": False,
+                    "error": rpc_errors[frame["method"]],
+                }
+                return
             payload = {"method": frame["method"]}
             if frame["method"] == "connect":
                 payload = {"features": {"methods": methods}}
@@ -186,6 +199,39 @@ def test_private_doctor_distinguishes_permissions_from_connectivity(
     else:
         assert not payload["ok"] and not checks["channel_access"]["ok"]
         assert [frame["method"] for frame in frames] == ["connect"]
+
+
+@pytest.mark.parametrize(
+    "gateway_socket", [["status", "channels.status", "config.get"]], indirect=True
+)
+@pytest.mark.parametrize(
+    ("command", "failed_check"),
+    [(gateway_doctor, "gateway_rpc"), (channel_doctor, "channel_access")],
+)
+def test_doctor_reports_denied_advertised_rpc_after_handshake(
+    control, gateway_socket, rpc_errors, command, failed_check
+):
+    rpc_errors["config.get"] = {"code": "FORBIDDEN", "message": "config read denied"}
+    result = _invoke_json(command)
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    checks = {item["name"]: item for item in payload["checks"]}
+    assert checks["ticket_ws_handshake"]["ok"]
+    assert "gateway_connectivity" not in checks
+    assert not payload["ok"] and not checks[failed_check]["ok"]
+    assert checks[failed_check]["code"] == "FORBIDDEN"
+    assert checks[failed_check]["error"] == "config read denied"
+
+
+@pytest.mark.parametrize("command", [gateway_doctor, channel_doctor])
+def test_doctor_keeps_handshake_denial_as_connection_failure(
+    control, gateway_socket, rpc_errors, command
+):
+    rpc_errors["connect"] = {"code": "FORBIDDEN", "message": "handshake denied"}
+    result = _invoke_json(command)
+    checks = {item["name"]: item for item in json.loads(result.stdout)["checks"]}
+    assert "ticket_ws_handshake" not in checks
+    assert not checks["gateway_connectivity"]["ok"]
 
 
 async def test_reconnect_uses_fresh_handshake_credentials_and_preserves_gateway_rpc(

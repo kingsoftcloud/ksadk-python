@@ -961,6 +961,18 @@ def _build_gateway_instance_check(detail: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _doctor_error_check(
+    gateway: OpenClawGatewayClient, exc: Exception, *, denied_check: str
+) -> dict[str, Any]:
+    if (
+        isinstance(exc, OpenClawGatewayRequestError)
+        and exc.code == "FORBIDDEN"
+        and gateway.hello is not None
+    ):
+        return {"name": denied_check, "ok": False, "code": exc.code, "error": str(exc)}
+    return {"name": "gateway_connectivity", "ok": False, "error": str(exc)}
+
+
 def _check_gateway_status(detail: dict[str, Any]) -> str:
     status_val = _gateway_status_value(detail)
     if status_val in OPENCLAW_GATEWAY_BLOCKED_STATUSES:
@@ -2216,7 +2228,7 @@ def gateway_doctor(
                         }
                     )
             except Exception as exc:
-                checks.append({"name": "gateway_connectivity", "ok": False, "error": str(exc)})
+                checks.append(_doctor_error_check(gateway, exc, denied_check="gateway_rpc"))
             finally:
                 await gateway.close()
 
@@ -2809,7 +2821,7 @@ def channel_doctor(
                         else {}
                     )
             except Exception as exc:
-                checks.append({"name": "gateway_connectivity", "ok": False, "error": str(exc)})
+                checks.append(_doctor_error_check(gateway, exc, denied_check="channel_access"))
             finally:
                 await gateway.close()
 
