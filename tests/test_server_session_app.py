@@ -5179,9 +5179,17 @@ async def test_append_run_status_event_deduplicates_across_bounded_pages():
 
 
 @pytest.mark.asyncio
-async def test_append_run_checkpoint_event_deduplicates_across_bounded_pages():
+@pytest.mark.parametrize("filtered_reads", [True, False])
+async def test_append_run_checkpoint_event_deduplicates_across_bounded_pages(filtered_reads):
     conversation_runtime = importlib.import_module("ksadk.conversations.runtime")
-    service = _BoundedReadSessionService()
+
+    class CheckpointService(_BoundedReadSessionService):
+        async def query_events(self, query):
+            if not filtered_reads:
+                raise NotImplementedError
+            return await super().query_events(query)
+
+    service = CheckpointService()
     session_id = "sess-dedupe-checkpoint-bounded"
     await service.create_session(
         agent_id="demo-agent",
@@ -5227,7 +5235,10 @@ async def test_append_run_checkpoint_event_deduplicates_across_bounded_pages():
     )
 
     assert duplicate.id == original.id
-    assert service.event_read_limits == [500, 1]
+    if filtered_reads:
+        assert not service.event_read_limits
+    else:
+        assert service.event_read_limits == [500, 1]
 
 
 @pytest.mark.asyncio

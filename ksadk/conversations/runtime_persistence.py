@@ -210,13 +210,16 @@ async def _find_latest_session_event(
     *,
     invocation_id: str | None = None,
     event_type: str | None = None,
+    run_id: str | None = None,
+    checkpoint_id: str | None = None,
 ) -> SessionEvent | None:
-    if invocation_id and event_type and callable(getattr(service, "query_events", None)):
+    if event_type and callable(getattr(service, "query_events", None)):
         before = None
         try:
             while True:
                 page = await service.query_events(SessionEventQuery(
                     session_ids=[session_id], invocation_id=invocation_id,
+                    run_id=run_id, checkpoint_id=checkpoint_id,
                     event_types=[event_type], before_seq_id=before,
                     order_by_seq=True, limit=EVENT_SCAN_PAGE_SIZE,
                 ))
@@ -390,6 +393,11 @@ async def append_run_checkpoint_event(
             and str((event.metadata or {}).get("checkpoint_id") or "") == str(checkpoint_id)
             and str((event.metadata or {}).get("framework") or "") == str(framework)
         ),
+        # A resumed invocation can be different from the one that wrote the
+        # checkpoint. Restrict the lookup by its durable identity instead.
+        event_type="run_checkpoint",
+        run_id=run_id,
+        checkpoint_id=checkpoint_id,
     )
     if existing is not None:
         return existing

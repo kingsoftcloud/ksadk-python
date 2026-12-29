@@ -1660,6 +1660,10 @@ class ADKRunner(ADKSessionIdentityMixin, BaseRunner):
 
     def _is_resumable_boundary(self, event: Any) -> bool:
         """判断 ADK event 是否为可恢复边界。"""
+        # ADK streams argument fragments as function calls too. Only the
+        # completed event is appended to the native session and can be resumed.
+        if getattr(event, "partial", False):
+            return False
         # 工具调用请求
         if hasattr(event, "get_function_calls") and event.get_function_calls():
             return True

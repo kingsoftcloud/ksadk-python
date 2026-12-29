@@ -715,6 +715,48 @@ def test_adk_runner_single_checkpoint_per_invocation(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_adk_partial_tool_arguments_are_not_recovery_boundaries(tmp_path):
+    from google.adk.events import Event
+    from google.genai import types
+
+    from ksadk.runners.adk_runner import ADKRunner
+    from ksadk.sessions import bind_session_service
+    from ksadk.sessions.local_service import LocalSessionService
+
+    runner = ADKRunner(_write_detection(FrameworkType.ADK), str(tmp_path))
+    runner._agent = SimpleNamespace(name="worker")
+    runner._resumable = True
+    service = LocalSessionService(db_path=tmp_path / "sessions.sqlite")
+    await service.create_session("worker", "user", session_id="session")
+
+    def tool_frame(partial):
+        call = types.FunctionCall(id="call", name="lookup", args=None if partial else {"id": 1})
+        return Event(
+            id="response", invocation_id="native", author="worker", partial=partial,
+            content=types.Content(role="model", parts=[types.Part(function_call=call)]),
+        )
+
+    frames = [tool_frame(True), tool_frame(True), tool_frame(False)]
+
+    async def stream():
+        for frame in frames:
+            yield frame
+
+    with bind_session_service(service):
+        delivered = [
+            frame async for frame in runner._collect_adk_invocation_id(
+                stream(), session_id="session", ksadk_invocation_id="run",
+            )
+        ]
+    assert delivered == frames
+    checkpoints = [
+        e.metadata for e in await service.get_events("session") if e.event_type == "run_checkpoint"
+    ]
+    assert [m["checkpoint_id"] for m in checkpoints] == ["adk-ckpt-1"]
+    assert checkpoints[0]["tool_call_ids"] == ["call"]
+
+
+@pytest.mark.asyncio
 async def test_adk_runner_checkpoint_writes_latest_boundary(tmp_path, monkeypatch):
     """Checkpoint should be written at every boundary so the latest
     recovery point is always available even if the process crashes mid-stream."""
