@@ -169,7 +169,7 @@ judge = [
 kb = []
 # Skill Runtime E2B backend
 skills = [
-    "e2b>=2.15.3,<2.25.0",
+    "e2b>=2.15.3,<2.68.0",
 ]
 # Official AG-UI transport. Optional until Hosted UI selects it from bootstrap.
 agui = [
