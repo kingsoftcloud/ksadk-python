@@ -25,6 +25,7 @@ from ksadk.sandbox.registry import (
     bind_sandbox_registry,
     set_fallback_sandbox_registry,
 )
+from ksadk.server._runtime_tracing import _setup_runtime_tracing
 from ksadk.server.persistence_capability import PersistenceCapabilityCoordinator
 
 logger = logging.getLogger(__name__)
@@ -367,35 +368,6 @@ def _is_agent_execution_path(path: str, method: str) -> bool:
     return False
 
 
-def _setup_runtime_tracing() -> None:
-    """Initialize configured OTLP tracing before composing a Runtime app.
-
-    Unconfigured processes and application-owned providers stay untouched.
-    The existing setup function serializes initialization and owns exporters.
-    """
-    if os.getenv("OTEL_SDK_DISABLED", "").strip().lower() == "true":
-        return
-    if not any(os.getenv(name, "").strip() for name in (
-        "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        "CLOUD_MONITOR_OTLP_ENDPOINT", "CLOUD_MONITOR_OTLP_TRACES_ENDPOINT",
-        "CLOUD_MONITOR_OTLP_HEADERS", "CLOUD_MONITOR_OTLP_TRACES_HEADERS",
-        "CLOUD_MONITOR_APP_KEY",
-    )):
-        return
-    try:
-        from opentelemetry import trace
-
-        # Includes explicit SDK setup, routed tracing and OTel auto-instrumentation.
-        # Do not replace a user's provider or attach a second static exporter.
-        if not isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider):
-            return
-        from ksadk.tracing import setup_tracing
-
-        setup_tracing()
-    except Exception:
-        logger.warning("Runtime tracing initialization failed; continuing without automatic tracing", exc_info=True)
-
-
 def create_runtime_app(
     config: RuntimeAppConfig,
     configure: Optional[ConfigureApp] = None,
@@ -501,11 +473,15 @@ def create_runtime_app(
             if getattr(kernel_runtime.config, "session_storage_target", None) is not None:
                 state._owns_session_service = False  # owned by Kernel or its caller
             state.persistence_capability.invalidate()
+        from ksadk.observability.evidence_transport import start_evidence_delivery, stop_evidence_delivery
+
+        start_evidence_delivery()
         try:
             if state.a2a_bootstrap is not None:
                 await state.a2a_bootstrap.start()
             yield
         finally:
+            await asyncio.to_thread(stop_evidence_delivery)
             if tunnel_binding is not None:
                 await tunnel_binding.close()
             if state.a2a_bootstrap is not None:

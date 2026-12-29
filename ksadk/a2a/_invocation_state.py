@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -41,6 +41,10 @@ class A2AInvocationTimeouts:
                 raise ValueError("A2A_TIMEOUT_INVALID")
 
 
+if TYPE_CHECKING:
+    from ksadk.a2a.collaboration_evidence import ReceivedOutput
+
+
 @dataclass
 class _State:
     request: A2AInvocationRequest
@@ -50,6 +54,7 @@ class _State:
     context: A2AAdapterContext | None = None
     snapshot: A2AInvocationSnapshot | None = None
     send_entered: bool = False
+    received_outputs: dict[str, ReceivedOutput] = field(default_factory=dict)
     active: bool = False
     tokens: dict[str, str] = field(default_factory=dict)
     refs: dict[tuple[str, str | None], A2AInvocationOutputRef] = field(default_factory=dict)

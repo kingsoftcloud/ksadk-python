@@ -140,6 +140,7 @@ _EXPORTS = {
     "canonical_a2a_authn_mode": ("ksadk.a2a.identity", "canonical_a2a_authn_mode"),
     "ExecutionScopeDescriptor": ("ksadk.a2a.presentation", "ExecutionScopeDescriptor"),
     "negotiate_presentation_profile": ("ksadk.a2a.presentation", "negotiate_presentation_profile"),
+    "standalone_handoff_tool": ("ksadk.a2a.adk_tools", "standalone_handoff_tool"),
     "stream_a2a_agent": ("ksadk.a2a.langgraph", "stream_a2a_agent"),
     "stream_a2a_agent_events": ("ksadk.a2a.langgraph", "stream_a2a_agent_events"),
     "stream_a2a_agent_to_writer": ("ksadk.a2a.langgraph", "stream_a2a_agent_to_writer"),

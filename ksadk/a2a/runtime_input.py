@@ -7,6 +7,7 @@ from contextlib import aclosing
 
 from pydantic import PrivateAttr
 
+from ksadk.a2a.collaboration_evidence import waiting_attempt
 from ksadk.a2a.invocation_types import A2AContinuationRequest, A2AInvocationMessage
 from ksadk.a2a.runtime_approval import ManagedA2AApprovalRequested, invoke_with_approval
 from ksadk.events.canonical import InteractionRequested
@@ -121,24 +122,27 @@ async def invoke_with_input(service, request, *, trigger_ref):
             pending = await service.pending_input_request(snapshot.handle)
         if pending is None or snapshot.continuation_id is None:
             raise ValueError("A2A_INPUT_CONTINUATION_REQUIRED")
-        waiter = ManagedA2AInputWaiter(pending, snapshot, deadline_unix_seconds=request.deadline_unix_seconds)
-        try:
-            yield waiter.event
-            outcome, response = await asyncio.wait_for(
-                waiter.wait(), max(0, request.deadline_unix_seconds - time.time())
+        with waiting_attempt(service, request):
+            waiter = ManagedA2AInputWaiter(
+                pending, snapshot, deadline_unix_seconds=request.deadline_unix_seconds,
             )
-        except TimeoutError:
-            raise TimeoutError("A2A_OVERALL_TIMEOUT") from None
-        finally:
-            waiter.close()
-        is_approval = pending.interaction_kind == "approval"
-        if outcome != ("approved" if is_approval else "submitted"):
-            if is_approval or outcome == "cancelled":
-                # Rejection or cancellation never sends a supplemental message. Retire the
-                # remote wait through the normal authorized cancellation path;
-                # that path records unknown outcomes without inventing success.
-                await service.cancel(snapshot.handle)
-            raise PermissionError("A2A_INPUT_REJECTED")
+            try:
+                yield waiter.event
+                outcome, response = await asyncio.wait_for(
+                    waiter.wait(), max(0, request.deadline_unix_seconds - time.time())
+                )
+            except TimeoutError:
+                raise TimeoutError("A2A_OVERALL_TIMEOUT") from None
+            finally:
+                waiter.close()
+            is_approval = pending.interaction_kind == "approval"
+            if outcome != ("approved" if is_approval else "submitted"):
+                if is_approval or outcome == "cancelled":
+                    # Rejection or cancellation never sends a supplemental message. Retire the
+                    # remote wait through the normal authorized cancellation path;
+                    # that path records unknown outcomes without inventing success.
+                    await service.cancel(snapshot.handle)
+                raise PermissionError("A2A_INPUT_REJECTED")
         response_value = "approve" if is_approval else _structured_input_value(pending, response)
         request = A2AContinuationRequest(
             spec=request.spec,

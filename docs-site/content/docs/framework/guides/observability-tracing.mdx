@@ -181,6 +181,21 @@ span.set_attribute("score.comment", "Report covers evidence and next steps.")
 
 旧记录、未采样、追踪未启用或标识无效时，回执可能为空。此时以原有运行状态判断完成情况，无需重新发送请求。不要用子任务或上一轮回执填补空值。该回执不能替代用户反馈所需的 `ResponseId`，也不保证采集服务已完成入库。
 
+### 按委派查询 A2A 协作证据
+
+在 Langfuse 打开主 Trace，读取各条 Observation 的 `metadata.ksadk_evidence`。如果值是字符串，先按 JSON 解析。用 `delegation_ref` 中的 `caller_run_id`、`call_id` 和 `attempt_id` 区分同一工具调用的不同尝试。
+
+| 事件 | 核对内容 |
+| --- | --- |
+| `a2a.delegation.started` | `data.target.agent_id` 是目标成员。按 `data.input_ref.span_ref.span_id` 查委派指令。 |
+| `a2a.child_run.linked` | 用 `data.child_run.root_span` 中的 `project_id` 和 `trace_id` 定位子 Trace。跨项目关联需要双方配置签名密钥和项目映射。 |
+| `a2a.result.received` | 按 `data.output_ref.span_ref.span_id` 查子回复。 |
+| `a2a.result.consumed` | 用 `data.received_event.event_id` 匹配接收事件，再按 `data.consumer_span.span_id` 定位使用回复的步骤。 |
+
+查看 `run.evidence.closed` 的 `data.coverage` 和 `data.delegation_manifest`，并检查事件的 `missing_evidence`。缺少关联或消费事件时，不能仅凭工具调用成功认定证据完整。
+
+使用静态 HTTPS Langfuse OTLP 路由的托管运行时默认采集 A2A 指令、子回复和消费步骤使用的工具响应。若正文可能含敏感信息，请在部署前设置 `KSADK_EVIDENCE_CAPTURE_CONTENT=false`。该设置仅控制协作证据正文，其他追踪数据仍按各自的配置采集。
+
 ## 故障排查
 
 | 现象 | 可能原因 | 检查 |

@@ -96,7 +96,7 @@ async def iter_runtime_conversation_events(
     session_service_provider: Callable[[], Any] | None = None,
     run_mode: str = RUN_MODE_FOREGROUND,
     runtime_preparation: RuntimeStartPreparation | None = None,
-    _execution_context: dict[str, str] | None = None,
+    _execution_context: dict[str, Any] | None = None,
     _user_id_is_storage_only: bool = False,
 ) -> AsyncIterator[RuntimeEvent]:
     """Prepare once, execute through RuntimeExecutor, and persist RuntimeEvents."""
@@ -216,6 +216,8 @@ async def iter_runtime_conversation_events(
             for persisted in await pipeline.ingest(context_event):
                 yield persisted
         async for event in executor.stream(handle):
+            if _execution_context is not None and handle.native_ref.get("execution_receipt"):
+                _execution_context["execution_receipt"] = handle.native_ref["execution_receipt"]
             _validate_event_scope(
                 event,
                 request,
@@ -547,7 +549,7 @@ async def iter_runtime_conversation_semantic_events(
     """Own the canonical source and its semantic projector for one turn."""
 
     include_control_events = bool(kwargs.pop("_include_control_events", False))
-    execution_context: dict[str, str] = {}
+    execution_context: dict[str, Any] = {}
     source_events = iter_runtime_conversation_events(
         **kwargs, _execution_context=execution_context
     )
@@ -570,7 +572,7 @@ async def iter_runtime_conversation_semantic_events(
 async def _project_runtime_conversation_semantic_events(
     source_events: AsyncIterator[RuntimeEvent],
     *,
-    execution_context: dict[str, str],
+    execution_context: dict[str, Any],
     include_control_events: bool = False,
     **kwargs: Any,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -608,10 +610,17 @@ async def _project_runtime_conversation_semantic_events(
                 }
                 emitted_text = current
         if isinstance(event, RunStarted):
+            receipt = (
+                {"execution_receipt": execution_context["execution_receipt"]}
+                if "execution_receipt" in execution_context else {}
+            )
+            metadata = dict(event.source.metadata)
+            metadata.pop("execution_receipt", None)
             started = {
                 "type": "started",
                 "session_id": execution_context.get("session_id", ""),
-                "metadata": dict(event.source.metadata),
+                "metadata": {**metadata, **receipt},
+                **receipt,
             }
             if include_control_events:
                 started["run_id"] = event.run_id
@@ -744,6 +753,9 @@ async def _project_runtime_conversation_semantic_events(
         elif isinstance(event, RunCompleted):
             usage = execution_context.get("terminal_usage") or reducer.usage_snapshot()
             completion_metadata = dict(event.source.metadata)
+            completion_metadata.pop("execution_receipt", None)
+            if "execution_receipt" in execution_context:
+                completion_metadata["execution_receipt"] = execution_context["execution_receipt"]
             metrics = completion_metadata.get("metrics")
             metrics = metrics if isinstance(metrics, Mapping) else {}
             timing = normalize_timing(metrics.get("timing"))
@@ -768,6 +780,8 @@ async def _project_runtime_conversation_semantic_events(
             }
             yield {
                 "type": "completed",
+                **({"execution_receipt": execution_context["execution_receipt"]}
+                   if "execution_receipt" in execution_context else {}),
                 "output_text": _selected_output_text(reducer.snapshot(), event),
                 "session_id": execution_context.get("session_id", ""),
                 "usage": usage.model_dump() if usage is not None else None,
@@ -842,6 +856,8 @@ async def invoke_runtime_conversation_once(
             metadata = dict(event.get("metadata") or {})
             timing = normalize_timing(event.get("timing"))
             result_fields = skill_eval_response_fields(event)
+            if "execution_receipt" in event:
+                result_fields["execution_receipt"] = event["execution_receipt"]
         elif event_type == "error":
             raise RuntimeError(str(event.get("message") or "Agent 运行失败"))
         elif event_type == "cancelled":

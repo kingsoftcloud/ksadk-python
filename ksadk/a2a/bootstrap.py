@@ -419,6 +419,15 @@ class AgentEngineA2ABootstrap:
 class _ManagedKernelEvents:
     """Resolve the Kernel after app lifespan startup, never fall back to an adapter."""
 
+    async def load_run(self, run_id):
+        from ksadk.kernel.bootstrap import get_agent_kernel_runtime
+
+        runtime = get_agent_kernel_runtime()
+        if runtime is None:
+            return None
+        run = await runtime.kernel_store.load_run(run_id)
+        return run if run and run.agent_instance_id == runtime.config.agent_instance_id else None
+
     async def subscribe(self, session_id, after_seq):
         from ksadk.kernel.bootstrap import get_agent_kernel_runtime
         from ksadk.a2a.inbound_kernel import ManagedKernelRequestError

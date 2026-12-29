@@ -177,6 +177,21 @@ For a recorded Kernel conversation span, read `source.metadata.trace_ref` on the
 
 Older events, unsampled or disabled tracing, and invalid span IDs can leave the reference empty. Use the original run status. Do not resubmit a request or substitute a child or previous turn's trace. The reference does not replace the feedback `ResponseId` or confirm ingestion by a trace backend.
 
+### Inspecting an A2A delegation
+
+Open the parent trace in Langfuse. Read `metadata.ksadk_evidence` on each observation and parse it as JSON if it is a string. Group events by the full `delegation_ref` tuple of `caller_run_id`, `call_id` and `attempt_id` to distinguish retries.
+
+| Event | What to check |
+| --- | --- |
+| `a2a.delegation.started` | Check the target in `data.target.agent_id`. Follow `data.input_ref.span_ref.span_id` to the instruction. |
+| `a2a.child_run.linked` | Open the child trace using `project_id` and `trace_id` from `data.child_run.root_span`. Both sides need a signing key and peer project mappings for cross-project calls. |
+| `a2a.result.received` | Follow `data.output_ref.span_ref.span_id` to the reply. |
+| `a2a.result.consumed` | Match `data.received_event.event_id` to the received event. Follow `data.consumer_span.span_id` to the step that used the reply. |
+
+Check `data.coverage` and `data.delegation_manifest` on `run.evidence.closed`, along with each event's `missing_evidence`. A successful tool call alone cannot establish a child link or prove that a later step used the reply.
+
+Managed runtimes with a static HTTPS Langfuse OTLP route capture A2A instructions, replies and the tool response passed to the consumer by default. If payloads may contain sensitive information, set `KSADK_EVIDENCE_CAPTURE_CONTENT=false` before deployment. This setting controls evidence bodies only. Other tracing settings still apply.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Check |

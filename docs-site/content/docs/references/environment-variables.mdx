@@ -369,6 +369,15 @@ KSADK_MCP_SERVERS='[{"name":"docs","url":"http://127.0.0.1:9000/mcp"}]'
 | `OTEL_SERVICE_NAME` | OpenTelemetry service name，也可作为 agent name fallback |
 | `OTEL_RESOURCE_ATTRIBUTES` | OpenTelemetry resource attributes，逗号分隔的 `key=value` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 通用 OTLP HTTP endpoint；未设置 traces endpoint 时会派生 `/v1/traces` |
+| `KSADK_EVIDENCE_ENABLED` | 使用静态 HTTPS Langfuse OTLP 路由的托管运行时默认上报协作证据。独立部署需设为 `true`。 |
+| `KSADK_EVIDENCE_CAPTURE_CONTENT` | 未设置或留空时，托管路由默认记录 A2A 指令、子回复和消费步骤的工具响应。独立部署默认关闭。`false` 关闭证据正文，`true` 还会记录本轮最终输出。 |
+| `KSADK_EVIDENCE_EXCLUSIVE_A2A` | 未设置或留空时，SDK 自动核对托管 A2A 委派与回复。`true` 声明所有委派都经过 SDK，`false` 保留部分覆盖。缺失事件仍会降低覆盖等级。 |
+| `KSADK_EVIDENCE_SOURCE_ID` | Langfuse 连接标识。独立部署必填。 |
+| `KSADK_EVIDENCE_PROJECT_ID` | 实际写入的 Langfuse 项目 ID。托管运行时可读取部署配置。项目配置冲突时停止投递。 |
+| `KSADK_EVIDENCE_DB` | 本地 SQLite 证据日志路径。独立部署必填。实例重建后需要补报时，请使用持久存储。 |
+| `KSADK_EVIDENCE_CONTEXT_KEY` | 主子 Agent 验证委派与回执的共享签名密钥。通过密钥管理服务注入。 |
+| `KSADK_EVIDENCE_PEER_PROJECTS` | 跨项目时，双方分别配置对方 Agent ID 到 Langfuse 项目 ID 的 JSON 映射。 |
+| `KSADK_EVIDENCE_AUTHORITATIVE_CHILD_LEDGER` | 默认 `false`。仅当子 Agent 的所有实例在重启前后共用同一份持久登记记录时才启用完整子运行清单。 |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | 通用 OTLP protocol；KsADK 自动 HTTP exporter 支持 `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_HEADERS` | 通用 OTLP HTTP headers，逗号分隔且 value URL encoded，可能包含鉴权信息 |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | traces 专用 OTLP HTTP endpoint，优先于通用 endpoint |

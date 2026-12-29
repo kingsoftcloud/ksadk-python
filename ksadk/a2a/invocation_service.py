@@ -7,13 +7,15 @@ protocol state only; it never creates another event log or stores DI objects.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from datetime import datetime, timezone
 
 from a2a.types import Message, StreamResponse, Task, TaskState, TaskStatusUpdateEvent
 
+from ksadk.a2a._invocation_evidence import _InvocationEvidenceMixin
 from ksadk.a2a._invocation_state import (
     A2AInvocationEventStore as A2AInvocationEventStore,
 )
@@ -25,6 +27,7 @@ from ksadk.a2a._invocation_state import (
     _ServiceCheckpoint,
     _State,
 )
+from ksadk.a2a.collaboration_evidence import managed_attempt, register_expected_output
 from ksadk.a2a.invocation_policy import A2AApprovalRequired, A2AInvocationPolicy
 from ksadk.a2a.invocation_types import (
     A2ACancelResult,
@@ -63,7 +66,7 @@ from ksadk.events.identity import stable_event_id, stable_item_id, stable_part_i
 logger = logging.getLogger(__name__)
 
 
-class A2AInvocationService:
+class A2AInvocationService(_InvocationEvidenceMixin):
     def __init__(
         self,
         *,
@@ -312,13 +315,6 @@ class A2AInvocationService:
         if prepared.route.kind != "hosted_gateway":
             raise PermissionError("A2A_HOSTED_ROUTE_REQUIRED")
 
-    async def invoke(
-        self, request: A2AInvocationRequest, *, trigger_ref: ScopeTriggerRef | None = None
-    ):
-        async with self._operation(request.handle):
-            async for event in self._invoke(request, trigger_ref=trigger_ref):
-                yield event
-
     async def _invoke(
         self, request: A2AInvocationRequest, *, trigger_ref: ScopeTriggerRef | None = None
     ):
@@ -335,9 +331,34 @@ class A2AInvocationService:
         ):
             raise ValueError("A2A_TRIGGER_REF_CONFLICT")
         previous = self._states.get(request.scope_id)
+        if previous and (previous.request != request or previous.descriptor.trigger_ref != trigger):
+            raise ValueError("A2A_INVOCATION_IDENTITY_CONFLICT")
+        descriptor = ExecutionScopeDescriptor(
+            scope_id=request.scope_id,
+            parent_scope_id=request.handle.parent_scope_id,
+            trigger_ref=trigger,
+            binding_id=request.spec.binding_id,
+            agent=PublicAgentRef(
+                id=request.spec.target_agent_id,
+                name=request.spec.local_name,
+                version_id=request.spec.expected_version_id,
+            ),
+            status="submitted",
+            started_at=float(self._clock()),
+            cancel=ScopeCancelState(capability="unknown"),
+        )
+        state = previous or _State(request=request, handle=request.handle, descriptor=descriptor)
+        self._states[request.scope_id] = state
+        with managed_attempt(request) as observation:
+            async with aclosing(self._invoke_validated(state, previous, observation)) as events:
+                async for event in events:
+                    self._observe_output(state, event, observation)
+                    yield event
+            self._finish_observed_attempt(state, observation)
+
+    async def _invoke_validated(self, state, previous, observation):
+        request = state.request
         if previous:
-            if previous.request != request or previous.descriptor.trigger_ref != trigger:
-                raise ValueError("A2A_INVOCATION_IDENTITY_CONFLICT")
             if previous.snapshot and previous.snapshot.terminal:
                 for event in await self._terminal_replay(previous):
                     yield event
@@ -347,7 +368,7 @@ class A2AInvocationService:
                 if previous.handle.platform_task_id is not None:
                     try:
                         async for event in self._recover_bound(
-                            previous, request.deadline_unix_seconds
+                            previous, request.deadline_unix_seconds, observation
                         ):
                             yield event
                     except ValueError as exc:
@@ -364,23 +385,7 @@ class A2AInvocationService:
                 return
             if previous.snapshot and previous.snapshot.terminal:
                 return
-        descriptor = ExecutionScopeDescriptor(
-            scope_id=request.scope_id,
-            parent_scope_id=request.handle.parent_scope_id,
-            trigger_ref=trigger,
-            binding_id=request.spec.binding_id,
-            agent=PublicAgentRef(
-                id=request.spec.target_agent_id,
-                name=request.spec.local_name,
-                version_id=request.spec.expected_version_id,
-            ),
-            status="submitted",
-            started_at=float(self._clock()),
-            cancel=ScopeCancelState(capability="unknown"),
-        )
-        state = previous or _State(request=request, handle=request.handle, descriptor=descriptor)
         state.active = True
-        self._states[request.scope_id] = state
         state.tokens[request.idempotency_token] = request.message_sha256
         try:
             await self._save_state(state)
@@ -417,7 +422,9 @@ class A2AInvocationService:
                     yield submitted
             if prepared.remote_task is not None:
                 # Durable receipt already bound: reconcile rather than submit twice.
-                async for event in self._recover_bound(state, request.deadline_unix_seconds):
+                async for event in self._recover_bound(
+                    state, request.deadline_unix_seconds, observation
+                ):
                     yield event
             else:
                 async for event in self._send(
@@ -425,6 +432,7 @@ class A2AInvocationService:
                     prepared,
                     request.message.to_wire(),
                     request.deadline_unix_seconds,
+                    observation,
                 ):
                     yield event
         except Exception:
@@ -626,6 +634,8 @@ class A2AInvocationService:
             if isinstance(event, ContinuationResumed):
                 state.pending_input = None
             if isinstance(event, ItemCompleted) and event.item_kind in {"message", "artifact"}:
+                if event.snapshot.parts:
+                    register_expected_output(state.handle, event.item_id)
                 for part in event.snapshot.parts:
                     if getattr(part, "content_type", None) == "text":
                         ref = A2AInvocationOutputRef(
@@ -678,7 +688,7 @@ class A2AInvocationService:
                 context_id or state.context.context_id,
             )
 
-    async def _send(self, state, prepared, message, deadline):
+    async def _send(self, state, prepared, message, deadline, observation=None):
         lease = self._checkpoint_leases.get(state.handle.scope_id)
         if lease is not None and await lease.cancel_requested():
             if not state.send_entered:
@@ -690,7 +700,7 @@ class A2AInvocationService:
                 self._snapshot(state, "cancelled")
                 await lease.clear_cancel_request()
             else:
-                delivery = await self._cancel_delivery(state, deadline)
+                delivery = await self._cancel_delivery(state, deadline, observation)
                 for event in delivery.events:
                     yield event
             return
@@ -705,10 +715,15 @@ class A2AInvocationService:
             await self._save_state(state)
             if state.descriptor.status != "working":
                 yield await self._descriptor_event(state, "working")
+            open_stream = self._space_client.open_prepared_message_stream
+            metadata = observation.metadata(message.message_id) if observation else None
+            # Older wire ports accept only the logical Message.
+            kwargs = {}
+            if metadata and "metadata" in inspect.signature(open_stream).parameters:
+                kwargs["metadata"] = metadata
+            stream_context = open_stream(prepared, message, **kwargs)
             stream = await self._timed(
-                stack.enter_async_context(
-                    self._space_client.open_prepared_message_stream(prepared, message)
-                ),
+                stack.enter_async_context(stream_context),
                 deadline,
                 "connect",
             )
@@ -719,7 +734,7 @@ class A2AInvocationService:
                 wait_started = time.perf_counter()
                 try:
                     native = await self._timed(
-                        self._next_native(state, iterator, deadline),
+                        self._next_native(state, iterator, deadline, observation),
                         deadline,
                         "first_event" if first else "idle",
                     )
@@ -741,6 +756,8 @@ class A2AInvocationService:
                     else native
                 )
                 await self._bind(state, payload, deadline)
+                if observation:
+                    observation.observe_status(payload, message.message_id)
                 if isinstance(payload, Message) and not payload.context_id:
                     normalized = Message()
                     normalized.CopyFrom(payload)
@@ -780,7 +797,7 @@ class A2AInvocationService:
                 terminal or state.descriptor.status != "input_required"
             ):
                 reconcile_started = time.perf_counter()
-                async for event in self._observe_bound(state, deadline):
+                async for event in self._observe_bound(state, deadline, observation):
                     projected_events += 1
                     yield event
                 reconcile_seconds = time.perf_counter() - reconcile_started
@@ -810,9 +827,11 @@ class A2AInvocationService:
                 reconcile_seconds * 1000,
             )
 
-    async def _cancel_delivery(self, state, deadline):
+    async def _cancel_delivery(self, state, deadline, observation=None):
         before = state.cursor
-        result = await self._cancel(state.handle, deadline_unix_seconds=deadline)
+        result = await self._cancel(
+            state.handle, deadline_unix_seconds=deadline, observation=observation
+        )
         facts = await self._event_store.list(state.handle.session_id, run_id=state.handle.run_id, scope_id=state.handle.scope_id)
         return _CancelDelivery(
             [
@@ -823,7 +842,7 @@ class A2AInvocationService:
             bool(result.snapshot and result.snapshot.terminal),
         )
 
-    async def _next_native(self, state, iterator, deadline):
+    async def _next_native(self, state, iterator, deadline, observation=None):
         lease = self._checkpoint_leases.get(state.handle.scope_id)
         if lease is None:
             return await anext(iterator)
@@ -835,7 +854,7 @@ class A2AInvocationService:
                 key = (state.handle.platform_task_id, state.handle.remote_task_id)
                 if state.cancel_checked_for != key and await lease.cancel_requested():
                     state.cancel_checked_for = key
-                    delivery = await self._cancel_delivery(state, deadline)
+                    delivery = await self._cancel_delivery(state, deadline, observation)
                     if delivery.terminal:
                         await self._stop_pending_read(state)
                     return delivery
@@ -874,17 +893,17 @@ class A2AInvocationService:
         await self._authorize(state.request, prepared.route.kind, deadline=deadline)
         return prepared
 
-    async def _observe_bound(self, state, deadline):
+    async def _observe_bound(self, state, deadline, observation=None):
         """Observe an existing task to the caller's original stopping boundary."""
         while True:
             lease = self._checkpoint_leases.get(state.handle.scope_id)
             if lease is not None and await lease.cancel_requested():
-                delivery = await self._cancel_delivery(state, deadline)
+                delivery = await self._cancel_delivery(state, deadline, observation)
                 for event in delivery.events:
                     yield event
                 if delivery.terminal:
                     return
-            async for event in self._get(state, deadline):
+            async for event in self._get(state, deadline, observation):
                 yield event
             if state.snapshot is not None and (
                 state.snapshot.terminal
@@ -896,7 +915,7 @@ class A2AInvocationService:
                 raise TimeoutError("A2A_OVERALL_TIMEOUT")
             await asyncio.sleep(min(0.1, remaining))
 
-    async def _recover_bound(self, state, deadline):
+    async def _recover_bound(self, state, deadline, observation=None):
         # Adapter dedupe protects persistence, but a new consumer still needs
         # outputs committed before its stream began. Deliver existing facts in
         # canonical order before observing new facts, without appending again.
@@ -905,19 +924,22 @@ class A2AInvocationService:
         for event in await self.replay(state.handle):
             delivered.add(event.event_id)
             yield event
-        async for event in self._observe_bound(state, deadline):
+        async for event in self._observe_bound(state, deadline, observation):
             if event.event_id not in delivered:
                 delivered.add(event.event_id)
                 yield event
         if state.snapshot is not None and state.snapshot.terminal:
             await self._terminal_replay(state)
 
-    async def _get(self, state, deadline):
+    async def _get(self, state, deadline, observation=None):
         prepared = await self._prepare_bound(state, "get_task", deadline)
         task = await self._timed(
             self._space_client.get_prepared_task(prepared), deadline, "connect"
         )
         await self._bind(state, task, deadline)
+        if observation:
+            pending = state.pending_continuation or state.request
+            observation.observe_status(task, pending.message.message_id)
 
         class Fetched:
             async def get_task(self, request):
@@ -960,11 +982,7 @@ class A2AInvocationService:
         )
         self._snapshot(state, status, error)
 
-    async def get(self, handle, *, deadline_unix_seconds=None):
-        async with self._operation(handle):
-            return await self._get_snapshot(handle, deadline_unix_seconds=deadline_unix_seconds)
-
-    async def _get_snapshot(self, handle, *, deadline_unix_seconds=None):
+    async def _get_snapshot(self, handle, *, deadline_unix_seconds=None, observation=None):
         state = self._state(handle)
         if state.snapshot and state.snapshot.terminal and not state.send_entered:
             return state.snapshot
@@ -974,11 +992,14 @@ class A2AInvocationService:
             and await lease.cancel_requested()
             and not (state.snapshot and state.snapshot.terminal)
         ):
-            await self._cancel(state.handle, deadline_unix_seconds=deadline_unix_seconds)
+            await self._cancel(
+                state.handle, deadline_unix_seconds=deadline_unix_seconds, observation=observation
+            )
             if state.snapshot and state.snapshot.terminal:
                 return state.snapshot
-        async for _ in self._get(state, deadline_unix_seconds or float(self._clock()) + 60):
-            pass
+        deadline = deadline_unix_seconds or float(self._clock()) + 60
+        async for event in self._get(state, deadline, observation):
+            self._observe_output(state, event, observation)
         return state.snapshot
 
     def _state(self, handle):
@@ -999,12 +1020,7 @@ class A2AInvocationService:
                 raise ValueError("A2A_HANDLE_CONFLICT")
         return state
 
-    async def continue_task(self, request: A2AContinuationRequest):
-        async with self._operation(request.handle):
-            async for event in self._continue_task(request):
-                yield event
-
-    async def _continue_task(self, request: A2AContinuationRequest):
+    async def _continue_task(self, request: A2AContinuationRequest, observation=None):
         state = self._state(request.handle)
         deadline = min(request.deadline_unix_seconds, state.request.deadline_unix_seconds)
         if state.active:
@@ -1022,7 +1038,7 @@ class A2AInvocationService:
                     yield event
             else:
                 async for event in self._recover_bound(
-                    state, deadline
+                    state, deadline, observation
                 ):
                     yield event
             state.pending_continuation = None
@@ -1053,33 +1069,13 @@ class A2AInvocationService:
             if prepared.remote_task != binding.remote_task:
                 raise ValueError("A2A_REMOTE_BINDING_CONFLICT")
             state.tokens[request.idempotency_token] = digest
-            async for event in self._send(state, prepared, message, deadline):
+            async for event in self._send(state, prepared, message, deadline, observation):
                 yield event
             state.pending_continuation = None
         finally:
             state.active = False
 
-    async def cancel(self, handle, *, deadline_unix_seconds=None):
-        from ksadk.a2a.invocation_checkpoint import InvocationCheckpointBusy
-
-        try:
-            async with self._operation(handle):
-                return await self._cancel(handle, deadline_unix_seconds=deadline_unix_seconds)
-        except InvocationCheckpointBusy:
-            requested = float(self._clock())
-            saved = await self._checkpoint_store.request_cancel(handle)
-            state = self._restore_state(saved)
-            return A2ACancelResult(
-                handle=state.handle,
-                outcome="already_terminal"
-                if state.snapshot and state.snapshot.terminal
-                else "cancel_requested_but_remote_unknown",
-                requested_at_unix_seconds=requested,
-                resolved_at_unix_seconds=float(self._clock()),
-                snapshot=state.snapshot,
-            )
-
-    async def _cancel(self, handle, *, deadline_unix_seconds=None):
+    async def _cancel(self, handle, *, deadline_unix_seconds=None, observation=None):
         state = self._state(handle)
         requested = float(self._clock())
         deadline = deadline_unix_seconds or requested + 60
@@ -1121,8 +1117,8 @@ class A2AInvocationService:
                     self._space_client.cancel_prepared_task(prepared), deadline, "connect"
                 )
                 if task.status.state == TaskState.TASK_STATE_CANCELED:
-                    async for _ in self._get(state, deadline):
-                        pass
+                    async for event in self._get(state, deadline, observation):
+                        self._observe_output(state, event, observation)
                     if state.snapshot and state.snapshot.status == "cancelled":
                         outcome = "remote_cancelled"
                 elif task.status.state in {
@@ -1130,8 +1126,8 @@ class A2AInvocationService:
                     TaskState.TASK_STATE_FAILED,
                     TaskState.TASK_STATE_REJECTED,
                 }:
-                    async for _ in self._get(state, deadline):
-                        pass
+                    async for event in self._get(state, deadline, observation):
+                        self._observe_output(state, event, observation)
                     outcome = "already_terminal"
             except Exception as exc:
                 if type(exc).__name__ in {"TaskNotCancelableError", "UnsupportedOperationError"}:

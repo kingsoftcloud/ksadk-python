@@ -8,6 +8,7 @@ from contextlib import aclosing
 
 from pydantic import PrivateAttr
 
+from ksadk.a2a.collaboration_evidence import waiting_attempt
 from ksadk.events.canonical import ApprovalRequest, InteractionRequested, SourceRef
 from ksadk.events.identity import stable_event_id
 
@@ -31,21 +32,22 @@ async def invoke_with_approval(service, request, *, trigger_ref):
         except A2AApprovalRequired:
             if attempt:
                 raise RuntimeError("A2A_APPROVAL_NOT_COMMITTED") from None
-            waiter = ManagedA2AApprovalWaiter(request)
-            remaining = request.deadline_unix_seconds - time.time()
-            if remaining <= 0:
-                raise TimeoutError("A2A_OVERALL_TIMEOUT") from None
-            try:
-                yield waiter.event(timestamp=time.time())
-                outcome = await asyncio.wait_for(
-                    waiter.wait(), max(0, request.deadline_unix_seconds - time.time())
-                )
-            except TimeoutError:
-                raise TimeoutError("A2A_OVERALL_TIMEOUT") from None
-            finally:
-                waiter.close()
-            if outcome != "approved":
-                raise PermissionError("A2A_APPROVAL_DENIED")
+            with waiting_attempt(service, request):
+                waiter = ManagedA2AApprovalWaiter(request)
+                remaining = request.deadline_unix_seconds - time.time()
+                if remaining <= 0:
+                    raise TimeoutError("A2A_OVERALL_TIMEOUT") from None
+                try:
+                    yield waiter.event(timestamp=time.time())
+                    outcome = await asyncio.wait_for(
+                        waiter.wait(), max(0, request.deadline_unix_seconds - time.time())
+                    )
+                except TimeoutError:
+                    raise TimeoutError("A2A_OVERALL_TIMEOUT") from None
+                finally:
+                    waiter.close()
+                if outcome != "approved":
+                    raise PermissionError("A2A_APPROVAL_DENIED")
 
 
 class ManagedA2AApprovalRequested(InteractionRequested):

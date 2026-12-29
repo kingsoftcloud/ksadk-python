@@ -740,6 +740,13 @@ def setup_tracing(
         trace.set_tracer_provider(provider)
         logger.debug("Created new TracerProvider")
 
+    from ksadk.observability.evidence_config import enabled as evidence_enabled
+
+    if evidence_enabled():
+        from ksadk.observability.multi_agent_evidence import EvidenceSpanInventory
+
+        provider.add_span_processor(EvidenceSpanInventory())
+
     # 1. InMemory Exporter (for Web UI)
     if enable_inmemory:
         exporter = InMemoryExporter(max_traces=kwargs.get("max_traces", 1000))
@@ -875,6 +882,11 @@ def _instrument_frameworks(enable_adk_instrumentation: bool) -> None:
             )
         except Exception as e:
             logger.error(f"LangChain instrumentation failed: {e}")
+
+
+def uses_routed_tracing() -> bool:
+    """Per-request destinations exclude static evidence exporters."""
+    return _routed_processor is not None
 
 
 @_serialized_setup

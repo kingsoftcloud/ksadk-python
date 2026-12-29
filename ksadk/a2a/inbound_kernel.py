@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +21,8 @@ class InboundKernelSubmission:
     session_id: str
     agent_id: str
     receipt: AgentControlReceipt
+    # Local admission proof, outside the Server request and response schemas.
+    delegation_binding: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_wire(cls, data: dict[str, Any]) -> InboundKernelSubmission:
@@ -40,8 +42,7 @@ class InboundKernelSubmission:
         return cls(session_id=session_id, agent_id=agent_id, receipt=receipt)
 
 
-def verified_inbound_message(identity: A2AIngressIdentity) -> dict[str, Any]:
-    """Extract the original Message without protobuf alias/default rewriting."""
+def _verified_send_params(identity: A2AIngressIdentity) -> dict[str, Any]:
     identity.validate()
     binding = identity.task_binding
     if binding is None or binding.operation != "send_message" or identity.verified_request_body is None:
@@ -59,25 +60,50 @@ def verified_inbound_message(identity: A2AIngressIdentity) -> dict[str, Any]:
         message = body.get("message") if isinstance(body, dict) else None
         if not isinstance(message, dict):
             raise ValueError("request has no Message")
-        return message
+        return body
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise PermissionError("verified Gateway message cannot be decoded") from exc
+
+
+def verified_inbound_message(identity: A2AIngressIdentity) -> dict[str, Any]:
+    """Extract the original Message without protobuf alias/default rewriting."""
+    return _verified_send_params(identity)["message"]
+
+
+def _verified_kernel_delegation(identity: A2AIngressIdentity, params: dict[str, Any]):
+    """Verify evidence in the original send parameters against the admitted target."""
+    from ksadk.observability.evidence_admission import verified_binding
+    from ksadk.observability.evidence_transport import CONTEXT_KEY
+
+    metadata = params.get("metadata")
+    if not isinstance(metadata, dict) or CONTEXT_KEY not in metadata:
+        return None
+    message = params["message"]
+    return verified_binding(
+        metadata[CONTEXT_KEY], agent_id=identity.target_a2a_agent_id,
+        version_id=identity.task_binding.target_version_id,
+        message_id=message.get("messageId", message.get("message_id")),
+    )
 
 
 async def submit_verified_inbound(
     client: Any, identity: A2AIngressIdentity, *, remote_task_id: str, remote_context_id: str,
     continuation: dict[str, Any] | None = None,
 ) -> InboundKernelSubmission:
-    message = verified_inbound_message(identity)
+    params = _verified_send_params(identity)
     result = await client.submit_inbound_message(
         platform_task_id=identity.task_binding.platform_task_id,
         target_version_id=identity.task_binding.target_version_id,
         remote_task_id=remote_task_id, remote_context_id=remote_context_id,
-        message=message,
+        message=params["message"],
         **({"continuation": continuation} if continuation is not None else {}),
     )
     if result.agent_id != identity.target_agent_id:
         raise PermissionError("Server admission target differs from verified Gateway target")
+    if continuation is None:
+        binding = _verified_kernel_delegation(identity, params)
+        if binding:
+            return replace(result, delegation_binding=binding)
     return result
 
 

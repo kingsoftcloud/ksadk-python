@@ -16,6 +16,7 @@ import inspect
 import logging
 import time
 from collections.abc import Mapping
+from contextlib import AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, Optional, cast
 
@@ -74,6 +75,7 @@ from ksadk.conversations.runtime_observability import (  # noqa: E402,F401
 from ksadk.runtime._runner_adapter.stream_mapping import (  # noqa: E402
     _STREAM_STOP,
     _RunnerStreamMappingMixin,
+    _conversation_trace_ref,
 )
 
 _ResumeKey = tuple[str, str, str, str, str]
@@ -122,6 +124,8 @@ class _ActiveRun:
     done: bool = False
     completion_metrics: dict[str, Any] = field(default_factory=dict)
     trace_ref: dict[str, str] = field(default_factory=dict)
+    # A borrowed context keeps the original runner mapping signature on restore.
+    conversation_span_scope: nullcontext[Any] | None = None
     # dict-chunk 退化路径:追踪已 ItemStarted 的 item key,避免重复发 Started。
     started_items: set[tuple[str, str]] = field(default_factory=set)
     # dict-chunk 退化路径:final_answer message 的 item_id,供 RunCompleted.output_refs 引用。
@@ -634,7 +638,17 @@ class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin,
         self._seq += 1
         return self._seq
 
+    def _consume_pending_cancel(self, handle: RunHandle, run: _ActiveRun) -> bool:
+        if handle.run_id not in self._pending_cancels:
+            return False
+        self._pending_cancels.discard(handle.run_id)
+        run.done = True
+        self._active_runs.pop(handle.run_id, None)
+        return True
+
     async def _stream_events(self, handle: RunHandle) -> AsyncIterator[RuntimeEvent]:
+        # A persisted handle can start a new invocation or resume with tracing disabled.
+        handle.native_ref.pop("execution_receipt", None)
         run = self._active_runs.get(handle.run_id)
         if run is None:
             run = _ActiveRun(invocation_id=handle.run_id, session_id=handle.session_id)
@@ -684,15 +698,7 @@ class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin,
                     }
                 event_handle = event_handle.model_copy(update={"run_id": authority.run_id})
 
-        def consume_pending_cancel() -> bool:
-            if handle.run_id not in self._pending_cancels:
-                return False
-            self._pending_cancels.discard(handle.run_id)
-            run.done = True
-            self._active_runs.pop(handle.run_id, None)
-            return True
-
-        if consume_pending_cancel():
+        if self._consume_pending_cancel(handle, run):
             yield self._make_run_canceled(
                 event_handle, reason=CancelResult.PENDING_CANCEL_RECORDED.value
             )
@@ -721,11 +727,40 @@ class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin,
             if existing is not None:
                 # Resuming an interaction continues the same public run.
                 started = existing
+
+        from ksadk.conversations.runtime_input import _runner_name
+        from ksadk.observability.evidence_transport import enabled
+        from ksadk.runtime._runner_adapter.evidence import observe_runtime_stream, runtime_evidence
+
+        async with AsyncExitStack() as stack:
+            evidence = None
+            if enabled():
+                # Capture before run.started, with the same identity as the runner.
+                # Never bind that identity while yielding events to the subscriber.
+                _, _, runner_scope = self._runner_context(event_handle, run)
+                with runner_scope():
+                    span = await stack.enter_async_context(
+                        _conversation_span_scope(_runner_name(self._runner))
+                    )
+                    evidence = stack.enter_context(
+                        runtime_evidence(handle, event_handle.run_id, self._runner, span)
+                    )
+                run.conversation_span_scope = nullcontext(span)
+                run.trace_ref = _conversation_trace_ref(span, getattr(evidence, "local_root", None))
+
+            stream = self._stream_started_run(handle, event_handle, run, started)
+            if evidence is not None:
+                stream = observe_runtime_stream(stream, handle=handle, run=evidence, span=span)
+            async with aclosing(stream):
+                async for event in stream:
+                    yield event
+
+    async def _stream_started_run(self, handle, event_handle, run, started):
         yield started
 
         # The Kernel may persist run.started while a cancel arrives. Until
         # run.stream is attached, cancel() can only record a pending request.
-        if consume_pending_cancel():
+        if self._consume_pending_cancel(handle, run):
             yield self._make_run_canceled(
                 event_handle, reason=CancelResult.PENDING_CANCEL_RECORDED.value
             )
@@ -802,6 +837,8 @@ class RunnerRuntimeAdapter(RunnerSessionStorageMixin, _RunnerStreamMappingMixin,
                     event_handle, run=run, metrics=run.completion_metrics
                 )
         finally:
+            if gen is not None:
+                await gen.aclose()
             run.stream = None
             run.done = True
             self._active_runs.pop(handle.run_id, None)

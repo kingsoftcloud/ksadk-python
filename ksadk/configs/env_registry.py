@@ -943,6 +943,24 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "CloudMonitor traces protocol; takes precedence over the generic protocol.",
     ),
     EnvVarSpec(
+        "KSADK_EVIDENCE_EXCLUSIVE_A2A", "tracing",
+        "Auto-detect the managed A2A caller by default. True asserts exclusive SDK routing, "
+        "false keeps partial coverage. Known evidence gaps always reduce coverage.",
+    ),
+    EnvVarSpec("KSADK_EVIDENCE_ENABLED", "tracing", "Collect collaboration events; defaults on for the managed Langfuse OTLP route, off elsewhere. Explicit false disables collection."),
+    EnvVarSpec("KSADK_EVIDENCE_SOURCE_ID", "tracing", "Trusted Langfuse connection alias; defaults to the managed Langfuse deployment URL."),
+    EnvVarSpec("KSADK_EVIDENCE_PROJECT_ID", "tracing", "Actual Langfuse project binding; managed runtimes reuse the injected OTLP resource project."),
+    EnvVarSpec("KSADK_EVIDENCE_DB", "tracing", "SQLite journal path; managed runtimes default to an isolated file under runtime state or temporary storage."),
+    EnvVarSpec("KSADK_EVIDENCE_CONTEXT_KEY", "tracing", "Shared signing key for delegation, child run receipts and authoritative rosters.", sensitive=True),
+    EnvVarSpec("KSADK_EVIDENCE_PEER_PROJECTS", "tracing", "Trusted peer Agent IDs mapped to their Langfuse project IDs for cross-project delegation."),
+    EnvVarSpec(
+        "KSADK_EVIDENCE_CAPTURE_CONTENT",
+        "tracing",
+        "On managed Langfuse routes, capture A2A delegation, reply and consumption by default. "
+        "Other routes default to off. True includes run output. False omits all evidence payloads.",
+    ),
+    EnvVarSpec("KSADK_EVIDENCE_AUTHORITATIVE_CHILD_LEDGER", "tracing", "All admissions for this target share one durable child registry.", "false"),
+    EnvVarSpec(
         "OTEL_EXPORTER_OTLP_ENDPOINT",
         "tracing",
         "Generic OTLP HTTP endpoint used to derive the traces endpoint.",

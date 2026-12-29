@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-from contextlib import asynccontextmanager, nullcontext
+import os
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from typing import Any, Mapping, Sequence
 
 from ksadk.sessions import SessionEvent
@@ -178,6 +179,61 @@ def _chat_usage_payload(usage: Mapping[str, Any] | None) -> dict[str, Any] | Non
         if completion_details:
             payload["completion_tokens_details"] = completion_details
     return payload
+
+
+@contextmanager
+def conversation_evidence(prepared, agent_id, span):
+    from ksadk.observability.multi_agent_evidence import evidence_run
+
+    with evidence_run(
+        run_id=prepared.invocation_id, session_id=prepared.session_id, agent_id=agent_id,
+        version_id=os.environ.get("KSADK_A2A_AGENT_VERSION") or None,
+        span=span, parent=None, activate=False,
+    ) as evidence:
+        try:
+            yield evidence
+        except Exception:
+            if evidence:
+                evidence.finish(status="failed")
+            raise
+
+
+def end_span_on_close(span):
+    """An async stream may finish or be closed before its consumer asks for another item."""
+    scope = ExitStack()
+    if span is not None:
+        def end():
+            try:
+                span.end()
+            except Exception:
+                pass
+        scope.callback(end)
+    return scope
+
+
+def describe_conversation_turn(
+    span, prepared, *, agent_id, user_id, runner_name, model, response_id,
+):
+    _set_conversation_span_attributes(
+        span, agent_id=agent_id, user_id=user_id, session_id=prepared.session_id,
+        invocation_id=prepared.invocation_id, runner_name=runner_name, model=model,
+        response_id=response_id,
+    )
+    _set_conversation_input_attributes(span, prepared.user_input or prepared.user_display_input)
+    _set_context_plan_attributes(span, prepared.shadow_context_plan)
+
+
+def receipt_fields(evidence):
+    return {"execution_receipt": evidence.receipt} if evidence and evidence.receipt else {}
+
+
+def response_receipt_metadata(custom_metadata, result):
+    metadata = dict(custom_metadata or {})
+    # Only an SDK-produced receipt may occupy this public field.
+    metadata.pop("execution_receipt", None)
+    if isinstance(result, Mapping) and isinstance(result.get("execution_receipt"), Mapping):
+        metadata["execution_receipt"] = result["execution_receipt"]
+    return metadata
 
 
 def _get_conversation_tracer() -> Any | None:

@@ -32,6 +32,13 @@ from ksadk.a2a.resume_store import (
     InMemoryA2AResumeStateStore,
 )
 from ksadk.events import RuntimeEvent
+from ksadk.observability.evidence_admission import (
+    child_receipt_metadata,
+    claim_task,
+    sealed_roster,
+    verified_binding,
+)
+from ksadk.observability.multi_agent_evidence import CONTEXT_KEY
 from ksadk.runtime.adapter import (
     CONVERSATION_PREPROCESSING_METADATA_KEY,
     CancelResult,
@@ -150,6 +157,7 @@ class A2ARuntimeTaskAdapter:
         # Only SDK-owned transports may supply a prepared turn or its private identity.
         context_metadata.pop(CONVERSATION_PREPROCESSING_METADATA_KEY, None)
         context_metadata.pop(TRUSTED_IDENTITY_METADATA_KEY, None)
+        envelope = context_metadata.pop(CONTEXT_KEY, None)
         tenant = self._trusted_tenant(context)
         from ksadk.sessions import resolve_session_service
 
@@ -166,6 +174,7 @@ class A2ARuntimeTaskAdapter:
             existing = await service.get_session_metadata(session_id)
             if existing is None:
                 await service.create_session(agent_id, tenant, session_id=session_id)
+        binding = claim_task(self.evidence_binding(context, envelope), task_id)
         handle = await self._adapter.start(
             StartRequest(
                 input=input_data,
@@ -177,8 +186,38 @@ class A2ARuntimeTaskAdapter:
                 metadata={**context_metadata, "invocation_id": task_id},
             )
         )
+        if binding is not None:
+            # Private handle data is persisted by the resume store, outside the
+            # runner payload and client-controlled A2A metadata.
+            handle.native_ref["_ksadk_delegation"] = binding
         self._handles_by_task_key[self._task_key(task_id, context)] = handle
         return handle
+
+    def evidence_binding(self, context, envelope):
+        if envelope is None:
+            return None
+        state = getattr(getattr(context, "call_context", None), "state", None)
+        identity = state.get("a2a_identity") if isinstance(state, Mapping) else None
+        if isinstance(identity, A2AIngressIdentity):
+            agent_id = identity.target_a2a_agent_id
+            version_id = identity.task_binding.target_version_id if identity.task_binding else None
+        else:
+            runner = getattr(getattr(self._adapter, "runtime", None), "runner", None)
+            agent_id = os.getenv("KSADK_A2A_AGENT_ID") or getattr(
+                getattr(runner, "detection_result", None), "name", None,
+            )
+            version_id = os.getenv("KSADK_A2A_AGENT_VERSION") or None
+        message_id = getattr(getattr(context, "message", None), "message_id", None)
+        return verified_binding(
+            envelope, agent_id=agent_id, version_id=version_id, message_id=message_id,
+        )
+
+    def terminal_evidence_metadata(self, handle, context):
+        message_id = getattr(getattr(context, "message", None), "message_id", None)
+        return {
+            **child_receipt_metadata(handle, message_id=message_id),
+            **sealed_roster(handle, task_id=context.task_id, message_id=message_id),
+        }
 
     async def persist_resume_state(
         self,

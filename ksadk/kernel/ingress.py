@@ -435,6 +435,7 @@ def map_a2a_task(
     content: Any,
     task_id: str | None = None,
     trusted: TrustedRuntimeContext,
+    evidence_carrier: Mapping[str, Any] | None = None,
 ) -> AgentControlCommand:
     """A2A task -> enqueue；A2A task id 保存在 correlation ref。"""
 
@@ -443,7 +444,8 @@ def map_a2a_task(
         command_type="enqueue",
         session_id=session_id,
         idempotency_key=idempotency_key,
-        payload={"content": content},
+        payload={"content": content, **({"ksadk_evidence_carrier": dict(evidence_carrier)}
+                                     if evidence_carrier is not None else {})},
         correlation_id=task_id,
     )
 

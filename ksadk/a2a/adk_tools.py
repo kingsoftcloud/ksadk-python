@@ -309,15 +309,21 @@ class ManagedADKTools:
         snapshot = service.snapshot(service.handle(request.scope_id))
         if unknown := unknown_service_outcome(service, request.scope_id):
             raise unknown
-        from ksadk.a2a.result_text import select_terminal_reply
+        from ksadk.a2a.result_text import select_terminal_item
 
-        return {
+        key, reply = select_terminal_item(snapshot.output_refs, texts, item_kinds)
+        result = {
             "ok": snapshot.status == "completed",
             "agent": spec.target_agent_id,
             "task_id": snapshot.handle.platform_task_id,
             "state": snapshot.status,
-            "reply": select_terminal_reply(snapshot.output_refs, texts, item_kinds),
+            "reply": reply,
         }
+        if key is not None and hasattr(service, "received_output"):
+            from ksadk.a2a.adk_evidence import remember_tool_output
+
+            remember_tool_output(tool_context, tool_name, result, service.received_output(*key))
+        return result
 
 
 @contextmanager
@@ -327,3 +333,38 @@ def bind_managed_adk_tools(runtime):
         yield
     finally:
         _binding.reset(token)
+
+
+def standalone_handoff_tool(
+    agent_card_url: str, *, agent_id: str, name: str, version_id: str | None = None,
+    httpx_client=None, timeout: float = 60.0, description: str | None = None,
+):
+    """Declare a fixed ADK tool calling a configured A2A endpoint directly."""
+    from google.adk.tools.tool_context import ToolContext
+
+    from ksadk.a2a.adk_evidence import remember_tool_output
+    from ksadk.a2a.langgraph import stream_a2a_agent_events
+
+    if not agent_id.strip() or not agent_card_url.strip() or not name.isidentifier():
+        raise ValueError("A2A_STANDALONE_TARGET_REQUIRED")
+
+    async def invoke(message: str, tool_context: ToolContext) -> dict:
+        output, receipts = [], []
+        async with aclosing(stream_a2a_agent_events(
+            agent_card_url, message, agent_id=agent_id, version_id=version_id,
+            call_id=tool_context.function_call_id, httpx_client=httpx_client,
+            timeout=timeout, _on_result=receipts.append,
+        )) as events:
+            async for event in events:
+                if event["type"] == "text":
+                    if event["replace"]:
+                        output.clear()
+                    output.append(event["delta"])
+        result = {"reply": "".join(output)}
+        if receipts:
+            remember_tool_output(tool_context, name, result, receipts[0])
+        return result
+
+    invoke.__name__ = name
+    invoke.__doc__ = description or "Send a message to the remote agent and return its reply."
+    return FunctionTool(invoke)

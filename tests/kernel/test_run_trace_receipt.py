@@ -33,6 +33,21 @@ def captured(monkeypatch):
     provider.shutdown()
 
 
+@pytest.fixture
+def evidence_store(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from ksadk.observability import multi_agent_evidence
+    from ksadk.observability.evidence_store import EvidenceStore
+
+    delivery = SimpleNamespace(
+        source_id="src", project_id="project", capture=None, store=EvidenceStore(tmp_path / "db")
+    )
+    monkeypatch.setenv("KSADK_EVIDENCE_ENABLED", "true")
+    monkeypatch.setattr(multi_agent_evidence, "start_evidence_delivery", lambda: delivery)
+    return delivery.store
+
+
 class ChunkRunner:
     def __init__(self, tracer):
         self.tracer = tracer
@@ -170,7 +185,11 @@ async def test_unavailable_trace_preserves_completion_without_untrusted_ref(monk
     assert event.source.metadata["keep"] == "yes"
 
 
-async def test_native_receipt_is_identical_over_sse_and_history(captured, monkeypatch):
+@pytest.mark.parametrize("capture", [False, True])
+async def test_native_receipt_is_identical_over_sse_and_history(
+    captured, monkeypatch, evidence_store, capture
+):
+    monkeypatch.setenv("KSADK_EVIDENCE_ENABLED", str(capture).lower())
     import json
 
     import httpx
@@ -245,6 +264,91 @@ async def test_native_receipt_is_identical_over_sse_and_history(captured, monkey
     assert ref["trace_id"] == f"{root.context.trace_id:032x}"
     assert ref["root_span_id"] == f"{root.context.span_id:016x}"
     assert event["Content"]["runtime_event"]["source"]["metadata"]["trace_ref"] == ref
+
+    receipt = evidence_store.receipt_for_run("src", "project", result.run_id)
+    if capture:
+        assert receipt["root_run_id"] == result.run_id
+        assert receipt["root_trace_ref"]["trace_id"] == ref["trace_id"]
+        assert receipt["root_span_id"] == ref["root_span_id"]
+    else:
+        assert receipt is None
+
+
+async def test_resume_keeps_the_public_run_root_when_a_new_span_is_created(captured, evidence_store):
+    _, exporter = captured
+    request = StartRequest(
+        input="run",
+        user_id="user",
+        session_id="s1",
+        agent_id="main",
+        metadata={"invocation_id": "public-run"},
+    )
+    # Simulate a worker stopping after run.started, before a terminal event.
+    first = RunnerRuntimeAdapter(NativeRunner(), runtime_type="ksadk")
+    handle = await first.start(request)
+    stream = first.stream(handle)
+    assert (await anext(stream)).event_type == "run.started"
+    await stream.aclose()
+    original = evidence_store.receipt_for_run("src", "project", "public-run")
+    assert original is not None
+
+    resumed = RunnerRuntimeAdapter(NativeRunner(), runtime_type="ksadk")
+    handle = await resumed.start(request)
+    handle.native_ref["execution_receipt"] = {"root_span_id": "a" * 16}
+    events = [event async for event in resumed.stream(handle)]
+    first_span, second_span = exporter.get_finished_spans()
+    assert first_span.context.trace_id != second_span.context.trace_id
+    assert handle.native_ref["execution_receipt"] == original
+    assert events[-1].source.metadata["trace_ref"] == {
+        "trace_id": f"{first_span.context.trace_id:032x}",
+        "root_span_id": f"{first_span.context.span_id:016x}",
+    }
+
+
+async def test_evidence_root_uses_business_identity_only_inside_runner(
+    captured, evidence_store, monkeypatch
+):
+    from ksadk.tracing.identity import current_trace_identity
+
+    tracer, _ = captured
+    seen = []
+    original = tracer.start_span
+
+    def start_span(*args, **kwargs):
+        seen.append(current_trace_identity())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(tracer, "start_span", start_span)
+    adapter = RunnerRuntimeAdapter(NativeRunner(), runtime_type="ksadk")
+    handle = await adapter.start(
+        StartRequest(input="run", session_id="s1", user_id="customer", agent_id="main")
+    )
+    async for _ in adapter.stream(handle):
+        assert current_trace_identity() is None
+    assert seen == [("s1", "customer")]
+
+
+async def test_nested_completion_does_not_close_root_evidence(captured, evidence_store):
+    from ksadk.observability.multi_agent_evidence import current_evidence_run
+
+    class NestedRunner(NativeRunner):
+        async def stream_canonical_events(self, data):
+            run = current_evidence_run()
+            async for event in NativeRunner(child=True).stream_canonical_events(data):
+                yield event
+            assert evidence_store.fact(run.stream_id, "finish") is None
+            async for event in super().stream_canonical_events(data):
+                yield event.model_copy(update={"event_id": "root-done", "seq": 2})
+
+    adapter = RunnerRuntimeAdapter(NestedRunner(), runtime_type="ksadk")
+    handle = await adapter.start(
+        StartRequest(input="run", user_id="user", agent_id="main", session_id="s1")
+    )
+    events = [event async for event in adapter.stream(handle)]
+    assert "trace_ref" not in events[-2].source.metadata
+    assert events[-1].source.metadata["trace_ref"]["root_span_id"] == (
+        handle.native_ref["execution_receipt"]["root_span_id"]
+    )
 
 
 async def test_interleaved_streams_keep_spans_private_to_runner_tasks(captured):

@@ -27,6 +27,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _with_a2a_business_root(run: RunRecord, execution: ActiveExecution) -> RunRecord:
+    """Keep the runtime's first local business root on the admitted private run."""
+    if run.metadata.get("source_kind") != "a2a" or "a2a_business_root" in run.metadata:
+        return run
+    receipt = execution.handle.native_ref.get("execution_receipt")
+    if not isinstance(receipt, dict) or receipt.get("root_run_id") != run.run_id:
+        return run
+    from ksadk.observability.evidence_models import ExecutionReceipt
+
+    try:
+        root = ExecutionReceipt.model_validate(receipt)
+    except ValueError:
+        return run
+    return run.model_copy(update={"a2a_business_root": {
+        **root.root_trace_ref.model_dump(), "span_id": root.root_span_id,
+    }})
+
+
 class WorkerInteractionMixin(NativeConfirmationMixin):
     async def _publish_wait_ready(self, execution, run, guard, *, managed_id=None):
         """Wire flush marker, not another interaction or terminal Run fact."""
@@ -210,6 +228,7 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
         latest = await self._store.load_run(run.run_id)
         if latest is None:
             raise InvalidCommandError("interaction run no longer exists")
+        latest = _with_a2a_business_root(latest, execution)
         if delivered:
             if latest.state is RunState.RUNNING:
                 return latest
@@ -536,6 +555,7 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
                 waiter = execution.managed_interaction_waiters.pop(record.interaction_id, None)
                 if waiter is not None:
                     waiter.close()
+            current_run = _with_a2a_business_root(current_run, execution)
             current_run = await self._store.save_run_transition(
                 current_run.model_copy(update={"state": terminal_state}),
                 expected_fence=guard.fencing_token,
