@@ -5,7 +5,10 @@ import pytest
 
 from ksadk.conversations.message_attachments import read_inline
 from ksadk.conversations.message_projection import project_session_messages
+from ksadk.runtime_context import PlatformIdentityContext
+from ksadk.server.invocation_identity import trusted_invocation_identity_headers
 from ksadk.sessions.base import SessionEvent
+from ksadk.sessions.invocation_identity import identity_native_user_id
 
 
 def event():
@@ -65,20 +68,37 @@ def test_existing_reference_keeps_the_default_message_contract():
     assert message["Attachments"] == [{
         "name": "notes.txt", "mime": "text/plain", "size": 3, "is_image": False,
         "file_uri": "ae-upload://test",
-        "url": "/agentengine/api/v1/AttachmentContent?FileUri=ae-upload%3A%2F%2Ftest&SessionId=session-1",
+        "url": (
+            "/agentengine/api/v1/AttachmentContent"
+            "?FileUri=ae-upload%3A%2F%2Ftest&SessionId=session-1"
+        ),
     }]
 
 
 @pytest.mark.asyncio
-async def test_local_http_inline_history(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "identity",
+    [
+        PlatformIdentityContext(),
+        PlatformIdentityContext(
+            identity_namespace="kscloud-iam",
+            tenant_id="tenant",
+            subject_type="user",
+            subject_id="alice",
+        ),
+    ],
+    ids=["local", "hosted"],
+)
+async def test_http_inline_history(monkeypatch, tmp_path, identity):
     from ksadk.sessions.local_service import LocalSessionService
     from tests.test_server_session_app import _ExplicitRuntimeAppFixture
 
     app = _ExplicitRuntimeAppFixture()
     service = LocalSessionService(db_path=tmp_path / "history.sqlite")
     monkeypatch.setattr(app, "resolve_session_service", lambda: service)
-    await service.create_session("agent", "user", "s")
-    await service.create_session("agent", "user", "other")
+    user_id = identity_native_user_id(identity) or "user"
+    await service.create_session("agent", user_id, "s")
+    await service.create_session("agent", user_id, "other")
     await service.append_event(
         "s",
         SessionEvent(
@@ -90,13 +110,22 @@ async def test_local_http_inline_history(monkeypatch, tmp_path):
         ),
     )
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app.app), base_url="http://ksadk.local"
+        transport=httpx.ASGITransport(app=app.app),
+        base_url="http://ksadk.local",
+        headers=trusted_invocation_identity_headers(identity),
     ) as client:
-        result = await client.post(
-            "/agentengine/api/v1/ListSessionMessages", json={"SessionId": "s"}
-        )
+        query = {"SessionId": "s"}
+        if not identity.is_empty:
+            query["AgentId"] = "agent"
+        result = await client.post("/agentengine/api/v1/ListSessionMessages", json=query)
+        assert result.status_code == 200
         att = result.json()["Data"]["Messages"][0]["Attachments"][0]
-        assert (await client.get(att["url"])).content == b"a"
+        image = await client.get(att["url"])
+        assert image.status_code == 200
+        assert image.content == b"a"
+        if not identity.is_empty:
+            other = await client.get(att["url"], headers={"X-AgentEngine-Subject-Id": "bob"})
+            assert other.status_code == 404
         assert (
             await client.get(att["url"].replace("SessionId=s", "SessionId=other"))
         ).status_code == 404
