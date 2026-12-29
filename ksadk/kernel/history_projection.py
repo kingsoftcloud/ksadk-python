@@ -133,7 +133,6 @@ async def project_inbox_inputs(
     for message_id in missing_messages:
         messages.setdefault(message_id, None)
     projected = []
-    uploads_by_run = {}
     for event in events:
         payload = _accepted_input(event, session_id)
         if payload is None:
@@ -149,12 +148,7 @@ async def project_inbox_inputs(
             projected.append(event)
             continue
         run_id = run_by_command.get(str(command.command_id))
-        uploads = command.payload.get("history_attachments")
-        if not isinstance(uploads, list):
-            uploads = []
         if run_id in existing_users:
-            if uploads:
-                uploads_by_run[run_id] = uploads
             # This admission belongs to the same pagination group as its
             # native input. Leaving it unassigned puts it on the older page,
             # where the input is absent and acceptance becomes a second user
@@ -163,15 +157,9 @@ async def project_inbox_inputs(
             continue
         projected.append({
             **event, "EventType": "user_message", "Author": "user",
-            **({"Metadata": {"attachments": uploads}} if uploads else {}),
             "InvocationId": run_id,
             "Content": {"parts": [{"text": _input_text(command.payload.get("content"))}]},
         })
-    # Only enrich the projection copy. Raw events and model context stay unchanged.
-    for i, event in enumerate(projected):
-        refs = uploads_by_run.get(event.get("InvocationId"))
-        if refs and event.get("EventType") == "user_message":
-            projected[i] = {**event, "_history_uploads": refs}
     return projected
 
 

@@ -1,10 +1,9 @@
-import hashlib
 from copy import deepcopy
 
 import httpx
 import pytest
 
-from ksadk.conversations.history_attachments import read_inline
+from ksadk.conversations.message_attachments import read_inline
 from ksadk.conversations.message_projection import project_session_messages
 from ksadk.sessions.base import SessionEvent
 
@@ -54,33 +53,20 @@ def test_inline_projection_is_compact_and_bound_to_event():
     assert "Attachments" not in project_session_messages([row], include_attachments=False)[0]
 
 
-@pytest.mark.asyncio
-async def test_verified_command_refs_only_affect_matching_message():
-    from ksadk.kernel.history_projection import project_inbox_inputs
-    from tests.kernel.test_history_projection import fixture
-
-    runtime, command, events = fixture()
-    command.payload["history_attachments"] = [
-        {
-            "part_index": 1,
-            "file_uri": "ae-upload://photo",
-            "display_name": "real.png",
-            "mime_type": "image/png",
-            "encoded_sha256": hashlib.sha256(b"YQ==").hexdigest(),
-        }
+def test_existing_reference_keeps_the_default_message_contract():
+    source = event()
+    source["Content"] = {"parts": [{"text": "question"}]}
+    source["Metadata"]["attachments"] = [
+        {"file_uri": "ae-upload://test", "display_name": "notes.txt",
+         "mime_type": "text/plain", "size_bytes": 3}
     ]
-    events.insert(1, event())
-    before = deepcopy(events)
-    projected = await project_inbox_inputs(events, runtime=runtime, session_id="session-1")
-    assert before == events
-    user, answer = project_session_messages(projected, session_id="session-1")
-    assert user["Attachments"][0]["file_uri"] == "ae-upload://photo"
-    assert user["Attachments"][0]["name"] == "real.png"
-    assert "encoded_sha256" not in str(user)
-    assert answer["Role"] == "assistant"
-    events.pop(1)
-    rows = await project_inbox_inputs(events, runtime=runtime, session_id="session-1")
-    assert project_session_messages(rows)[0]["Attachments"][0]["file_uri"] == "ae-upload://photo"
+    (message,) = project_session_messages([source], session_id="session-1")
+    assert message["Content"] == {"text": "question"}
+    assert message["Attachments"] == [{
+        "name": "notes.txt", "mime": "text/plain", "size": 3, "is_image": False,
+        "file_uri": "ae-upload://test",
+        "url": "/agentengine/api/v1/AttachmentContent?FileUri=ae-upload%3A%2F%2Ftest&SessionId=session-1",
+    }]
 
 
 @pytest.mark.asyncio

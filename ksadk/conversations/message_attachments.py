@@ -95,11 +95,6 @@ def event_attachments(event):
     metadata = [m for m in items if isinstance(m, Mapping)] if isinstance(items, list) else []
     refs = {_uri(m): m for m in metadata if _uri(m)}
     inline_meta = iter(m for m in metadata if not _uri(m))
-    uploads = {
-        m["part_index"]: m
-        for m in event.get("_history_uploads", [])
-        if isinstance(m, Mapping) and type(m.get("part_index")) is int
-    }
     result = {}
     for index, value in enumerate(_parts(event)):
         part = _obj(value)
@@ -117,15 +112,7 @@ def event_attachments(event):
             continue
         data, mime = inline
         info = {**part, **_obj(part.get("inlineData")), **next(inline_meta, {})}
-        ref = uploads.get(index)
-        if (
-            ref
-            and _uri(ref).startswith("ae-upload://")
-            and ref.get("encoded_sha256") == hashlib.sha256(data.encode("ascii")).hexdigest()
-        ):
-            att = _descriptor(_uri(ref), ref)
-        else:
-            att = _inline_descriptor(event, index, data, mime, info)
+        att = _inline_descriptor(event, index, data, mime, info)
         if att:
             result.setdefault(att["file_uri"], att)
     for uri, info in refs.items():

@@ -5,7 +5,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ksadk.conversations.a2ui_projection import project_a2ui_activities as _project_a2ui_activities
-from ksadk.conversations.history_attachments import event_attachments
+from ksadk.conversations.message_attachments import event_attachments
 from ksadk.conversations.message_projection_blocks import (
     _canonical_message_windows,
     _event_metadata,

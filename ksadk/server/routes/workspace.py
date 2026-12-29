@@ -94,7 +94,7 @@ async def attachment_content_action(
     invocation_identity: PlatformIdentityContext = Depends(resolve_trusted_invocation_identity),
 ):
     if FileUri.startswith("ae-history://"):
-        from ksadk.conversations.history_attachments import history_seq, read_inline
+        from ksadk.conversations.message_attachments import history_seq, read_inline
 
         from .models import ListSessionEventsActionRequest
         from .sessions import list_session_events_action
