@@ -300,3 +300,48 @@ def test_legacy_result_identity_never_completes_a_different_named_call():
     assert [(t["ToolCallId"], t.get("Result")) for t in tools] == [
         ("first", None), ("unrelated", 0), ("only-known-on-result", False),
     ]
+
+
+def _approval_envelope(seq, event_type, identity="review", **fields):
+    run = {"session_id": "session", "run_id": "inv-1", "event_type": event_type}
+    family = {"family": "interaction", "family_version": 1}
+    return {
+        **_event(seq, event_type, ""),
+        "SessionId": "session",
+        "Content": {"session_event": {
+            **family, **run,
+            "payload": {**run, "kind": "approval", "interaction_id": identity, **fields},
+        }},
+        "Metadata": {**family, "ksadk_session_event_envelope": True},
+    }
+
+
+@pytest.mark.parametrize(("terminal", "fields", "expected"), [
+    ("interaction.cancelled", {"reason": "user"}, "cancelled"),
+    ("interaction.resolved", {"outcome": "approved"}, "approved"),
+    ("interaction.resolved", {"outcome": "rejected"}, "denied"),
+    ("interaction.resolved", {"outcome": "cancelled"}, "cancelled"),
+])
+def test_approval_history_pairs_only_the_matching_decision(terminal, fields, expected):
+    events = [
+        _event(1, "user_message", "test"),
+        _approval_envelope(2, "interaction.requested", request={"kind": "approval"}),
+        _approval_envelope(3, terminal, **fields),
+        _approval_envelope(4, "interaction.requested", identity="pending"),
+        _event(5, "assistant_message", "done"),
+    ]
+    rows = project_session_messages(events, include_tool_events=True)
+    approvals = [tool for row in rows for tool in row.get("ToolEvents", [])]
+    assert [(tool["ApprovalRequestId"], tool["Status"]) for tool in approvals] == [
+        ("review", expected), ("pending", "paused"),
+    ]
+    assert [m["Content"]["text"] for m in rows if m["Content"]["text"]] == ["test", "done"]
+    assert all("ToolEvents" not in m for m in project_session_messages(events))
+
+
+def test_mismatched_cancellation_envelope_does_not_end_approval():
+    cancel = _approval_envelope(2, "interaction.cancelled")
+    cancel["Content"]["session_event"]["payload"]["run_id"] = "different"
+    events = [_approval_envelope(1, "interaction.requested"), cancel]
+    rows = project_session_messages(events, include_tool_events=True)
+    assert rows[0]["ToolEvents"][0]["Status"] == "paused"

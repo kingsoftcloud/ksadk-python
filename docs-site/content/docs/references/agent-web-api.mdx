@@ -244,6 +244,8 @@ Google ADK 分别判断图片与普通文件的输入能力。`capabilities.mult
 {"AgentId":"agent-example","SessionId":"session-example","Limit":50,"IncludeReasoning":false}
 ```
 
+省略 `HistoryView` 时，读取 `Data.Messages[].Content.text` 和用户消息的 `Attachments`。每个附件包含 `file_uri`、`name`、`mime`、`size`、`is_image`、`url`。使用当前会话的身份向返回的相对 `url` 发起 GET，不要拼接地址或将历史引用当作新上传凭据。兼容的服务可按需读取保留在历史事件中的内联图片和文件。原始内容已清理或权限已变更时可能无法读取。设置 `IncludeAttachments=false` 可省略附件。
+
 **返回**：SessionId：会话标识；Messages：消息数组；LatestSeqId：最新事件序号；HasMore：是否还有更早记录；NextCursor：下一页提示；HistoryEpoch、SnapshotSeqId、CursorSource：后续查询应保留的历史上下文。
 
 CursorSource、HistoryEpoch、SnapshotSeqId 应沿用上次响应，不自行生成。服务端要求重载历史时，清空旧游标后重新读取。
