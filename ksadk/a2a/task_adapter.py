@@ -213,7 +213,11 @@ class A2ARuntimeTaskAdapter:
         )
 
     def terminal_evidence_metadata(self, handle, context):
-        message_id = getattr(getattr(context, "message", None), "message_id", None)
+        # A resumed task has a new incoming Message but retains its admitted binding.
+        binding = handle.native_ref.get("_ksadk_delegation")
+        if not isinstance(binding, Mapping):
+            return {}
+        message_id = binding.get("message_id")
         return {
             **child_receipt_metadata(handle, message_id=message_id),
             **sealed_roster(handle, task_id=context.task_id, message_id=message_id),

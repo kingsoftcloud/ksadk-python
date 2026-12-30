@@ -757,7 +757,9 @@ class A2AInvocationService(_InvocationEvidenceMixin):
                 )
                 await self._bind(state, payload, deadline)
                 if observation:
-                    observation.observe_status(payload, message.message_id)
+                    # Continuations sign their own requests, but the task's receipt
+                    # and roster stay bound to the initial delegation.
+                    observation.observe_status(payload, state.request.message.message_id)
                 if isinstance(payload, Message) and not payload.context_id:
                     normalized = Message()
                     normalized.CopyFrom(payload)
@@ -938,8 +940,7 @@ class A2AInvocationService(_InvocationEvidenceMixin):
         )
         await self._bind(state, task, deadline)
         if observation:
-            pending = state.pending_continuation or state.request
-            observation.observe_status(task, pending.message.message_id)
+            observation.observe_status(task, state.request.message.message_id)
 
         class Fetched:
             async def get_task(self, request):

@@ -1,17 +1,24 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-from a2a.types import Task, TaskState
+from a2a.types import Role, Task, TaskState, TaskStatusUpdateEvent
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import TracerProvider
 
 from ksadk.a2a.collaboration_evidence import OutboundEvidence
+from ksadk.a2a.interaction_wire import approval_metadata
+from ksadk.a2a.invocation_types import A2AContinuationRequest, A2AInvocationMessage
+from ksadk.a2a.task_adapter import A2ARuntimeTaskAdapter
+from ksadk.events.canonical import ApprovalRequest
 from ksadk.observability import evidence_admission as admission
 from ksadk.observability import evidence_transport as transport
 from ksadk.observability import multi_agent_evidence as evidence
 from ksadk.observability.evidence_store import EvidenceStore
+from tests.a2a.test_invocation_service_r85 import Wire, request, service, trigger
 
 
 @pytest.fixture
@@ -67,6 +74,9 @@ def test_signed_child_receipt_projects_actual_root_and_replays_once(parties, mon
             assert not admission.child_receipt_metadata(handle, message_id="wrong-message")
             response = admission.child_receipt_metadata(handle, message_id="m")
             assert response and transport.ROSTER_KEY not in response
+            resumed = SimpleNamespace(task_id="task", message=SimpleNamespace(message_id="next"))
+            adapter = A2ARuntimeTaskAdapter(None)
+            assert adapter.terminal_evidence_metadata(handle, resumed) == response
             select("parents")
             task = Task(id="task")
             task.status.state = TaskState.TASK_STATE_COMPLETED
@@ -115,6 +125,108 @@ def test_signed_child_receipt_projects_actual_root_and_replays_once(parties, mon
         main.finish(status="completed")
         (item,) = caller.store.events(main.stream_id)[-1]["data"]["delegation_manifest"]
         assert item["child_run_ids"] == ["r-child"] and item["child_enumeration"] == "partial"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interaction", ["structured_input", "approval"])
+@pytest.mark.parametrize("source", ["stream", "get_task"])
+@pytest.mark.parametrize("sign_with_initial", [True, False], ids=["original", "wrong-message"])
+async def test_resumed_task_verifies_receipt_against_first_message(
+    parties, monkeypatch, interaction, source, sign_with_initial
+):
+    select, tracer = parties
+    initial = request()
+    target = initial.spec.target_agent_id
+    version = initial.spec.expected_version_id
+    monkeypatch.setenv(
+        "KSADK_EVIDENCE_PEER_PROJECTS", json.dumps({"main": "parents", target: "children"})
+    )
+    child = {
+        "run_id": "child-run",
+        "session_id": "child-session",
+        "agent": {"agent_id": target, "version_id": version},
+        "root_span": {
+            "source_id": "lf",
+            "project_id": "children",
+            "trace_id": "4" * 32,
+            "span_id": "5" * 16,
+        },
+    }
+    bindings = []
+
+    class ResumingWire(Wire):
+        @asynccontextmanager
+        async def open_prepared_message_stream(self, prepared, message, *, metadata):
+            select("children")
+            binding = admission.verified_binding(
+                metadata[transport.CONTEXT_KEY],
+                agent_id=target,
+                version_id=version,
+                message_id=message.message_id,
+            )
+            assert binding
+            bindings.append(binding)
+            if len(bindings) == 2:
+                signer = bindings[0] if sign_with_initial else bindings[1]
+                receipt = admission.signed_kernel_child_receipt(
+                    signer, message_id=signer["message_id"], child_run=child
+                )
+                assert transport.RECEIPT_KEY in receipt
+                terminal = TaskStatusUpdateEvent(
+                    task_id=self.task.id, context_id=self.task.context_id, status=self.task.status
+                )
+                # A terminal stream is always reconciled. Only one path may carry the proof.
+                carrier = terminal if source == "stream" else self.task
+                carrier.metadata.update(receipt)
+                self.events = [terminal]
+            select("parents")
+            async with super().open_prepared_message_stream(prepared, message) as events:
+                yield events
+
+    pending = Task(id="remote-1", context_id="context-1")
+    pending.status.state = TaskState.TASK_STATE_INPUT_REQUIRED
+    pending.status.message.message_id = "question"
+    pending.status.message.role = Role.ROLE_AGENT
+    pending.status.message.parts.add(text="Continue?")
+    answer = "continue"
+    if interaction == "approval":
+        approval = ApprovalRequest(kind="tool", detail={"name": "expert", "args": {}})
+        pending.status.message.metadata.update(approval_metadata(approval))
+        answer = "approve"
+    svc, _, wire = await service(ResumingWire(events=[pending]))
+    caller = select("parents")
+    with (
+        tracer.start_as_current_span("main") as span,
+        evidence.evidence_run(
+            run_id=initial.handle.run_id, session_id="s", agent_id="main", span=span
+        ) as run,
+    ):
+        _ = [event async for event in svc.invoke(initial, trigger_ref=trigger())]
+        assert svc.snapshot(initial.handle).status == "input_required"
+        assert (await svc.pending_input_request(initial.handle)).interaction_kind == interaction
+        followup = A2AContinuationRequest(
+            spec=initial.spec,
+            handle=svc.handle(initial.scope_id),
+            message=A2AInvocationMessage(message_id="followup", text_parts=(answer,)),
+            context=initial.context,
+            deadline_unix_seconds=initial.deadline_unix_seconds,
+            idempotency_token="followup-idem",
+        )
+        _ = [event async for event in svc.continue_task(followup)]
+        assert svc.snapshot(initial.handle).status == "completed"
+        run.finish("completed")
+
+    assert [b["message_id"] for b in bindings] == [initial.message.message_id, "followup"]
+    assert any(kind == "get" for kind, _ in wire.calls)
+    facts = caller.store.events(run.stream_id)
+    links = [e for e in facts if e["event_type"] == "a2a.child_run.linked"]
+    if not sign_with_initial:
+        assert not links
+        return
+    assert len(links) == 1
+    assert links[0]["delegation_ref"] == bindings[0]["envelope"]["context"]["delegation_ref"]
+    assert links[0]["data"]["child_run"] == child
+    assert facts[-1]["data"]["delegation_manifest"][0]["child_run_ids"] == ["child-run"]
 
 
 def test_signed_delegation_rejects_different_receiving_project(parties, monkeypatch):
