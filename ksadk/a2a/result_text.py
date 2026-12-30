@@ -11,6 +11,14 @@ def select_terminal_reply(
     snapshots: Mapping[tuple[str, str], Mapping[str, str]],
     item_kinds: Mapping[tuple[str, str], str],
 ) -> str:
+    return select_terminal_item(output_refs, snapshots, item_kinds)[1]
+
+
+def select_terminal_item(
+    output_refs: Sequence[Any],
+    snapshots: Mapping[tuple[str, str], Mapping[str, str]],
+    item_kinds: Mapping[tuple[str, str], str],
+) -> tuple[tuple[str, str] | None, str]:
     """Return one authoritative text item without flattening conversation history.
 
     Canonical output refs deliberately retain every terminal artifact/message for
@@ -42,8 +50,9 @@ def select_terminal_reply(
 
     candidates = ordered["artifact"] or ordered["message"]
     if not candidates:
-        return ""
-    return "".join(selected[candidates[-1]])
+        return None, ""
+    key = candidates[-1]
+    return key, "".join(selected[key])
 
 
 __all__ = ["select_terminal_reply"]

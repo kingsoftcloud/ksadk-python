@@ -26,6 +26,7 @@ class RunEventAuthority:
         self._guard = guard
         self._active = False
         self._used = False
+        self.managed_a2a_bootstrap = None
         self._events = event_store
         self._ledger = interaction_ledger
         self._tenant, self._agent = tenant_id, agent_instance_id
@@ -98,6 +99,7 @@ class RunEventAuthority:
 
     def register_managed_a2a(self, bootstrap):
         self._require(self.session_id, self.run_id)
+        self.managed_a2a_bootstrap = bootstrap
         if getattr(bootstrap, "scoped_cancel_available", False):
             self._managed_a2a_bootstraps[bootstrap.runtime_metadata.runtime_id] = bootstrap
 

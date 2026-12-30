@@ -108,6 +108,15 @@ def _present_message_field(value: Any, field_name: str) -> Any | None:
     return getattr(value, field_name, None)
 
 
+def _note_untracked_send():
+    # Direct Space calls bypass A2AInvocationService and have no caller attempt identity.
+    from ksadk.observability.multi_agent_evidence import current_evidence_run
+
+    run = current_evidence_run()
+    if run is not None:
+        run.incomplete_delegation(reason="untracked_a2a_call")
+
+
 class A2ASpaceClient(_SpaceClientEventMixin):
     """Discovers Space members and performs permit-authorized A2A calls."""
 
@@ -301,12 +310,15 @@ class A2ASpaceClient(_SpaceClientEventMixin):
         return self._backend
 
     @asynccontextmanager
-    async def open_prepared_message_stream(self, prepared: PreparedA2AOperation, message: Message):
+    async def open_prepared_message_stream(
+        self, prepared: PreparedA2AOperation, message: Message, *, metadata=None
+    ):
         """Guarded wire port; the invocation service owns mapping and persistence."""
         self._validate_prepared_ids(prepared)
         agent = self._agent_from_prepared(prepared)
         async with self._operation_client(agent, prepared) as (client, context):
-            yield client.send_message(SendMessageRequest(message=message), context=context)
+            request = SendMessageRequest(message=message, metadata=metadata)
+            yield client.send_message(request, context=context)
 
     async def get_prepared_task(self, prepared: PreparedA2AOperation):
         self._validate_prepared_ids(prepared)
@@ -344,6 +356,7 @@ class A2ASpaceClient(_SpaceClientEventMixin):
         return_immediately: bool = False,
         idempotency_token: str | None = None,
     ) -> A2APlatformTask:
+        _note_untracked_send()
         agent = await self._resolve_agent(agent_id)
         normalized = self._normalize_initial_message(message)
         token = idempotency_token or f"idem-{uuid.uuid4().hex}"
@@ -390,6 +403,7 @@ class A2ASpaceClient(_SpaceClientEventMixin):
         idempotency_token: str | None = None,
     ) -> A2APlatformTask:
         require_a2a_resource_id(task_id, "a2a-task-", field_name="task_id")
+        _note_untracked_send()
         normalized = self._normalize_initial_message(message)
         # Resolve the durable binding before hashing the final continuation wire
         # message. The send permit binds the hash including task/context IDs.

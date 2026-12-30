@@ -5,6 +5,7 @@ from ksadk.skills.request_connection import transient_skill_connection
 import asyncio
 import json
 import time
+from contextlib import AsyncExitStack, nullcontext
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
 from ksadk.conversations.reasoning_markup import strip_reasoning_markup
@@ -34,11 +35,12 @@ from ksadk.conversations.runtime_input import (
 from ksadk.conversations.runtime_metadata import _update_session_metadata_after_assistant_turn
 from ksadk.conversations.runtime_observability import (
     _conversation_span_scope,
+    _span_current_context,
+    conversation_evidence,
+    describe_conversation_turn,
+    receipt_fields,
     _normalize_usage_payload,
-    _set_context_plan_attributes,
-    _set_conversation_input_attributes,
     _set_conversation_output_attributes,
-    _set_conversation_span_attributes,
     _set_conversation_usage_attributes,
     _set_prompt_cache_attributes,
     _set_prompt_source_attributes,
@@ -227,19 +229,13 @@ async def invoke_conversation_once(
         trace_user_id=business_user_id(invocation_identity, user_id),
     )
     runner_name = _runner_name(runner)
-    async with _conversation_span_scope(runner_name) as span:
-        _set_conversation_span_attributes(
-            span,
-            agent_id=agent_id,
-            user_id=invocation_user_id(runtime_context),
-            session_id=prepared.session_id,
-            invocation_id=prepared.invocation_id,
-            runner_name=runner_name,
-            model=model,
-            response_id=response_id,
+    async with AsyncExitStack() as scopes:
+        span = await scopes.enter_async_context(_conversation_span_scope(runner_name))
+        evidence = scopes.enter_context(conversation_evidence(prepared, agent_id, span))
+        describe_conversation_turn(
+            span, prepared, agent_id=agent_id, user_id=invocation_user_id(runtime_context),
+            runner_name=runner_name, model=model, response_id=response_id,
         )
-        _set_conversation_input_attributes(span, prepared.user_input or prepared.user_display_input)
-        _set_context_plan_attributes(span, prepared.shadow_context_plan)
         trace_metadata = _span_feedback_metadata(span)
         _baseline_turn_start = _perf_monotonic()
         _baseline_ptl = False
@@ -260,7 +256,9 @@ async def invoke_conversation_once(
             try:
                 last_invoke_error = None
                 runtime_context.history = list(prepared.history)
-                with platform_invocation_scope(runtime_context):
+                with (platform_invocation_scope(runtime_context),
+                      evidence.activate() if evidence else nullcontext(),
+                      _span_current_context(span) if evidence else nullcontext()):
                     with tool_execution_scope(
                         session_id=prepared.session_id,
                         run_id=prepared.invocation_id,
@@ -276,6 +274,8 @@ async def invoke_conversation_once(
                         )
                 break
             except asyncio.CancelledError:
+                if evidence:
+                    evidence.finish(status="cancelled")
                 await append_run_status_event(
                     session_id=prepared.session_id,
                     author=runner_name,
@@ -471,16 +471,20 @@ async def invoke_conversation_once(
             run_mode=run_mode,
             run_trigger=run_trigger,
         )
+        if evidence:
+            evidence.finish(status="completed", output=output_text)
         result_payload: dict[str, Any] = {
+            **receipt_fields(evidence),
             **result_fields,
             "output_text": output_text,
             "model": model,
             "metadata": {
                 **trace_metadata,
+                **receipt_fields(evidence),
                 **{
                     key: value
                     for key, value in prepared.request_metadata.items()
-                    if key != "agentengine"
+                    if key not in {"agentengine", "execution_receipt"}
                 },
                 **_merge_agentengine_metadata(
                     prepared.request_metadata, result_agentengine_metadata

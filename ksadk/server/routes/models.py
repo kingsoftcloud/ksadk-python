@@ -397,7 +397,9 @@ def _run_agent_response_metadata(
     custom_metadata: Mapping[str, Any] | None,
     result: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    response_metadata = dict(custom_metadata or {})
+    from ksadk.conversations.runtime_observability import response_receipt_metadata
+
+    response_metadata = response_receipt_metadata(custom_metadata, result)
     result_metadata = result.get("metadata") if isinstance(result, Mapping) else None
     if isinstance(result_metadata, Mapping):
         agentengine_metadata = result_metadata.get("agentengine")

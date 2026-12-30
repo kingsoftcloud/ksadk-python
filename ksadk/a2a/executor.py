@@ -319,7 +319,7 @@ class A2ARuntimeExecutor(AgentExecutor):
             # Every output is already a durable, identity-bearing Task artifact.
             # A fresh status Message would introduce a third output identity for
             # the same answer. Complete the Task without copying artifact text.
-            await updater.complete()
+            await self._terminal_status(updater, TaskState.TASK_STATE_COMPLETED, context, handle)
             await self._forget_task(context, handle)
         except _InputRequired:
             # runner 请求输入:task 已停在 input-required(附 resume token),不 complete。
@@ -333,10 +333,20 @@ class A2ARuntimeExecutor(AgentExecutor):
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error("A2A task execution failed (%s)", type(exc).__name__)
-            await updater.failed(
-                message=updater.new_agent_message(parts=[Part(text="A2A task execution failed")])
+            await self._terminal_status(
+                updater, TaskState.TASK_STATE_FAILED, context, handle,
+                message=updater.new_agent_message(parts=[Part(text="A2A task execution failed")]),
             )
             await self._forget_task(context, handle)
+
+    async def _terminal_status(self, updater, state, context, handle, *, message=None):
+        read_evidence = getattr(self.task_adapter, "terminal_evidence_metadata", None)
+        metadata = None
+        if handle is not None and callable(read_evidence):
+            metadata = read_evidence(handle, context)
+            if inspect.isawaitable(metadata):
+                metadata = await metadata
+        await updater.update_status(state, message=message, metadata=metadata or None)
 
     async def _kernel_execute(self, context: RequestContext, updater: TaskUpdater) -> None:
         """kernel 路径（灰度 opt-in）：A2A task -> AgentControlCommand -> receipt。
@@ -355,12 +365,21 @@ class A2ARuntimeExecutor(AgentExecutor):
                 session_id=session_id,
                 operations=("enqueue",),
             )
+            from ksadk.observability.multi_agent_evidence import CONTEXT_KEY
+
+            wire = getattr(context, "metadata", {}) or {}
+            envelope = wire.get(CONTEXT_KEY)
+            verify = getattr(self.task_adapter, "evidence_binding", None)
+            binding = None
+            if envelope is not None and callable(verify):
+                binding = verify(context, envelope)
             command = _kernel_ingress.map_a2a_task(
                 session_id=session_id,
                 idempotency_key=task_id,
                 content={"input": context.get_user_input()},
                 task_id=task_id,
                 trusted=trusted,
+                **({"evidence_carrier": binding} if binding else {}),
             )
             receipt = await _kernel_ingress.submit_command(command, permit=trusted.permit)
             if receipt.status not in ("accepted", "duplicate"):
@@ -533,8 +552,9 @@ class A2ARuntimeExecutor(AgentExecutor):
             if isinstance(event, RunCanceled):
                 await artifacts.close()
                 if not self._cancel_was_accepted(context, handle):
-                    await updater.cancel(
-                        message=updater.new_agent_message(parts=[Part(text="Request canceled")])
+                    await self._terminal_status(
+                        updater, TaskState.TASK_STATE_CANCELED, context, handle,
+                        message=updater.new_agent_message(parts=[Part(text="Request canceled")]),
                     )
                 raise _RunCanceled()
             if isinstance(event, InteractionRequested):

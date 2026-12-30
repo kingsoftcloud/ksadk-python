@@ -4,6 +4,7 @@ from ksadk.skills.request_connection import transient_skill_connection
 
 import asyncio
 import time
+from contextlib import nullcontext
 from typing import Any, AsyncGenerator, Callable, Dict, Mapping, Optional, Sequence
 
 from ksadk.conversations.context import budget_tool_result_for_event
@@ -42,10 +43,7 @@ from ksadk.conversations.runtime_observability import (
     _extract_deferred_tool_names,
     _get_conversation_tracer,
     _normalize_usage_payload,
-    _set_context_plan_attributes,
-    _set_conversation_input_attributes,
     _set_conversation_output_attributes,
-    _set_conversation_span_attributes,
     _set_conversation_usage_attributes,
     _set_prompt_cache_attributes,
     _set_prompt_source_attributes,
@@ -53,6 +51,11 @@ from ksadk.conversations.runtime_observability import (
     _set_span_attribute,
     _span_current_context,
     _span_feedback_metadata,
+    conversation_evidence,
+    describe_conversation_turn,
+    end_span_on_close,
+    receipt_fields,
+    response_receipt_metadata,
 )
 from ksadk.conversations.runtime_payloads import CompactionPlan
 from ksadk.conversations.runtime_persistence import (
@@ -275,39 +278,24 @@ async def _iter_conversation_turn_events(
     runner_name = _runner_name(runner)
     tracer = _get_conversation_tracer()
     span = tracer.start_span(runner_name) if tracer else None
-    span_ended = False
-
-    def _finish_span() -> None:
-        nonlocal span_ended
-        if span is None or span_ended:
-            return
-        span_ended = True
-        try:
-            span.end()
-        except Exception:
-            pass
-
-    try:
-        _set_conversation_span_attributes(
-            span,
-            agent_id=agent_id,
-            user_id=invocation_user_id(runtime_context),
-            session_id=prepared.session_id,
-            invocation_id=prepared.invocation_id,
-            runner_name=runner_name,
-            model=model,
-            response_id=response_id,
+    with end_span_on_close(span) as stream_scope:
+        evidence = stream_scope.enter_context(conversation_evidence(prepared, agent_id, span))
+        receipt = receipt_fields(evidence)
+        describe_conversation_turn(
+            span, prepared, agent_id=agent_id, user_id=invocation_user_id(runtime_context),
+            runner_name=runner_name, model=model, response_id=response_id,
         )
-        _set_conversation_input_attributes(span, prepared.user_input or prepared.user_display_input)
-        _set_context_plan_attributes(span, prepared.shadow_context_plan)
         trace_metadata = _span_feedback_metadata(span)
         _baseline_turn_start = time.monotonic()
         _baseline_ptl = False
         _baseline_attempts = 0
         yield {
             "type": "started",
+            **receipt,
             "session_id": prepared.session_id,
-            "metadata": {**trace_metadata, **public_request_metadata},
+            "metadata": {
+                **trace_metadata, **response_receipt_metadata(public_request_metadata, receipt),
+            },
         }
         await append_run_status_event(
             session_id=prepared.session_id,
@@ -396,7 +384,8 @@ async def _iter_conversation_turn_events(
                         )
                         while True:
                             try:
-                                with _span_current_context(span):
+                                with (_span_current_context(span),
+                                      evidence.activate() if evidence else nullcontext()):
                                     chunk = await anext(stream)
                             except StopAsyncIteration:
                                 break
@@ -771,6 +760,8 @@ async def _iter_conversation_turn_events(
                                     )
                 break
             except asyncio.CancelledError:
+                if evidence:
+                    evidence.finish(status="cancelled")
                 await _persist_accumulated_reasoning()
                 await append_run_status_event(
                     session_id=prepared.session_id,
@@ -828,6 +819,8 @@ async def _iter_conversation_turn_events(
                             run_trigger=run_trigger,
                         )
                         await _persist_accumulated_reasoning()
+                        if evidence:
+                            evidence.finish(status="failed")
                         yield {"type": "error", "message": str(circuit_exc) or "Agent 运行失败"}
                         return
                     if checkpoint:
@@ -884,13 +877,17 @@ async def _iter_conversation_turn_events(
                     run_trigger=run_trigger,
                 )
                 await _persist_accumulated_reasoning()
+                if evidence:
+                    evidence.finish(status="failed")
                 yield {"type": "error", "message": str(exc) or "Agent 运行失败"}
                 return
 
         request_metadata_without_agentengine = {
-            key: value for key, value in prepared.request_metadata.items() if key != "agentengine"
+            key: value for key, value in prepared.request_metadata.items()
+            if key not in {"agentengine", "execution_receipt"}
         }
         assistant_metadata = {
+            **receipt,
             **trace_metadata,
             **request_metadata_without_agentengine,
             **_merge_agentengine_metadata(prepared.request_metadata, runner_agentengine_metadata),
@@ -917,7 +914,9 @@ async def _iter_conversation_turn_events(
                 run_trigger=run_trigger,
             )
             await _persist_accumulated_reasoning()
-            _finish_span()
+            if evidence:
+                evidence.finish(status="failed")
+            stream_scope.close()
             yield {
                 "type": "error",
                 "message": "Agent 运行流已结束，但没有返回最终输出。",
@@ -966,9 +965,7 @@ async def _iter_conversation_turn_events(
         )
         _set_conversation_usage_attributes(span, assistant_metadata.get("usage"))
         _set_prompt_cache_attributes(
-            span,
-            session_id=prepared.session_id,
-            plan=prepared.shadow_context_plan,
+            span, session_id=prepared.session_id, plan=prepared.shadow_context_plan,
             usage=assistant_metadata.get("usage"),
         )
         _set_prompt_source_attributes(span, getattr(prepared, "compiled_prompt", None))
@@ -980,9 +977,12 @@ async def _iter_conversation_turn_events(
             attempts=_baseline_attempts,
             turn_start_monotonic=_baseline_turn_start,
         )
-        _finish_span()
+        if evidence:
+            evidence.finish(status="completed", output=accumulated_text)
+        stream_scope.close()
         yield {
             "type": "completed",
+            **receipt,
             **result_fields,
             "output_text": accumulated_text,
             "model": model,
@@ -992,5 +992,3 @@ async def _iter_conversation_turn_events(
             "response_id": responses_response_id,
             "usage": assistant_metadata.get("usage"),
         }
-    finally:
-        _finish_span()

@@ -231,12 +231,14 @@ async def responses(
         session_service_provider=deps.resolve_session_service,
         run_mode=RUN_MODE_FOREGROUND,
     )
+    from ksadk.conversations.runtime_observability import response_receipt_metadata
+
     return build_responses_payload(
         output_text=result["output_text"],
         model=request.model,
         session_id=resolved_session_id,
         response_id=response_id,
-        metadata=custom_metadata,
+        metadata=response_receipt_metadata(custom_metadata, result),
         usage=result.get("usage") if isinstance(result.get("usage"), Mapping) else None,
         timing=result.get("timing") if isinstance(result.get("timing"), Mapping) else None,
         skill_eval_result=result.get("skill_eval_result"),

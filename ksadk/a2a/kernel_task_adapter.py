@@ -2,22 +2,32 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import asyncio
 import copy
-import httpx
 import logging
+from datetime import datetime
 
-from ksadk.a2a.identity import A2AIngressIdentity
-from ksadk.a2a.inbound_kernel import InboundKernelSubmission, ManagedKernelRequestError, submit_verified_inbound, stream_inbound_kernel_facts
+import httpx
+
 from ksadk.a2a.control_plane import A2AControlPlaneError
+from ksadk.a2a.identity import A2AIngressIdentity
+from ksadk.a2a.inbound_kernel import (
+    InboundKernelSubmission,
+    ManagedKernelRequestError,
+    stream_inbound_kernel_facts,
+    submit_verified_inbound,
+)
+from ksadk.a2a.resume_store import A2AResumeState
 from ksadk.a2a.task_adapter import A2ARuntimeTaskAdapter
 from ksadk.events.canonical import (
-    InteractionRequested, RunCanceled, SourceRef,
-    StructuredInputRequest, parse_runtime_event,
+    InteractionRequested,
+    RunCanceled,
+    RunFailed,
+    SourceRef,
+    StructuredInputRequest,
+    parse_runtime_event,
 )
-from ksadk.runtime.adapter import RunHandle, CancelResult, ResumeTarget
-from ksadk.a2a.resume_store import A2AResumeState
+from ksadk.runtime.adapter import CancelResult, ResumeTarget, RunHandle
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +141,14 @@ class ManagedKernelA2ATaskAdapter(A2ARuntimeTaskAdapter):
                            runtime_type=self._runtime_type,
                            native_ref={"a2a_context_session": context_session, "kernel_stream_after_seq": 0})
         identity = self._identity(context)
+        binding = result.delegation_binding
+        if binding:
+            # A continuation has its own command and Message. Keep the initial
+            # identities together in the private, durable protocol task handle.
+            handle.native_ref["_ksadk_kernel_delegation"] = {
+                "binding": binding, "command_id": str(result.receipt.command_id),
+                "platform_task_id": identity.task_binding.platform_task_id,
+            }
         if identity.caller_principal_type == "user":
             handle.native_ref["product_kernel_binding"] = {
                 "platform_task_id": identity.task_binding.platform_task_id,
@@ -144,6 +162,43 @@ class ManagedKernelA2ATaskAdapter(A2ARuntimeTaskAdapter):
             handle=handle, target=ResumeTarget(kind="invocation_id", id=handle.run_id), payload_kind="free_text",
         ))
         return handle
+
+    async def terminal_evidence_metadata(self, handle, context):
+        from ksadk.observability.evidence_admission import signed_kernel_child_receipt
+
+        initial = handle.native_ref.get("_ksadk_kernel_delegation")
+        if not initial:
+            return {}
+        try:
+            identity = self._identity(context)
+            binding = initial["binding"]
+            if (
+                not identity.task_binding
+                or identity.task_binding.platform_task_id != initial["platform_task_id"]
+                or identity.task_binding.target_version_id != binding["version_id"]
+                or identity.target_a2a_agent_id != binding["agent_id"]
+                or identity.target_agent_id != handle.native_ref["kernel_submission"]["AgentId"]
+            ):
+                return {}
+            run = await self._session_events.load_run(handle.run_id)
+            if (
+                not run or run.run_id != handle.run_id or run.session_id != handle.session_id
+                or run.metadata.get("source_kind") != "a2a"
+                or run.metadata.get("command_id") != initial["command_id"]
+                or not run.metadata.get("a2a_business_root")
+            ):
+                return {}
+            child_run = {
+                "run_id": run.run_id, "session_id": run.session_id,
+                "agent": {"agent_id": binding["agent_id"], "version_id": binding["version_id"]},
+                "root_span": run.metadata["a2a_business_root"],
+            }
+            return signed_kernel_child_receipt(
+                binding, message_id=binding["message_id"], child_run=child_run,
+            )
+        except Exception as exc:
+            logger.warning("A2A Kernel evidence unavailable (%s)", type(exc).__name__)
+            return {}
 
     def _handle_matches_context(self, handle, context):
         return (handle.runtime_type == self._runtime_type
@@ -256,6 +311,7 @@ class ManagedKernelA2ATaskAdapter(A2ARuntimeTaskAdapter):
     async def stream_task(self, handle):
         submission = InboundKernelSubmission.from_wire(handle.native_ref["kernel_submission"])
         terminal_seen = False
+        deferred_terminal = None
         pending = None
         async for fact in stream_inbound_kernel_facts(submission, self._session_events,
                 expected_run_id=handle.run_id, after_seq=handle.native_ref["kernel_stream_after_seq"]):
@@ -267,6 +323,13 @@ class ManagedKernelA2ATaskAdapter(A2ARuntimeTaskAdapter):
                 if event.run_id != handle.run_id:
                     raise RuntimeError("Kernel runtime fact contains a conflicting run")
                 terminal_seen |= event.event_type in {"run.completed", "run.failed", "run.canceled"}
+                # The executor closes immediately on failure/cancellation. For a
+                # signed request let the matching Kernel transition commit first.
+                if handle.native_ref.get("_ksadk_kernel_delegation") and isinstance(
+                    event, (RunFailed, RunCanceled)
+                ):
+                    deferred_terminal = event
+                    continue
                 yield event
             elif fact.family == "interaction" and fact.event_type == "interaction.requested":
                 payload = fact.payload
@@ -296,6 +359,11 @@ class ManagedKernelA2ATaskAdapter(A2ARuntimeTaskAdapter):
                 )
             elif fact.event_type == "control.run_transition":
                 state = fact.payload.get("state")
+                if deferred_terminal is not None and state in {
+                    "completed", "failed", "cancelled", "interrupted",
+                }:
+                    yield deferred_terminal
+                    deferred_terminal = None
                 if state == "waiting" and pending is None:
                     raise RuntimeError("Kernel WAITING has no projected pending interaction")
                 if state == "cancelled" and not terminal_seen:

@@ -372,6 +372,15 @@ KSADK_MCP_SERVERS='[{"name":"docs","url":"http://127.0.0.1:9000/mcp"}]'
 | `OTEL_SERVICE_NAME` | OpenTelemetry service name; also used as an agent name fallback |
 | `OTEL_RESOURCE_ATTRIBUTES` | OpenTelemetry resource attributes as comma-separated `key=value` pairs |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | generic OTLP HTTP endpoint; KsADK derives `/v1/traces` when no traces endpoint is set |
+| `KSADK_EVIDENCE_ENABLED` | Managed runtimes with a static HTTPS Langfuse OTLP route collect evidence by default. Set to `true` for a standalone deployment. |
+| `KSADK_EVIDENCE_CAPTURE_CONTENT` | Unset or blank uses deployment defaults. The managed route captures A2A instructions, replies and the tool response used by the consumer. Standalone capture defaults to off. Use `false` to omit bodies or `true` to include the final run output as well. |
+| `KSADK_EVIDENCE_EXCLUSIVE_A2A` | Unset or blank checks managed A2A calls and replies automatically. Use `true` only if the SDK sees every delegation. Use `false` to retain partial coverage. Missing events still lower coverage. |
+| `KSADK_EVIDENCE_SOURCE_ID` | Langfuse connection identifier. Required for standalone deployments. |
+| `KSADK_EVIDENCE_PROJECT_ID` | Destination Langfuse project ID. Managed runtimes can read it from the deployment. Conflicting IDs stop delivery. |
+| `KSADK_EVIDENCE_DB` | Local SQLite journal path. Required for standalone deployments. Use persistent storage for retries after instance replacement. |
+| `KSADK_EVIDENCE_CONTEXT_KEY` | Shared signing key for delegations and receipts. Inject it from a secret manager. |
+| `KSADK_EVIDENCE_PEER_PROJECTS` | For cross-project calls, configure each side with a JSON map from trusted peer agent IDs to Langfuse project IDs. |
+| `KSADK_EVIDENCE_AUTHORITATIVE_CHILD_LEDGER` | Defaults to `false`. Enable complete child inventories only if every instance of the target shares one durable admission ledger across restarts. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | generic OTLP protocol; KsADK auto HTTP exporter supports `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_HEADERS` | generic OTLP HTTP headers, comma-separated with URL-encoded values; may contain auth data |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | traces-specific OTLP HTTP endpoint; takes precedence over the generic endpoint |

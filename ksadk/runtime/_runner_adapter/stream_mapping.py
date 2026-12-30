@@ -56,12 +56,14 @@ logger = logging.getLogger(__name__)
 _STREAM_STOP = object()
 
 
-def _conversation_trace_ref(span: Any) -> dict[str, str]:
+def _conversation_trace_ref(span: Any, local_root: dict[str, str] | None = None) -> dict[str, str]:
     """Only a recording conversation span can identify a trace for this run."""
     try:
         if span is None or not span.is_recording():
             return {}
         ref = _span_feedback_metadata(span)
+        if ref and local_root is not None:
+            ref = {"trace_id": local_root["trace_id"], "root_span_id": local_root["span_id"]}
         for key, size in (("trace_id", 32), ("root_span_id", 16)):
             value = ref.get(key, "")
             if len(value) != size or int(value, 16) <= 0:
@@ -117,16 +119,8 @@ async def _pump_stream_in_one_context(
 class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
     """``_map_runner_stream`` / ``_chunk_to_event`` 的实现载体(纯移动自 runner_adapter)。"""
 
-    async def _map_runner_stream(
-        self,
-        handle: RunHandle,
-        runner_input: dict,
-        *,
-        active_run: Optional[_ActiveRun] = None,
-    ) -> AsyncIterator[RuntimeEvent]:
-        run: Optional[_ActiveRun] = active_run
-        if run is None:
-            run = self._active_runs.get(handle.run_id)  # type: ignore[attr-defined]
+    @staticmethod
+    def _runner_context(handle: RunHandle, run: Optional[_ActiveRun]):
         prepared_start = run.__dict__.get("_prepared_start") if run is not None else None
         invocation_context = (
             prepared_start.context if isinstance(prepared_start, PreparedRuntimeStart) else None
@@ -151,6 +145,19 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
             with scope, runtime_trace_scope(handle.session_id, trace_user_id):
                 yield
 
+        return prepared_start, trace_user_id, runner_scope
+
+    async def _map_runner_stream(
+        self,
+        handle: RunHandle,
+        runner_input: dict,
+        *,
+        active_run: Optional[_ActiveRun] = None,
+    ) -> AsyncIterator[RuntimeEvent]:
+        run: Optional[_ActiveRun] = active_run
+        if run is None:
+            run = self._active_runs.get(handle.run_id)  # type: ignore[attr-defined]
+        prepared_start, trace_user_id, runner_scope = self._runner_context(handle, run)
         # Scope each read, including creation of the root span and runner tasks.
         # Never leave an invocation bound while a consumer processes an event.
         events = self._runner_events(handle, runner_input, run, prepared_start, trace_user_id)
@@ -187,8 +194,12 @@ class _RunnerStreamMappingMixin(RunnerChunkMappingMixin):
         # patch 点(tests/agui/test_runtime_preprocessing.py)继续生效。
         from ksadk.runtime import runner_adapter as _runner_adapter_module
 
-        async with _runner_adapter_module._conversation_span_scope(runner_name) as span:
-            if run is not None:
+        span_scope = run.conversation_span_scope if run is not None else None
+        owns_span = span_scope is None
+        if owns_span:
+            span_scope = _runner_adapter_module._conversation_span_scope(runner_name)
+        async with span_scope as span:
+            if run is not None and owns_span:
                 run.trace_ref = _conversation_trace_ref(span)
             prepared = prepared_start if isinstance(prepared_start, PreparedRuntimeStart) else None
             _set_conversation_span_attributes(

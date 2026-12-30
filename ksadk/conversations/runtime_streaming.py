@@ -11,6 +11,7 @@ from ksadk.conversations.run_kinds import (
     RUN_MODE_FOREGROUND,
 )
 from ksadk.conversations.runtime_invocation import _response_sse
+from ksadk.conversations.runtime_observability import response_receipt_metadata
 from ksadk.conversations.runtime_payloads import (
     build_compaction_sse_event,
     build_responses_payload,
@@ -167,7 +168,12 @@ async def _stream_conversation_semantic_events(
 ) -> AsyncIterator[str]:
     async for event in events:
         event_type = event.get("type")
-        if event_type == "compaction":
+        if event_type == "started" and event.get("execution_receipt"):
+            yield _response_sse("response.ksadk.started", {
+                "session_id": event.get("session_id"),
+                "execution_receipt": event["execution_receipt"],
+            })
+        elif event_type == "compaction":
             yield build_compaction_sse_event(
                 phase=str(event.get("phase") or "start"),
                 trigger=str(event.get("trigger") or "auto"),
@@ -376,7 +382,7 @@ async def _stream_responses_semantic_events(
     """Serialize one semantic event stream into the Responses wire format."""
 
     created_at = int(time.time())
-    response_metadata = dict(custom_metadata or {})
+    response_metadata = response_receipt_metadata(custom_metadata, None)
 
     message_item_id = f"msg_{uuid.uuid4().hex[:12]}"
     reasoning_item_id = f"rs_{uuid.uuid4().hex[:12]}"
@@ -434,6 +440,13 @@ async def _stream_responses_semantic_events(
         return output_index
 
     async for event in events:
+        if event.get("execution_receipt"):
+            response_metadata["execution_receipt"] = event["execution_receipt"]
+            if lifecycle_started and event.get("type") == "started":
+                yield _response_sse("response.ksadk.started", {
+                    "session_id": event.get("session_id"),
+                    "execution_receipt": event["execution_receipt"],
+                })
         if include_agentengine_metadata:
             event_metadata = event.get("metadata")
             agentengine_metadata = (

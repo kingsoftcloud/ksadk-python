@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any, Callable, Literal, TypedDict
 
 import httpx
@@ -41,6 +42,11 @@ async def stream_a2a_agent_events(
     *,
     httpx_client: httpx.AsyncClient | None = None,
     timeout: float = 60.0,
+    agent_id: str | None = None,
+    version_id: str | None = None,
+    call_id: str | None = None,
+    attempt_id: str | None = None,
+    _on_result=None,
 ) -> AsyncIterator[A2AStreamEvent]:
     """流式调用远端 A2A agent,保留 reasoning 与正文的结构化类型。
 
@@ -66,6 +72,10 @@ async def stream_a2a_agent_events(
         message: 发给远端 agent 的用户消息。
         httpx_client: 可选复用的 ``httpx.AsyncClient``;不传则内部创建。
         timeout: httpx 请求超时秒数。
+        agent_id: 部署配置的子 Agent 身份，用于签署取证上下文。
+        version_id: 部署配置的版本，未知时留空。
+        call_id: 可传框架原生调用身份。同一业务调用重试时沿用。
+        attempt_id: 指定实际业务尝试，默认每次调用分配新身份。
 
     Yields:
         ``{"type": "thinking"|"text", "delta": str, "replace": bool}``。
@@ -75,12 +85,6 @@ async def stream_a2a_agent_events(
     own_client = httpx_client is None
     client_httpx = httpx_client or httpx.AsyncClient(timeout=timeout)
     try:
-        resolver = A2ACardResolver(httpx_client=client_httpx, base_url=_base_url(agent_card_url))
-        card = await resolver.get_agent_card()
-        client = await create_client(
-            agent=card,
-            client_config=ClientConfig(httpx_client=client_httpx, streaming=True),
-        )
         request = SendMessageRequest(
             message=Message(
                 role=Role.ROLE_USER,
@@ -88,10 +92,53 @@ async def stream_a2a_agent_events(
                 message_id=f"lg-a2a-{uuid.uuid4().hex}",
             )
         )
-        snapshots: dict[tuple[str, str], str] = {}
-        async for event in client.send_message(request, context=ClientCallContext()):
-            for stream_event in _extract_artifact_events(event, snapshots):
-                yield stream_event
+        from ksadk.a2a.collaboration_evidence import outbound_attempt
+        from ksadk.events.identity import stable_scope_id
+
+        message_id = request.message.message_id
+        with outbound_attempt(
+            call_id=call_id or message_id, attempt_id=attempt_id or message_id,
+            agent_id=agent_id, version_id=version_id,
+            scope_id=stable_scope_id("a2a", call_id or message_id, attempt_id or message_id),
+            input=[{"text": message}], fresh_message_id=message_id,
+        ) as observation:
+            resolver = A2ACardResolver(
+                httpx_client=client_httpx, base_url=_base_url(agent_card_url)
+            )
+            card = await resolver.get_agent_card()
+            client = await create_client(
+                agent=card,
+                client_config=ClientConfig(httpx_client=client_httpx, streaming=True),
+            )
+            if observation:
+                metadata = observation.metadata(message_id)
+                if metadata:
+                    request.metadata.update(metadata)
+            snapshots: dict[tuple[str, str], str] = {}
+            output = []
+            direct = False
+            responses = client.send_message(request, context=ClientCallContext())
+            async with aclosing(responses):
+                async for event in responses:
+                    if observation:
+                        which = event.WhichOneof("payload")
+                        if which:
+                            observation.observe_status(getattr(event, which), message_id)
+                        direct |= which == "message"
+                    for stream_event in _extract_artifact_events(event, snapshots):
+                        if observation and stream_event["type"] == "text":
+                            if stream_event["replace"]:
+                                output.clear()
+                            output.append(stream_event["delta"])
+                        yield stream_event
+            if observation:
+                if output:
+                    receipt = observation.received("reply", "".join(output))
+                    if receipt and _on_result:
+                        _on_result(receipt)
+                status = observation.terminal_status or ("completed" if direct else None)
+                if status:
+                    observation.delegation.finish(status)
     finally:
         if own_client:
             await client_httpx.aclose()
@@ -103,20 +150,26 @@ async def stream_a2a_agent(
     *,
     httpx_client: httpx.AsyncClient | None = None,
     timeout: float = 60.0,
+    agent_id: str | None = None,
+    version_id: str | None = None,
 ) -> AsyncIterator[str]:
     """兼容旧接口:只产出正文文本增量,reasoning 不混入最终答案。
 
     该字符串流无法表达 ``replace`` 语义。需要正确处理远端权威快照的调用方
     应使用 ``stream_a2a_agent_events`` 或 ``stream_a2a_agent_to_writer``。
     """
-    async for event in stream_a2a_agent_events(
+    events = stream_a2a_agent_events(
         agent_card_url,
         message,
         httpx_client=httpx_client,
         timeout=timeout,
-    ):
-        if event["type"] == "text":
-            yield event["delta"]
+        agent_id=agent_id,
+        version_id=version_id,
+    )
+    async with aclosing(events):
+        async for event in events:
+            if event["type"] == "text":
+                yield event["delta"]
 
 
 async def stream_a2a_agent_to_writer(
@@ -126,6 +179,8 @@ async def stream_a2a_agent_to_writer(
     writer: Callable[[A2AStreamEvent], Any] | None = None,
     httpx_client: httpx.AsyncClient | None = None,
     timeout: float = 60.0,
+    agent_id: str | None = None,
+    version_id: str | None = None,
 ) -> str:
     """将远端 typed events 写入 LangGraph custom stream,返回纯正文结果。
 
@@ -138,20 +193,24 @@ async def stream_a2a_agent_to_writer(
         writer = get_stream_writer()
 
     output: list[str] = []
-    async for event in stream_a2a_agent_events(
+    events = stream_a2a_agent_events(
         agent_card_url,
         message,
         httpx_client=httpx_client,
         timeout=timeout,
-    ):
-        write_result = writer(event)
-        if inspect.isawaitable(write_result):
-            await write_result
-        if event["type"] == "text":
-            if event["replace"]:
-                output = [event["delta"]]
-            else:
-                output.append(event["delta"])
+        agent_id=agent_id,
+        version_id=version_id,
+    )
+    async with aclosing(events):
+        async for event in events:
+            write_result = writer(event)
+            if inspect.isawaitable(write_result):
+                await write_result
+            if event["type"] == "text":
+                if event["replace"]:
+                    output = [event["delta"]]
+                else:
+                    output.append(event["delta"])
     return "".join(output)
 
 

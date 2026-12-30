@@ -713,6 +713,16 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
             if self._session_service is not None
             else nullcontext()
         )
+        binding = None
+        carrier = command.payload.get("ksadk_evidence_carrier")
+        if command.source.kind == "a2a" and isinstance(carrier, dict):
+            from ksadk.observability.evidence_admission import claim_task, verified_binding
+
+            verified = verified_binding(
+                carrier.get("envelope"), agent_id=session_agent_id, version_id=None,
+                message_id=carrier.get("message_id"),
+            )
+            binding = claim_task(verified, command.correlation_id or str(command.command_id))
         with start_session_scope:
             if callable(prepare_continuation) and continuation_metadata.get("thread_id"):
                 predecessor_id = continuation_metadata.get("continuation_run_id")
@@ -722,6 +732,8 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                     tenant_id=command.tenant_id,
                 )
             handle = await adapter.start(start_request)
+        if binding:
+            handle.native_ref["_ksadk_delegation"] = binding
         start_snapshot = (
             start_request.model_dump(mode="json")
             if adapter.runtime.runtime_type == "adk"

@@ -170,6 +170,15 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | `CLOUD_MONITOR_OTLP_TRACES_PROTOCOL` | 否 | 无 | 否 | 平台 / 开发者 | traces 专用协议，优先于通用 protocol。 |
 | `CLOUD_MONITOR_OTLP_TRACES_HEADERS` | 条件必传（与通用 headers 二选一） | 无 | 是 | 平台 | traces 专用 headers，优先于通用 headers；设置后必须包含 `Ksc-Appkey`。 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 条件必传 | 无 | 否 | 平台 / 开发者 | 通用 OTLP HTTP backend endpoint；未设置 traces 专用 endpoint 时，KsADK 会派生 `/v1/traces`。 |
+| `KSADK_EVIDENCE_ENABLED` | 选传 | 无 | 否 | 部署方 | 托管 Runtime 使用静态 HTTPS Langfuse OTLP 路由时自动开启，可用 `false` 关闭。独立部署需显式开启。 |
+| `KSADK_EVIDENCE_SOURCE_ID` | 独立部署必传 | 无 | 否 | 部署方 | 用于定位 Langfuse 连接的标识。托管运行时默认使用部署 URL。 |
+| `KSADK_EVIDENCE_PROJECT_ID` | 条件必传 | 无 | 否 | 部署方 | 当前 Runtime 的实际 Langfuse 项目。托管可读取平台的 `agentengine.langfuse_project_id` 或 `LANGFUSE_PROJECT_ID`，值冲突时停止证据投递。 |
+| `KSADK_EVIDENCE_DB` | 独立部署必传 | 无 | 否 | 部署方 | SQLite 证据日志。托管优先使用状态或会话目录，最后回退实例临时目录。跨 Pod 重建补报需要持久卷。 |
+| `KSADK_EVIDENCE_CONTEXT_KEY` | 签名关联必传 | 无 | 是 | 部署方 | 同一证据信任域共享，用于验证委派、子运行回执和子运行清单。 |
+| `KSADK_EVIDENCE_PEER_PROJECTS` | 跨项目关联必传 | 无 | 否 | 部署方 | JSON 对象，将受信成员的 Agent ID 映射到其实际 Langfuse 项目 ID。主子分别配置。 |
+| `KSADK_EVIDENCE_CAPTURE_CONTENT` | 选传 | 无 | 否 | 部署方 | 托管静态 Langfuse 路由默认采集 A2A 委派指令、子回复和消费步骤使用的工具响应。独立部署默认关闭。未设置或值为空白时使用部署默认策略。显式 `false` 关闭评测证据正文，`true` 也采集 Run 最终输出。 |
+| `KSADK_EVIDENCE_EXCLUSIVE_A2A` | 选传 | 无 | 否 | 部署方 | 未配置或留空时自动核对托管 A2A 主 Run 的委派和回复。其他入口默认 `partial`。`true` 声明全部委派和接收均经 SDK，`false` 保留 `partial`。已知缺口会降低覆盖。正文采集由 `KSADK_EVIDENCE_CAPTURE_CONTENT` 控制。 |
+| `KSADK_EVIDENCE_AUTHORITATIVE_CHILD_LEDGER` | 选传 | 无 | 否 | 部署方 | 仅在目标的全部实例和重启共用同一准入账本时开启签发完整子运行清单，默认 `false`。 |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | 否 | 无 | 否 | 平台 / 开发者 | 通用 OTLP 协议；KsADK 自动 HTTP exporter 当前支持 `http/protobuf`。 |
 | `OTEL_EXPORTER_OTLP_HEADERS` | 否 | 无 | 是 | 平台 / 开发者 | 通用 OTLP headers，逗号分隔，值按 URL encoding；可能包含 `Authorization`。 |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | 否 | 无 | 否 | 平台 / 开发者 | traces 专用 endpoint；设置后优先于通用 endpoint。 |
