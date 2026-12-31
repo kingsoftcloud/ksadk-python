@@ -24,6 +24,7 @@ def _unescape(match: re.Match) -> str:
 def safe_message(value: str) -> str:
     # Nested JSON errors often come back as quoted strings with escaped Unicode.
     text = _ESCAPED.sub(_unescape, value[:16384]).replace(r"\"", '"')
+    text = "".join(char if char.isprintable() else " " for char in text)
     return safe_diagnostic_text(" ".join(text.split()), limit=1024)
 
 
@@ -73,6 +74,15 @@ def tool_error_text(result: dict) -> str:
         text = part.get("text") if isinstance(part, dict) else part
         if isinstance(text, str) and text.strip():
             return safe_message(text)
+    # Some tools only return structuredContent. Do not log the whole payload.
+    data = result.get("structuredContent") or result.get("structured_content")
+    if isinstance(data, dict):
+        error = data.get("error")
+        for value in (data.get("message"), error):
+            if isinstance(value, dict):
+                value = value.get("message")
+            if isinstance(value, str) and value.strip():
+                return safe_message(value)
     return ""
 
 

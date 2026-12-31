@@ -125,7 +125,7 @@ def classify_mcp_error(error):
             )
         if error.response.status_code == 401:
             return "REAUTHORIZATION_REQUIRED"
-    return "MCP_TOOL_FAILED" if rpc_details(error) else "CONNECTION_FAILED"
+    return "CONNECTION_FAILED"
 
 
 @asynccontextmanager
@@ -469,8 +469,7 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy):
                                 run_id, request_key, call_digest, result
                             )
                     except Exception as error:
-                        # The exception text, payload, arguments and remote URL
-                        # may all contain credentials. Keep only protocol codes.
+                        # Leave the sanitized provider message to the outer call log.
                         code = getattr(getattr(error, "error", None), "code", None)
                         logger.warning(
                             "OAuth MCP dispatch failed phase=%s rpc=%s request_id=%s", phase,
@@ -487,12 +486,24 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy):
             if result is not None or exc.code not in {
                 "REAUTHORIZATION_REQUIRED", "INSUFFICIENT_SCOPE", "BUSINESS_PERMISSION_DENIED",
             }:
-                raise MCPToolOutcomeUnknown(
+                failure = MCPToolOutcomeUnknown(
+                    request_id=current_mcp_request_id(),
                     phase=phase,
                     rpc_code=exc.rpc_code,
                     rpc_message=exc.rpc_message,
                     rpc_data=exc.rpc_data,
-                ) from None
+                )
+                record = getattr(extension, "record_dispatch_error", None)
+                if phase == "call_tool" and failure.rpc_code is not None and callable(record):
+                    try:
+                        await record(run_id, request_key, call_digest, failure)
+                    except Exception as storage_error:
+                        # Never mask the provider failure or release its claim.
+                        logger.warning(
+                            "MCP error summary unavailable request_id=%s error=%s",
+                            failure.request_id, type(storage_error).__name__,
+                        )
+                raise failure from None
             await extension.release_declined_dispatch(run_id, request_key, call_digest)
             if exc.code == "BUSINESS_PERMISSION_DENIED" or not credential.get("_direct"):
                 raise

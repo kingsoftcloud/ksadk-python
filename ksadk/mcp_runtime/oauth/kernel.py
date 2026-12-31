@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
 
+from .._request import current_mcp_request_id
 from ._concurrency import ConcurrentReads, timed
 from .client import BrokerError, MCPToolOutcomeUnknown
 from .langgraph import MARKER, prepare_connection, require_wait_checkpoint
@@ -21,6 +22,7 @@ _SCHEMA_MIGRATION_LOCK = 0x4B5341444B4D4350  # "KSADKMCP", distinct from the bas
 SQL = """
 CREATE TABLE IF NOT EXISTS mcp_tool_dispatches (
  run_id TEXT NOT NULL, request_key TEXT NOT NULL, call_digest TEXT NOT NULL, result JSONB,
+ request_id TEXT, error_detail JSONB,
  PRIMARY KEY(run_id,request_key)
 );
 CREATE TABLE IF NOT EXISTS mcp_authorization_waits (
@@ -139,17 +141,18 @@ class MCPAuthorizationExtension:
         """Only the inserter may send. A crash after sending cannot elect a second sender."""
         async with self._connection(write=True) as conn, conn.transaction():
             claimed = await conn.fetchrow(
-                "INSERT INTO mcp_tool_dispatches (run_id, request_key, call_digest) "
-                "VALUES ($1,$2,$3) "
+                "INSERT INTO mcp_tool_dispatches (run_id, request_key, call_digest, request_id) "
+                "VALUES ($1,$2,$3,$4) "
                 "ON CONFLICT DO NOTHING RETURNING run_id",
                 run_id,
                 request_key,
                 call_digest,
+                current_mcp_request_id(),
             )
             if claimed:
                 return None
             row = await conn.fetchrow(
-                "SELECT call_digest,result FROM mcp_tool_dispatches "
+                "SELECT call_digest,result,request_id,error_detail FROM mcp_tool_dispatches "
                 "WHERE run_id=$1 AND request_key=$2",
                 run_id,
                 request_key,
@@ -157,11 +160,36 @@ class MCPAuthorizationExtension:
             if row["call_digest"] != call_digest:
                 raise BrokerError("MCP_TOOL_REPLAY_MISMATCH")
             if row["result"] is None:
+                # A diagnostic never proves that an operation can be sent again.
+                # Old rows have neither a request ID nor an error summary.
+                detail = row["error_detail"] or {}
+                if isinstance(detail, str):
+                    detail = json.loads(detail)
                 raise MCPToolOutcomeUnknown(
                     "MCP_TOOL_OUTCOME_UNKNOWN: the dispatched operation "
-                    "cannot be automatically repeated"
+                    "cannot be automatically repeated",
+                    request_id=row["request_id"],
+                    phase=detail.get("phase"),
+                    rpc_code=detail.get("rpc_code"),
+                    rpc_message=detail.get("rpc_message"),
                 )
             return json.loads(row["result"]) if isinstance(row["result"], str) else row["result"]
+
+    async def record_dispatch_error(self, run_id, request_key, call_digest, error):
+        # Only the original sender can annotate a still-unconfirmed dispatch.
+        # Never store provider data, tool arguments, credentials or tracebacks here.
+        detail = {
+            "phase": error.phase,
+            "rpc_code": error.rpc_code,
+            "rpc_message": error.rpc_message,
+        }
+        async with self._connection(write=True) as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE mcp_tool_dispatches SET error_detail=$5::jsonb "
+                "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 AND request_id=$4 "
+                "AND result IS NULL AND error_detail IS NULL",
+                run_id, request_key, call_digest, error.request_id, json.dumps(detail),
+            )
 
     async def release_declined_dispatch(self, run_id, request_key, call_digest):
         async with self._connection(write=True) as conn, conn.transaction():
@@ -190,6 +218,18 @@ class MCPAuthorizationExtension:
                 # IF NOT EXISTS alone races on PostgreSQL catalog creation across Pods.
                 await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", _SCHEMA_MIGRATION_LOCK)
                 await conn.execute(SQL)
+                # Avoid taking an exclusive table lock on every cold start.
+                columns = await conn.fetchval(
+                    "SELECT count(*) FROM pg_attribute "
+                    "WHERE attrelid='mcp_tool_dispatches'::regclass AND NOT attisdropped "
+                    "AND attname IN ('request_id', 'error_detail')"
+                )
+                if columns != 2:
+                    await conn.execute(
+                        "ALTER TABLE mcp_tool_dispatches "
+                        "ADD COLUMN IF NOT EXISTS request_id TEXT, "
+                        "ADD COLUMN IF NOT EXISTS error_detail JSONB"
+                    )
         self._schema_ready = True
 
     async def row(self, wait_id):

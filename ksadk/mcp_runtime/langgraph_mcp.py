@@ -29,8 +29,8 @@ from ksadk._mcp_compat import (
 )
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
-from ._errors import rpc_details, safe_message
-from ._request import configured_request_id, logged_call, request_headers
+from ._errors import rpc_details, safe_message, tool_error_text
+from ._request import configured_request_id, log_provider_request_id, logged_call, request_headers
 
 _DECL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 
@@ -85,6 +85,9 @@ def _display_label(config: MCPServerConfig) -> str:
 async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.0):
     from mcp import ClientSession
 
+    async def record_provider(response):
+        log_provider_request_id("mcp", response)
+
     headers = request_headers(config.headers)
     http_mod = httpx_module()
     async with http_mod.AsyncClient(
@@ -92,6 +95,7 @@ async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.
         timeout=timeout,
         follow_redirects=False,
     ) as client:
+        client.event_hooks["response"].append(record_provider)
         transport_cm = (
             sse_transport(config.url, headers=headers, http_client=client, timeout=timeout)
             if config.transport == "sse"
@@ -223,10 +227,13 @@ async def discover_api_key_mcp_tools(
                             f"MCP Error ({details['rpc_code']}): {details['rpc_message']}"
                         )
                     else:
-                        text = _format_tool_result(res)
                         if not field(res, "is_error", "isError", default=False):
-                            return text
-                        call.tool_error = f"MCP tool {_raw_name} failed: {safe_message(text)}"
+                            return _format_tool_result(res)
+                        structured = field(res, "structured_content", "structuredContent")
+                        message = tool_error_text({"structuredContent": structured})
+                        if not message:
+                            message = safe_message(_format_tool_result(res))
+                        call.tool_error = f"MCP tool {_raw_name} failed: {message}"
                 raise ToolException(f"{call.tool_error} | RequestId: {call.request_id}")
 
             tool = StructuredTool.from_function(

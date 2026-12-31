@@ -227,6 +227,35 @@ session files out of source control, artifacts, and shared copies. Hosted creden
 trusted identity, Agent, configuration version, and task binding; local authorization cannot replace them.
 
 
+## Correlate MCP requests and errors
+
+Both `call_mcp_tool` and `list_mcp_tools` take an optional `request_id`. An explicit ID
+takes precedence over `mcp_request_context`. By default the SDK generates a 32-character
+hexadecimal ID. Custom IDs may contain 1 to 128 ASCII letters, digits and underscores.
+Dots, colons and hyphens are allowed after the first character. Use opaque IDs without
+secrets or personal data. The SDK logs this ID and sends it as `X-Ksc-Request-Id` to MCP
+and the OAuth Broker. If a gateway returns a different valid ID, the SDK also logs
+`provider_request_id`.
+
+```python
+from ksadk.mcp_runtime.oauth import call_mcp_tool, mcp_request_context
+
+async def query_catalog(tool_call_id, correlation_id=None):
+    with mcp_request_context(correlation_id) as request_id:
+        result = await call_mcp_tool(
+            "catalog", "Search", {"query": "examples"}, request_key=tool_call_id
+        )
+        return request_id, result
+```
+
+Enable INFO logging for `ksadk.mcp_runtime` and search for `request_id` to find calls
+and outcomes. Keep the same `request_key` when resuming a tool call for deduplication.
+`raise_on_error=False` preserves `isError` tool results. Protocol failures still raise.
+Inspect `request_id`, `rpc_code`, `rpc_message` and the bounded, redacted `rpc_data` on
+`BrokerError` or `MCPToolOutcomeUnknown`. Verify the external effect before retrying
+an unconfirmed operation. A replay can include the original request ID and error
+summary. Older records may lack these fields.
+
 ## Local and hosted environment variables
 
 For a graph without its own saver, run `KSADK_LANGGRAPH_AUTO_CHECKPOINT=1 agentengine web .`

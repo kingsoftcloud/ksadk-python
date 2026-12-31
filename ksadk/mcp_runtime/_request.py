@@ -72,6 +72,7 @@ def log_provider_request_id(provider, response):
             provider,
             request_id,
             upstream,
+            extra={"mcp_request_id": request_id, "mcp_provider_request_id": upstream},
         )
 
 
@@ -121,6 +122,10 @@ def logged_call(server, tool, *, request_id=None, request_key=None):
             status = "failed"
             if isinstance(exc, _MCPCallError):
                 exc.request_id = exc.request_id or rid
+                if exc.request_id != rid:
+                    # A replay may have a new ID but belongs to an earlier dispatch.
+                    fields["mcp_original_request_id"] = _label(exc.request_id)
+                    labels += f" original_request_id={fields['mcp_original_request_id']}"
                 message = safe_message(str(exc))
                 fields.update(mcp_phase=exc.phase, mcp_rpc_code=exc.rpc_code)
             else:
