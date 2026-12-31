@@ -47,6 +47,7 @@ from ksadk.kernel.runtime_identity import runtime_identity
 from ksadk.kernel.store import AgentKernelStore
 from ksadk.kernel.worker import AgentKernelWorker
 from ksadk.runtime.adapter import RuntimeAdapter
+from ksadk.sessions.errors import CheckpointReadUnavailable
 from ksadk.sessions.resilience import is_transient_session_backend_failure
 
 logger = logging.getLogger(__name__)
@@ -683,7 +684,8 @@ class AgentKernelRuntime:
         """takeover 后的安全恢复：失败必须持久化收口，否则返回失败原因。
 
         返回 None 表示恢复路径已收口（含 durable interrupted 兜底），
-        可以继续消费 Inbox；返回异常表示连兜底收口都失败，由调用方决定
+        可以继续消费 Inbox。原生等待的检查点暂不可读时返回异常并保留等待，
+        其他异常表示连兜底收口都失败，由调用方决定
         隔离该 session 还是进程级 degraded。
         """
 
@@ -692,6 +694,10 @@ class AgentKernelRuntime:
                 self.config.agent_instance_id, lease, session_id=session_id
             )
             if getattr(report, "outcome", None) == "failed":
+                if getattr(report, "retry_checkpoint_read", False) is True:
+                    # Use the session backoff path. Settling now would discard
+                    # a still-valid approval before its checkpoint can be read.
+                    return CheckpointReadUnavailable("LangGraph checkpoint read unavailable")
                 raise RuntimeError(f"runtime recovery failed: {report.reason}")
             return None
         except Exception as exc:

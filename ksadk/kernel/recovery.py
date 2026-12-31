@@ -35,6 +35,7 @@ from ksadk.kernel.contracts import (
 from ksadk.kernel.errors import InvalidCommandError, StaleFenceError
 from ksadk.kernel.state import RunState, is_terminal_run
 from ksadk.kernel.store import AgentKernelStore, RunRecord, control_event
+from ksadk.sessions.errors import CheckpointReadUnavailable
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle guard
     from ksadk.runtime.executor import RuntimeExecutor
@@ -56,6 +57,7 @@ class RecoveryReport:
     reason: str | None = None
     last_seq: int | None = None
     written_events: list[RuntimeEvent] = field(default_factory=list)
+    retry_checkpoint_read: bool = False
 
 
 def is_checkpointed_native_wait(run: RunRecord | None) -> bool:
@@ -203,7 +205,7 @@ class RecoveryCoordinator:
                 def stream():  # type: ignore[no-untyped-def]
                     return stream_owner.stream(handle)
             except Exception as error:
-                return await self._decide(
+                report = await self._decide(
                     agent_instance_id,
                     activation,
                     run,
@@ -211,6 +213,14 @@ class RecoveryCoordinator:
                     reason=f"attach_failed:{type(error).__name__}",
                     guard=guard,
                 )
+                # Only a native wait can safely retry attachment without
+                # replaying an execution. Keep the fenced failure audit above.
+                report.retry_checkpoint_read = (
+                    isinstance(error, CheckpointReadUnavailable)
+                    and handle_dump.get("runtime_type") == "langgraph"
+                    and is_checkpointed_native_wait(run)
+                )
+                return report
             scoped_stream_requirement = getattr(adapter, "requires_recovery_stream", None)
             requires_stream = (
                 scoped_stream_requirement(handle)

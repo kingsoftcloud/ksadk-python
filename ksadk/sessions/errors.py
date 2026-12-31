@@ -7,6 +7,10 @@ class SessionBackendUnavailable(RuntimeError):
     """Raised when the configured session backend cannot be reached."""
 
 
+class CheckpointReadUnavailable(SessionBackendUnavailable):
+    """A transient failure while reading a persisted checkpoint before attachment."""
+
+
 class CheckpointScanRestartRequired(RuntimeError):
     """Raised when a checkpoint request must restart against one backend epoch."""
 
