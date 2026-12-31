@@ -171,7 +171,7 @@ class LocalBroker:
                         allow_loopback=True,
                     )
                 except OAuthError as exc:
-                    raise BrokerError(exc.code) from None
+                    raise BrokerError(exc.code, **exc.diagnostic) from None
                 self.data["configs"][config_id] = asdict(config)
             config = MCPConnection(**self.data["configs"][config_id])
             await self.refresh(config_id, config)
@@ -300,7 +300,7 @@ class LocalBroker:
                 except OAuthError as exc:
                     self.change(wait, "authorization_failed", exc.code)
                     self.vault.save()
-                    raise BrokerError(exc.code) from None
+                    raise BrokerError(exc.code, **exc.diagnostic) from None
                 if tx and tx["status"] == "pending" and tx.get("auth") != auth:
                     tx["status"] = "cancelled"
                 if not tx or tx["status"] != "pending":
@@ -313,7 +313,7 @@ class LocalBroker:
                     except OAuthError as exc:
                         self.change(wait, "authorization_failed", exc.code)
                         self.vault.save()
-                        raise BrokerError(exc.code) from None
+                        raise BrokerError(exc.code, **exc.diagnostic) from None
                     tx = {"wait_id": wait_id, "status": "pending", "verifier": verifier,
                           "url": url, "auth": auth}
                     self.data["transactions"][state_hash] = tx

@@ -6,11 +6,11 @@ import logging
 import re
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from ._errors import _MCPCallError, rpc_details, safe_message
+from ._errors import _MCPCallError, failure_details, safe_message
 
 logger = logging.getLogger(__name__)
 REQUEST_HEADER = "X-Ksc-Request-Id"
@@ -99,6 +99,58 @@ def _label(value):
 class CallLog:
     request_id: str
     tool_error: str | None = None
+    http_status: int | None = None
+    reason: str | None = None
+    rpc_code: int | None = None
+    replayed: bool = False
+
+
+@contextmanager
+def _span(fields):
+    """Never attach remote messages, exception text or tool arguments to a span."""
+    stack = ExitStack()
+    span = None
+    try:
+        from ksadk.tracing.setup import get_tracer
+
+        tracer = get_tracer("ksadk.mcp")
+        if tracer:
+            span = stack.enter_context(
+                tracer.start_as_current_span(
+                    "mcp.tools.list" if fields["mcp_tool"] == "tools.list" else "mcp.tool.call",
+                    attributes={
+                        "openinference.span.kind": "TOOL",
+                        "mcp.request_id": fields["mcp_request_id"],
+                    },
+                    record_exception=False,
+                    set_status_on_exception=False,
+                )
+            )
+    except Exception:
+        logger.debug("MCP tracing unavailable")
+    try:
+        yield
+    finally:
+        try:
+            if span is not None and span.is_recording():
+                from opentelemetry.trace import StatusCode
+
+                span.set_attributes(
+                    {
+                        k.replace("mcp_", "mcp.", 1): v
+                        for k, v in fields.items()
+                        if k != "mcp_request_key" and v is not None
+                    }
+                )
+                if fields.get("mcp_status") == "failed":
+                    span.set_status(StatusCode.ERROR)
+        except Exception:
+            logger.debug("MCP trace attributes unavailable")
+        finally:
+            try:
+                stack.close()
+            except Exception:
+                logger.debug("MCP trace completion unavailable")
 
 
 @contextmanager
@@ -111,7 +163,7 @@ def logged_call(server, tool, *, request_id=None, request_key=None):
 
     if request_id is None and _current.get() is None:
         request_id = _stable_request_id(request_key)
-    with mcp_request_context(request_id) as rid:
+    with mcp_request_context(request_id) as rid, ExitStack() as stack:
         call = CallLog(rid)
         start = time.monotonic()
         fields = {
@@ -124,6 +176,7 @@ def logged_call(server, tool, *, request_id=None, request_key=None):
             f"request_id={rid} server={fields['mcp_server']} tool={fields['mcp_tool']} "
             f"request_key={fields['mcp_request_key']}"
         )
+        stack.enter_context(_span(fields))
         logger.info("MCP started %s", labels, extra=fields)
         status = "completed"
         message = ""
@@ -131,6 +184,12 @@ def logged_call(server, tool, *, request_id=None, request_key=None):
             yield call
             if call.tool_error is not None:
                 status, message = "failed", call.tool_error
+                fields.update(
+                    mcp_error_code="MCP_TOOL_FAILED",
+                    mcp_phase="call_tool",
+                    mcp_reason=call.reason or "TOOL_ERROR",
+                    mcp_rpc_code=call.rpc_code,
+                )
         except GraphBubbleUp:
             status = "interrupted"
             raise
@@ -138,23 +197,42 @@ def logged_call(server, tool, *, request_id=None, request_key=None):
             status = "failed"
             if isinstance(exc, _MCPCallError):
                 exc.request_id = exc.request_id or rid
+                call.replayed = call.replayed or exc.replayed
                 if exc.request_id != rid:
                     # A replay may have a new ID but belongs to an earlier dispatch.
                     fields["mcp_original_request_id"] = _label(exc.request_id)
                     labels += f" original_request_id={fields['mcp_original_request_id']}"
                 message = safe_message(str(exc))
-                fields.update(mcp_phase=exc.phase, mcp_rpc_code=exc.rpc_code)
+                fields.update(
+                    mcp_error_code=_label(str(exc.code).split(":", 1)[0]),
+                    mcp_phase=exc.phase,
+                    mcp_rpc_code=exc.rpc_code,
+                    mcp_reason=exc.reason,
+                    mcp_http_status=exc.http_status,
+                    mcp_outcome_unknown=exc.outcome_unknown,
+                )
+                if exc.outcome_unknown:
+                    fields["mcp_retryable"] = False
             else:
                 # Local exceptions may contain authorization headers, URLs, or inputs.
-                detail = rpc_details(exc)
+                detail = failure_details(exc, call.http_status)
                 message = detail.get("rpc_message") or type(exc).__name__
-                fields["mcp_rpc_code"] = detail.get("rpc_code")
+                fields.update(
+                    mcp_rpc_code=detail.get("rpc_code"),
+                    mcp_reason=detail["reason"],
+                    mcp_http_status=detail.get("http_status"),
+                )
             raise
         except BaseException:
             status = "cancelled"
             raise
         finally:
             elapsed = round((time.monotonic() - start) * 1000, 1)
+            fields.update(mcp_status=status, mcp_duration_ms=elapsed, mcp_replayed=call.replayed)
+            fields.setdefault("mcp_http_status", call.http_status)
+            for key in ("phase", "reason", "http_status", "rpc_code", "outcome_unknown"):
+                if fields.get("mcp_" + key) is not None:
+                    labels += f" {key}={fields['mcp_' + key]}"
             logger.log(
                 logging.ERROR if status == "failed" else logging.INFO,
                 "MCP %s %s duration_ms=%.1f%s",
@@ -162,5 +240,5 @@ def logged_call(server, tool, *, request_id=None, request_key=None):
                 labels,
                 elapsed,
                 f" error={message}" if message else "",
-                extra={**fields, "mcp_status": status, "mcp_duration_ms": elapsed},
+                extra=fields,
             )

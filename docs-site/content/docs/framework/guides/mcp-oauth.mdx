@@ -218,15 +218,22 @@ client_options = {
 这个 ID 会出现在日志和发往 MCP、OAuth Broker 的 `X-Ksc-Request-Id` 请求头中，请勿使用令牌、用户标识或会话内容。
 网关可能改写请求头。若响应带回另一个有效 ID，SDK 会同时记录 `provider_request_id`。
 
+OAuth 图节点默认根据当前运行和 `request_key` 生成稳定编号，切换 worker 后仍可关联。
+缺少这两个输入中的任一个时自动生成随机编号。显式使用 `mcp_request_context()` 会为该作用域
+分配编号并覆盖默认生成逻辑，恢复时请复用显式绑定的编号。
+
+客户端支持时，业务 `tools/call` 的 `params._meta["com.ksyun.ksadk/requestId"]`
+也会携带相同编号。旧客户端保留请求头。工具参数和 JSON-RPC ID 不变，SDK 不会为了尝试
+兼容 `_meta` 而重发工具请求。
+
 ```python
-from ksadk.mcp_runtime.oauth import call_mcp_tool, mcp_request_context
+from ksadk.mcp_runtime.oauth import call_mcp_tool
 
 async def query_catalog(tool_call_id, correlation_id=None):
-    with mcp_request_context(correlation_id) as request_id:
-        result = await call_mcp_tool(
-            "catalog", "Search", {"query": "examples"}, request_key=tool_call_id
-        )
-        return request_id, result
+    return await call_mcp_tool(
+        "catalog", "Search", {"query": "examples"},
+        request_key=tool_call_id, request_id=correlation_id,
+    )
 ```
 
 在应用日志中启用 `ksadk.mcp_runtime` 的 INFO 级别，可按 `request_id` 搜索开始、完成和失败记录。
@@ -235,6 +242,15 @@ async def query_catalog(tool_call_id, correlation_id=None):
 `BrokerError` 或 `MCPToolOutcomeUnknown` 后可读取 `request_id`、`rpc_code`、`rpc_message`
 和经过脱敏、限长的 `rpc_data`。当结果尚未确认，先核对业务执行状态。
 重放时可用首次分发的 ID 和错误摘要排查，旧记录可能没有这些字段。
+
+异常还可提供 `phase`、`reason` 和 `http_status`。例如，`discovery_resource`
+表示资源元数据发现，`discovery_metadata` 表示授权服务器元数据发现。
+部分客户端会把 HTTP 503 转换成通用 RPC 错误，排查时请结合收到的 HTTP 状态及服务端消息。
+初始化通知的拒绝不会触发业务重发。只有确认本次工具请求被拒绝后，SDK 才会释放未完成的派发记录。
+
+启用 SDK 追踪后，可通过 `mcp.tool.call` 和 `mcp.request_id` 查找工具调用。
+SDK 会过滤 MCP 请求中的自动追踪字段，并在自身导出前清理底层 MCP 客户端 Span 中的错误原文。
+应用单独注册的导出器需自行配置过滤。
 
 ## 本地与托管环境变量
 

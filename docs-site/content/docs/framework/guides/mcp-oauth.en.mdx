@@ -237,15 +237,24 @@ secrets or personal data. The SDK logs this ID and sends it as `X-Ksc-Request-Id
 and the OAuth Broker. If a gateway returns a different valid ID, the SDK also logs
 `provider_request_id`.
 
+For OAuth graph calls the default ID is stable for a given run and `request_key`,
+including after a worker restart. Without both inputs, automatic IDs are random.
+An explicit `mcp_request_context()` allocates an ID for the scope and overrides
+automatic per-call derivation. Reuse the same ID when resuming an explicit scope.
+
+With compatible clients the business `tools/call` request carries the same ID in
+`params._meta["com.ksyun.ksadk/requestId"]`. Older clients retain the header.
+Neither tool arguments nor JSON-RPC IDs change. If a call fails, the SDK does
+not retry it to negotiate metadata support.
+
 ```python
-from ksadk.mcp_runtime.oauth import call_mcp_tool, mcp_request_context
+from ksadk.mcp_runtime.oauth import call_mcp_tool
 
 async def query_catalog(tool_call_id, correlation_id=None):
-    with mcp_request_context(correlation_id) as request_id:
-        result = await call_mcp_tool(
-            "catalog", "Search", {"query": "examples"}, request_key=tool_call_id
-        )
-        return request_id, result
+    return await call_mcp_tool(
+        "catalog", "Search", {"query": "examples"},
+        request_key=tool_call_id, request_id=correlation_id,
+    )
 ```
 
 Enable INFO logging for `ksadk.mcp_runtime` and search for `request_id` to find calls
@@ -255,6 +264,17 @@ Inspect `request_id`, `rpc_code`, `rpc_message` and the bounded, redacted `rpc_d
 `BrokerError` or `MCPToolOutcomeUnknown`. Verify the external effect before retrying
 an unconfirmed operation. A replay can include the original request ID and error
 summary. Older records may lack these fields.
+
+Inspect `phase`, `reason` and `http_status` where available. For example,
+`discovery_resource` and `discovery_metadata` identify different discovery steps.
+A provider HTTP 503 can produce a synthetic RPC error in the client library.
+Use the recorded HTTP status and the original provider message when available.
+A rejection during initialization cannot authorize resending a business call.
+Only a confirmed rejection of that tool request can release its pending dispatch.
+
+When SDK tracing is enabled, look for `mcp.tool.call` and `mcp.request_id`.
+The SDK filters transport trace metadata and redacts underlying MCP client spans
+before its own exporters. Independently registered exporters require their own filters.
 
 ## Local and hosted environment variables
 

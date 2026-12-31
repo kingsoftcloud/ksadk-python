@@ -169,7 +169,10 @@ class MCPAuthorizationExtension:
                     "MCP_TOOL_OUTCOME_UNKNOWN: the dispatched operation "
                     "cannot be automatically repeated",
                     request_id=row["request_id"],
-                    phase=detail.get("phase"),
+                    replayed=True,
+                    phase=detail.get("phase") or "claim_dispatch",
+                    reason=detail.get("reason"),
+                    http_status=detail.get("http_status"),
                     rpc_code=detail.get("rpc_code"),
                     rpc_message=detail.get("rpc_message"),
                 )
@@ -180,6 +183,8 @@ class MCPAuthorizationExtension:
         # Never store provider data, tool arguments, credentials or tracebacks here.
         detail = {
             "phase": error.phase,
+            "reason": error.reason,
+            "http_status": error.http_status,
             "rpc_code": error.rpc_code,
             "rpc_message": error.rpc_message,
         }
@@ -201,7 +206,9 @@ class MCPAuthorizationExtension:
                 call_digest,
             )
             if row is None:
-                raise MCPToolOutcomeUnknown(phase="release_declined_dispatch")
+                raise MCPToolOutcomeUnknown(
+                    phase="release_declined_dispatch", reason="RELEASE_UNCONFIRMED"
+                )
 
     async def finish_dispatch(self, run_id, request_key, call_digest, result):
         async with self._connection(write=True) as conn, conn.transaction():
@@ -215,7 +222,7 @@ class MCPAuthorizationExtension:
                 json.dumps(result),
             )
             if row is None:
-                raise MCPToolOutcomeUnknown(phase="save_receipt")
+                raise MCPToolOutcomeUnknown(phase="save_receipt", reason="RECEIPT_UNCONFIRMED")
 
     async def ensure_schema(self):
         async with self._connection(write=True) as conn:

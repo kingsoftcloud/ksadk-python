@@ -284,17 +284,27 @@ def _clone_span(
     *,
     attributes: dict[str, Any],
     resource: Resource | None,
+    mcp_transport: bool = False,
 ) -> ReadableSpan:
+    if mcp_transport:
+        from opentelemetry.trace import Status
+
+        # The MCP client puts remote error text in status.description and events.
+        attributes = {
+            key: value
+            for key, value in attributes.items()
+            if key in {"ksadk.session_id", "ksadk.user_id", "mcp.request_id"}
+        }
     return ReadableSpan(
-        name=span.name,
+        name="mcp.transport" if mcp_transport else span.name,
         context=span.context,
         parent=span.parent,
         resource=resource,
         attributes=attributes,
-        events=span.events,
-        links=span.links,
+        events=() if mcp_transport else span.events,
+        links=() if mcp_transport else span.links,
         kind=span.kind,
-        status=span.status,
+        status=Status(span.status.status_code) if mcp_transport else span.status,
         start_time=span.start_time,
         end_time=span.end_time,
         instrumentation_scope=getattr(span, "instrumentation_scope", None),
@@ -614,6 +624,9 @@ class _SessionIdentitySpanProcessor(SpanProcessor):
         identity = current_trace_identity()
         parent = trace.get_current_span(parent_context)
         parent_attributes = getattr(parent, "attributes", None) or {}
+        scope = getattr(getattr(span, "instrumentation_scope", None), "name", "")
+        if scope == "mcp-python-sdk" and parent_attributes.get("mcp.request_id"):
+            span.set_attribute("mcp.request_id", parent_attributes["mcp.request_id"])
         attributes = span.attributes or {}
         session_id = (
             (identity.session_id if identity else "")
@@ -640,6 +653,12 @@ class _SessionIdentitySpanProcessor(SpanProcessor):
         self._processor.on_start(span, parent_context=parent_context)
 
     def on_end(self, span):
+        # Shared by local, static OTLP, CloudMonitor and per-request routed exporters.
+        scope = getattr(getattr(span, "instrumentation_scope", None), "name", "")
+        if scope == "mcp-python-sdk":
+            span = _clone_span(
+                span, attributes=span.attributes or {}, resource=span.resource, mcp_transport=True
+            )
         attributes = span.attributes or {}
         session_id = attributes.get("ksadk.session_id")
         user_id = attributes.get("ksadk.user_id")

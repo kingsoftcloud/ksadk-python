@@ -31,8 +31,12 @@ class BrokerError(_MCPCallError):
 class MCPToolOutcomeUnknown(_MCPCallError):
     """Dispatch started, but its result was not durably confirmed."""
 
-    def __init__(self, message="MCP_TOOL_OUTCOME_UNKNOWN", **details):
+    outcome_unknown = True
+    retryable = False
+
+    def __init__(self, message="MCP_TOOL_OUTCOME_UNKNOWN", *, replayed=False, **details):
         super().__init__(message, **details)
+        self.replayed = replayed
         self.code = "MCP_TOOL_OUTCOME_UNKNOWN"
 
 
@@ -137,11 +141,12 @@ class BrokerClient:
             if operation["status"] == "pending":
                 await asyncio.sleep(0.5)
                 continue
-            result, error = None, None
+            result, error, diagnostic = None, None, {}
             try:
                 result = await self._runtime_executor.execute(operation)
             except OAuthError as exc:
                 error = exc.code
+                diagnostic = exc.diagnostic
             # Retry delivery of the same result, never the external operation.
             backoff = 0.5
             while True:
@@ -170,7 +175,7 @@ class BrokerClient:
                     # The Broker acknowledged the failed refresh and updated
                     # the grant. The caller's lookup can now request consent.
                     return
-                raise BrokerError(error)
+                raise BrokerError(error, **diagnostic)
         raise BrokerError("MCP_RUNTIME_IO_BUSY")
 
     async def ensure(self, task_id, config_id, request_key, *, subject_digest, **binding):

@@ -29,9 +29,9 @@ from ksadk._mcp_compat import (
 )
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
-from ._errors import rpc_details, safe_message, tool_error_text
-from ._request import configured_request_id, log_provider_request_id, logged_call, request_headers
-from ._wire import invoke_tool, prepare_request
+from ._errors import failure_details, rpc_details, safe_message, tool_error_text
+from ._request import configured_request_id, logged_call, request_headers
+from ._wire import Exchange, invoke_tool, session_exchange
 
 _DECL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 
@@ -86,12 +86,7 @@ def _display_label(config: MCPServerConfig) -> str:
 async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.0):
     from mcp import ClientSession
 
-    async def prepare(request):
-        prepare_request(request)
-
-    async def record_provider(response):
-        log_provider_request_id("mcp", response)
-
+    exchange = Exchange()
     headers = request_headers(config.headers)
     http_mod = httpx_module()
     async with http_mod.AsyncClient(
@@ -99,8 +94,8 @@ async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.
         timeout=timeout,
         follow_redirects=False,
     ) as client:
-        client.event_hooks["request"].append(prepare)
-        client.event_hooks["response"].append(record_provider)
+        client.event_hooks["request"].append(exchange.request)
+        client.event_hooks["response"].append(exchange.response)
         transport_cm = (
             sse_transport(config.url, headers=headers, http_client=client, timeout=timeout)
             if config.transport == "sse"
@@ -112,7 +107,9 @@ async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.
                 write,
                 read_timeout_seconds=read_timeout_seconds(timeout),
             ) as session:
+                session._ksadk_exchange = exchange
                 await session.initialize()
+                exchange.ready()
                 yield session
 
 
@@ -221,16 +218,27 @@ async def discover_api_key_mcp_tools(
                 with logged_call(
                     _cfg.name, _raw_name, request_id=configured_request_id(_cfg.headers)
                 ) as call:
+                    exchange = None
                     try:
                         async with _open_api_key_session(_cfg, timeout=_timeout) as call_session:
+                            exchange = session_exchange(call_session)
+                            if exchange:
+                                exchange.begin(_raw_name)
                             res = await invoke_tool(call_session, _raw_name, arguments)
+                            call.http_status = exchange.status if exchange else None
                     except Exception as exc:
-                        details = rpc_details(exc)
-                        if not details:
+                        details = failure_details(exc, exchange.status if exchange else None)
+                        call.http_status = details.get("http_status")
+                        call.rpc_code = details.get("rpc_code")
+                        call.reason = details["reason"]
+                        if call.rpc_code is not None:
+                            call.tool_error = (
+                                f"MCP Error ({call.rpc_code}): {details['rpc_message']}"
+                            )
+                        elif call.reason == "HTTP_STATUS" and rpc_details(exc):
+                            call.tool_error = f"MCP HTTP {call.http_status}"
+                        else:
                             raise
-                        call.tool_error = (
-                            f"MCP Error ({details['rpc_code']}): {details['rpc_message']}"
-                        )
                     else:
                         if not field(res, "is_error", "isError", default=False):
                             return _format_tool_result(res)

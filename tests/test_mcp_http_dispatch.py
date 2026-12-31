@@ -102,8 +102,13 @@ async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, noti
             with pytest.raises(BrokerError, match="BUSINESS_PERMISSION_DENIED"):
                 await call
         elif business in (503, -32603):
-            with pytest.raises(MCPToolOutcomeUnknown):
+            with pytest.raises(MCPToolOutcomeUnknown) as failure:
                 await call
+            exc = failure.value
+            assert exc.http_status == (503 if business == 503 else 200)
+            assert exc.rpc_code == (None if business == 503 else -32603)
+            assert exc.reason == ("HTTP_STATUS" if business == 503 else "RPC_ERROR")
+            assert exc.outcome_unknown and not exc.retryable
         else:
             assert (await call)["content"][0]["text"] == "ok"
 

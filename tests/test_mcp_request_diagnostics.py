@@ -189,3 +189,103 @@ async def test_broker_and_mcp_use_bound_header_without_mutating_arguments(monkey
     assert current_mcp_request_id() is None
     with pytest.raises(ValueError), mcp_request_context("unsafe\r\ninjected: value"):
         pytest.fail("header injection")
+
+
+def test_request_id_is_stable_within_one_run(monkeypatch):
+    from ksadk.mcp_runtime._request import logged_call
+
+    authority = SimpleNamespace(run_id="first")
+    monkeypatch.setattr(run_authority, "current_run_event_authority", lambda: authority)
+
+    def request(key, explicit=None):
+        with logged_call("demo", "Read", request_key=key, request_id=explicit) as call:
+            return call.request_id
+
+    original = request("one")
+    assert original == request("one") != request("two")
+    authority.run_id = "second"
+    assert original != request("one")
+    with mcp_request_context("bound"):
+        assert request("one") == "bound"
+        assert request("one", "explicit") == "explicit"
+
+
+async def test_metadata_support_checked_before_sending():
+    from ksadk.mcp_runtime._wire import invoke_tool
+
+    sent = []
+
+    async def legacy(name, arguments):
+        sent.append(name)
+
+    async def modern(name, arguments, *, meta=None):
+        sent.append(meta)
+        raise TypeError("after sending")
+
+    with mcp_request_context("example"):
+        await invoke_tool(SimpleNamespace(call_tool=legacy), "Read", {})
+        with pytest.raises(TypeError, match="after sending"):
+            await invoke_tool(SimpleNamespace(call_tool=modern), "Read", {})
+    assert sent == ["Read", {"com.ksyun.ksadk/requestId": "example"}]
+
+
+@pytest.mark.parametrize("resource", [True, False])
+@pytest.mark.parametrize("outcome", ["TIMEOUT", "INVALID_JSON", "HTTP_STATUS"])
+async def test_discovery_diagnostics_keep_original_code(resource, outcome):
+    from ksadk.mcp_runtime.oauth.local.protocol import MCPConnection, OAuthError, OAuthProtocol
+
+    url = "https://resource.example/mcp"
+    issuer = "https://issuer.example"
+    config = MCPConnection(
+        id="demo", resource=url, issuer=issuer, redirect_uri="https://client.example/callback"
+    )
+
+    def provider(request):
+        if str(request.url) == url:
+            return httpx.Response(401)
+        if resource == (request.url.host == "resource.example"):
+            if outcome == "TIMEOUT":
+                raise httpx.ReadTimeout("private")
+            if outcome == "INVALID_JSON":
+                return httpx.Response(502, text="private")
+            return httpx.Response(503, json={"error": "private"})
+        return httpx.Response(200, json={"resource": url, "authorization_servers": [issuer]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+        with pytest.raises(OAuthError) as error:
+            await OAuthProtocol(client).metadata(config)
+    exc = error.value
+    expected = (
+        "OAUTH_RESOURCE_MISMATCH"
+        if resource and outcome == "HTTP_STATUS"
+        else "OAUTH_DISCOVERY_FAILED"
+    )
+    assert exc.code == expected
+    assert exc.reason == outcome
+    assert exc.phase == ("discovery_resource" if resource else "discovery_metadata")
+    assert exc.http_status == {"TIMEOUT": None, "INVALID_JSON": 502, "HTTP_STATUS": 503}[outcome]
+    assert "private" not in str(exc)
+
+
+def test_mcp_transport_span_drops_provider_text_before_sdk_export():
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from opentelemetry.trace import Status, StatusCode
+
+    from ksadk.tracing.setup import _register_span_processor
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    _register_span_processor(provider, SimpleSpanProcessor(exporter))
+    try:
+        tracer = provider.get_tracer("mcp-python-sdk")
+        with tracer.start_as_current_span("MCP send tools/call Read") as span:
+            span.set_status(Status(StatusCode.ERROR, "private"))
+            span.set_attribute("unexpected", "private")
+            span.add_event("private")
+        (record,) = exporter.get_finished_spans()
+        assert record.status.status_code == StatusCode.ERROR
+        assert "private" not in record.to_json()
+    finally:
+        provider.shutdown()
