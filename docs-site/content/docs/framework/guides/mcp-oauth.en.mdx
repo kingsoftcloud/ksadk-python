@@ -276,6 +276,29 @@ When SDK tracing is enabled, look for `mcp.tool.call` and `mcp.request_id`.
 The SDK filters transport trace metadata and redacts underlying MCP client spans
 before its own exporters. Independently registered exporters require their own filters.
 
+### Safe error details
+
+For a downstream error, search for `mcp.downstream_error` and the request ID.
+The log line and the failed tool's `langfuse.observation.output` carry the same
+sanitized JSON. The status message uses its `message` field. When present,
+`tool_error_code` identifies the provider's business error and `rpc_code` identifies
+a protocol error. A replay does not generate a second downstream failure.
+
+The SDK limits the summary to 512 UTF-8 bytes and the JSON event to 8 KiB.
+`redacted` indicates masking and `truncated` indicates display limits. For a matched
+HTTP error the SDK inspects at most 64 KiB of uncompressed text or JSON. Additional
+reads are limited to 250 ms. It skips SSE streams, HTML and binary bodies.
+`capture` distinguishes complete, empty, partial and unavailable previews.
+A missing preview never authorizes another execution.
+
+The SDK masks common credentials, email addresses, phone numbers, identity numbers
+and recognized sensitive arguments, including echoes. This cannot identify every
+private business value. Keep sensitive details out of provider messages. Existing
+error summaries are filtered again when read. Original tool results, including
+`isError` responses returned to a model or stored in a checkpoint, remain unchanged.
+Configure HTTP exporter credentials separately for each target. CloudMonitor and
+routed exporters do not inherit generic OTLP credentials or follow redirects.
+
 ## Local and hosted environment variables
 
 For a graph without its own saver, run `KSADK_LANGGRAPH_AUTO_CHECKPOINT=1 agentengine web .`

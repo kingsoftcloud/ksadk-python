@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
 
+from .._diagnostics import receipt_summary
 from .._request import current_mcp_request_id
 from ._concurrency import ConcurrentReads, timed
 from .client import BrokerError, MCPToolOutcomeUnknown
@@ -162,9 +163,7 @@ class MCPAuthorizationExtension:
             if row["result"] is None:
                 # A diagnostic never proves that an operation can be sent again.
                 # Old rows have neither a request ID nor an error summary.
-                detail = row["error_detail"] or {}
-                if isinstance(detail, str):
-                    detail = json.loads(detail)
+                detail = receipt_summary(row["error_detail"])
                 raise MCPToolOutcomeUnknown(
                     "MCP_TOOL_OUTCOME_UNKNOWN: the dispatched operation "
                     "cannot be automatically repeated",
@@ -175,6 +174,7 @@ class MCPAuthorizationExtension:
                     http_status=detail.get("http_status"),
                     rpc_code=detail.get("rpc_code"),
                     rpc_message=detail.get("rpc_message"),
+                    tool_message=detail.get("http_message"),
                 )
             return json.loads(row["result"]) if isinstance(row["result"], str) else row["result"]
 
@@ -187,13 +187,20 @@ class MCPAuthorizationExtension:
             "http_status": error.http_status,
             "rpc_code": error.rpc_code,
             "rpc_message": error.rpc_message,
+            "http_message": (error.diagnostic or {}).get("message")
+            if error.rpc_code is None
+            else None,
         }
         async with self._connection(write=True) as conn, conn.transaction():
             await conn.execute(
                 "UPDATE mcp_tool_dispatches SET error_detail=$5::jsonb "
                 "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 AND request_id=$4 "
                 "AND result IS NULL AND error_detail IS NULL",
-                run_id, request_key, call_digest, error.request_id, json.dumps(detail),
+                run_id,
+                request_key,
+                call_digest,
+                error.request_id,
+                json.dumps(receipt_summary(detail)),
             )
 
     async def release_declined_dispatch(self, run_id, request_key, call_digest):

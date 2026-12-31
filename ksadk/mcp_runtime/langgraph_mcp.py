@@ -29,7 +29,8 @@ from ksadk._mcp_compat import (
 )
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
-from ._errors import failure_details, rpc_details, safe_message, tool_error_text
+from ._diagnostics import safe_message, tool_diagnostic
+from ._errors import failure_details, rpc_details
 from ._request import configured_request_id, logged_call, request_headers
 from ._wire import Exchange, invoke_tool, session_exchange
 
@@ -172,7 +173,10 @@ async def discover_api_key_mcp_tools(
         server_key = cfg.server_id or cfg.name or cfg.url
         try:
             with logged_call(
-                cfg.name, "tools.list", request_id=configured_request_id(cfg.headers)
+                cfg.name,
+                "tools.list",
+                request_id=configured_request_id(cfg.headers),
+                headers=cfg.headers,
             ) as call:
                 async with _open_api_key_session(cfg, timeout=timeout) as session:
                     specs = await _list_all_tools(session)
@@ -216,7 +220,11 @@ async def discover_api_key_mcp_tools(
                 **arguments: Any,
             ) -> str:
                 with logged_call(
-                    _cfg.name, _raw_name, request_id=configured_request_id(_cfg.headers)
+                    _cfg.name,
+                    _raw_name,
+                    request_id=configured_request_id(_cfg.headers),
+                    arguments=arguments,
+                    headers=_cfg.headers,
                 ) as call:
                     exchange = None
                     try:
@@ -224,29 +232,48 @@ async def discover_api_key_mcp_tools(
                             exchange = session_exchange(call_session)
                             if exchange:
                                 exchange.begin(_raw_name)
+                            call.attempt = 1
                             res = await invoke_tool(call_session, _raw_name, arguments)
                             call.http_status = exchange.status if exchange else None
                     except Exception as exc:
-                        details = failure_details(exc, exchange.status if exchange else None)
+                        details = failure_details(
+                            exc,
+                            exchange.status if exchange else None,
+                            exchange.evidence if exchange else None,
+                        )
+                        call.diagnostic = details.get("diagnostic")
                         call.http_status = details.get("http_status")
                         call.rpc_code = details.get("rpc_code")
                         call.reason = details["reason"]
+                        if not rpc_details(exc):
+                            # Keep legacy HTTP/transport exception handling intact.
+                            raise
                         if call.rpc_code is not None:
                             call.tool_error = (
                                 f"MCP Error ({call.rpc_code}): {details['rpc_message']}"
                             )
-                        elif call.reason == "HTTP_STATUS" and rpc_details(exc):
-                            call.tool_error = f"MCP HTTP {call.http_status}"
+                        elif call.reason == "HTTP_STATUS" and call.diagnostic:
+                            call.tool_error = (
+                                f"MCP HTTP {call.http_status}: {call.diagnostic['message']}"
+                            )
                         else:
                             raise
                     else:
                         if not field(res, "is_error", "isError", default=False):
                             return _format_tool_result(res)
-                        structured = field(res, "structured_content", "structuredContent")
-                        message = tool_error_text({"structuredContent": structured})
-                        if not message:
-                            message = safe_message(_format_tool_result(res))
-                        call.tool_error = f"MCP tool {_raw_name} failed: {message}"
+                        result = {
+                            "structuredContent": field(
+                                res, "structured_content", "structuredContent"
+                            ),
+                            "content": [
+                                {"text": field(part, "text")} if not isinstance(part, str) else part
+                                for part in (field(res, "content") or [])[:17]
+                            ],
+                        }
+                        call.diagnostic = tool_diagnostic(result)
+                        call.tool_error = (
+                            f"MCP tool {_raw_name} failed: {call.diagnostic['message']}"
+                        )
                 raise ToolException(f"{call.tool_error} | RequestId: {call.request_id}")
 
             tool = StructuredTool.from_function(

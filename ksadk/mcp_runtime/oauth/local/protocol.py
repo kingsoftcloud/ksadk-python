@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
+from ..._diagnostics import safe_log
 from ..._request import current_mcp_request_id
 
 logger = logging.getLogger(__name__)
@@ -473,7 +474,9 @@ class OAuthProtocol:
         except httpx.TransportError as exc:
             raise _failure("TOKEN_EXCHANGE_OUTCOME_UNKNOWN", phase, exc) from None
         if response.status_code != 200:
-            logger.warning(
+            safe_log(
+                logger,
+                logging.WARNING,
                 "OAuth phase=%s http_status=%s request_id=%s response=[REDACTED]",
                 phase,
                 response.status_code,

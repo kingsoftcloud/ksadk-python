@@ -2,51 +2,32 @@
 
 from __future__ import annotations
 
-import json
-import re
 from contextlib import contextmanager
-from typing import Any
 
-from ksadk.common.diagnostics import safe_diagnostic_text
-
-_PRIVATE = re.compile(
-    r"authorization|cookie|password|passwd|secret|token|credential|api.?key|access.?key|"
-    r"signature|headers?|arguments|raw.?request|raw.?response|stack.?trace|traceback",
-    re.I,
-)
-_ESCAPED = re.compile(r"\\u([0-9a-fA-F]{4})")
+from ._diagnostics import Redactor, compact, unavailable
 
 
-def _unescape(match: re.Match) -> str:
-    char = chr(int(match.group(1), 16))
-    return char if char.isprintable() else " "
-
-
-def safe_message(value: str) -> str:
-    # Nested JSON errors often come back as quoted strings with escaped Unicode.
-    text = _ESCAPED.sub(_unescape, value[:16384]).replace(r"\"", '"')
-    text = "".join(char if char.isprintable() else " " for char in text)
-    return safe_diagnostic_text(" ".join(text.split()), limit=1024)
-
-
-def _clean(value: Any, depth: int = 0) -> Any:
-    if depth >= 5:
-        return "[TRUNCATED]"
-    if isinstance(value, str):
-        return safe_message(value)
-    if isinstance(value, dict):
-        if len(value) > 32:
-            return "[TRUNCATED]"
-        return {
-            safe_message(k)[:100]: "[REDACTED]" if _PRIVATE.search(k) else _clean(v, depth + 1)
-            for k, v in value.items()
-            if isinstance(k, str)
-        }
-    if isinstance(value, list):
-        return [_clean(v, depth + 1) for v in value[:16]]
-    if type(value) in (int, float, bool):
-        return value
-    return None
+def rpc_projection(code, message, data):
+    """Only sanitized content can reach an exception or the dispatch ledger."""
+    try:
+        clean = Redactor()
+        data = clean.clean(data)
+        if len(compact(data).encode()) > 2048:
+            clean.truncated = True
+            data = None
+        value = clean.clean(message)
+        diagnostic = clean.diagnostic(
+            "rpc", value if isinstance(value, str) else compact(value), data
+        )
+    except Exception:
+        diagnostic = unavailable("rpc")
+        data = None
+    return {
+        "rpc_code": code,
+        "rpc_message": diagnostic["message"],
+        "rpc_data": data,
+        "diagnostic": diagnostic,
+    }
 
 
 def rpc_details(error: BaseException) -> dict:
@@ -61,18 +42,17 @@ def rpc_details(error: BaseException) -> dict:
     message = getattr(remote, "message", None)
     if type(code) is not int or not isinstance(message, str):
         return {}
-    data = _clean(getattr(remote, "data", None))
-    try:
-        if len(json.dumps(data, ensure_ascii=False, allow_nan=False)) > 2048:
-            data = None
-    except (ValueError, TypeError):
-        data = None
-    return {"rpc_code": code, "rpc_message": safe_message(message), "rpc_data": data}
+    return rpc_projection(code, message, getattr(remote, "data", None))
 
 
-def failure_details(error, status=None):
+def failure_details(error, status=None, evidence=None):
     """Describe a failed request without inferring an HTTP status from an RPC code."""
     details = rpc_details(error)
+    if evidence is not None:
+        client_code = details.get("rpc_code")
+        details = dict(evidence)
+        if client_code is not None and "rpc_code" not in details:
+            details["diagnostic"] = {**details["diagnostic"], "client_rpc_code": client_code}
     while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
         error = error.exceptions[0]
     if status is None:
@@ -81,7 +61,7 @@ def failure_details(error, status=None):
         details["http_status"] = status
     if details.get("http_status", 0) >= 400:
         # mcp 2.x synthesizes INTERNAL_ERROR when there is no JSON-RPC error body.
-        if details.get("rpc_message") == "Server returned an error response":
+        if evidence is None and details.get("rpc_message") == "Server returned an error response":
             details = {"http_status": status}
         reason = "HTTP_STATUS"
     elif "rpc_code" in details:
@@ -111,23 +91,6 @@ def failure_phase(phase):
         raise
 
 
-def tool_error_text(result: dict) -> str:
-    for part in result.get("content") or ():
-        text = part.get("text") if isinstance(part, dict) else part
-        if isinstance(text, str) and text.strip():
-            return safe_message(text)
-    # Some tools only return structuredContent. Do not log the whole payload.
-    data = result.get("structuredContent") or result.get("structured_content")
-    if isinstance(data, dict):
-        error = data.get("error")
-        for value in (data.get("message"), error):
-            if isinstance(value, dict):
-                value = value.get("message")
-            if isinstance(value, str) and value.strip():
-                return safe_message(value)
-    return ""
-
-
 class _MCPCallError(RuntimeError):
     """Keep the original machine code and exception args for existing callers."""
 
@@ -146,6 +109,7 @@ class _MCPCallError(RuntimeError):
         rpc_message=None,
         rpc_data=None,
         tool_message=None,
+        diagnostic=None,
     ):
         self.code = code
         self.request_id = request_id
@@ -156,6 +120,7 @@ class _MCPCallError(RuntimeError):
         self.rpc_message = rpc_message
         self.rpc_data = rpc_data
         self.tool_message = tool_message
+        self.diagnostic = diagnostic
         super().__init__(code)
 
     def __str__(self):
@@ -164,6 +129,8 @@ class _MCPCallError(RuntimeError):
             message += f" | MCP Error ({self.rpc_code}): {self.rpc_message}"
         elif self.tool_message:
             message += f" | {self.tool_message}"
+        elif self.diagnostic:
+            message += f" | {self.diagnostic['message']}"
         if self.reason or self.http_status:
             message += f" | {self.phase or 'mcp'}: {self.reason or 'UNKNOWN'}"
             if self.http_status is not None:
@@ -185,4 +152,6 @@ class _MCPCallError(RuntimeError):
             result["message"] = self.rpc_message
         elif self.tool_message:
             result["message"] = self.tool_message
+        elif self.diagnostic:
+            result["message"] = self.diagnostic["message"]
         return result

@@ -5,7 +5,8 @@ import os
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
-from .._errors import failure_details, failure_phase, tool_error_text
+from .._diagnostics import remember_bearer, safe_log, tool_diagnostic
+from .._errors import failure_details, failure_phase
 from .._request import (
     current_mcp_request_id,
     logged_call,
@@ -135,6 +136,7 @@ async def connect(credential):
     from ksadk._mcp_compat import streamable_http
     from .transport import http_client_factory
 
+    remember_bearer(credential.get("access_token"))
     exchange = Exchange()
     async with http_client_factory(credential)(
         headers=request_headers({"Authorization": "Bearer " + credential["access_token"]}),
@@ -372,12 +374,21 @@ async def _tool_session(config_id, request_key, credential):
                 raise
             if completed:
                 # Session teardown cannot invalidate an already recorded reply.
-                logger.warning("MCP phase=teardown request_id=%s", current_mcp_request_id())
+                safe_log(
+                    logger,
+                    logging.WARNING,
+                    "MCP phase=teardown request_id=%s",
+                    current_mcp_request_id(),
+                )
                 return
             if isinstance(exc, BrokerError):
                 failure = exc
             else:
-                details = failure_details(exc, exchange.status if exchange else None)
+                details = failure_details(
+                    exc,
+                    exchange.status if exchange else None,
+                    exchange.evidence if exchange else None,
+                )
                 code = "MCP_TOOL_FAILED" if "rpc_code" in details else classify_mcp_error(exc)
                 failure = BrokerError(code, **details)
             reason = failure.code
@@ -436,16 +447,20 @@ async def call_mcp_tool(
     MCP tool errors back to the model for correction. request_id is optional
     HTTP/log correlation only. It never replaces the durable request_key.
     """
-    with logged_call(config_id, tool, request_id=request_id, request_key=request_key) as call:
+    with logged_call(
+        config_id, tool, request_id=request_id, request_key=request_key, arguments=arguments
+    ) as call:
         result = await _call_mcp_tool(config_id, tool, arguments, request_key, policy, call)
         if result.get("isError"):
-            call.tool_error = tool_error_text(result) or "MCP_TOOL_FAILED"
+            call.diagnostic = tool_diagnostic(result)
+            call.tool_error = call.diagnostic["message"]
             if raise_on_error:
                 raise BrokerError(
                     "MCP_TOOL_FAILED",
                     phase="call_tool",
                     reason="TOOL_ERROR",
                     tool_message=call.tool_error,
+                    diagnostic=call.diagnostic,
                 )
         return result
 
@@ -483,6 +498,7 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                 call.replayed = result is not None
                 if result is None:
                     dispatched = True
+                    call.attempt += 1
                     phase = "call_tool"
                     exchange = session_exchange(session)
                     if exchange:
@@ -502,13 +518,15 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                         # Leave the sanitized provider message to the outer call log.
                         status = exchange.status if exchange else None
                         if status and status >= 400:
-                            code = failure_details(error, status).get("rpc_code")
+                            code = failure_details(error, status, exchange.evidence).get("rpc_code")
                         else:
                             code = getattr(getattr(error, "error", None), "code", None)
-                        logger.warning(
-                            "OAuth MCP dispatch failed phase=%s rpc=%s request_id=%s", phase,
-                            code if type(code) is int and -32768 <= code <= -32000
-                            else "unknown",
+                        safe_log(
+                            logger,
+                            logging.WARNING,
+                            "OAuth MCP dispatch failed phase=%s rpc=%s request_id=%s",
+                            phase,
+                            code if type(code) is int and -32768 <= code <= -32000 else "unknown",
                             current_mcp_request_id(),
                         )
                         raise
@@ -532,6 +550,7 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                     rpc_code=exc.rpc_code,
                     rpc_message=exc.rpc_message,
                     rpc_data=exc.rpc_data,
+                    diagnostic=exc.diagnostic,
                 )
                 record = getattr(extension, "record_dispatch_error", None)
                 if phase == "call_tool" and callable(record):
@@ -539,9 +558,12 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                         await record(run_id, request_key, call_digest, failure)
                     except Exception as storage_error:
                         # Never mask the provider failure or release its claim.
-                        logger.warning(
+                        safe_log(
+                            logger,
+                            logging.WARNING,
                             "MCP error summary unavailable request_id=%s error=%s",
-                            failure.request_id, type(storage_error).__name__,
+                            failure.request_id,
+                            type(storage_error).__name__,
                         )
                 raise failure from None
             try:
@@ -552,8 +574,14 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                 ) from None
             if rejection == "BUSINESS_PERMISSION_DENIED" or not credential.get("_direct"):
                 raise BrokerError(
-                    rejection, phase="call_tool", reason="HTTP_STATUS", http_status=exchange.status
+                    rejection,
+                    phase="call_tool",
+                    reason="HTTP_STATUS",
+                    http_status=exchange.status,
+                    **(exchange.evidence or {}),
                 ) from None
+            if exchange.evidence:
+                call.report_rejection(config_id, tool, rejection, exchange)
             # The provider explicitly declined this grant. No business call ran.
             credential = await _authorized_credential(
                 config_id, request_key, rejected_grant_version=credential["grant_version"]

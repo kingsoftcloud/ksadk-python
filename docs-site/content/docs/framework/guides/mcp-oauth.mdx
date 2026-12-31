@@ -252,6 +252,23 @@ async def query_catalog(tool_call_id, correlation_id=None):
 SDK 会过滤 MCP 请求中的自动追踪字段，并在自身导出前清理底层 MCP 客户端 Span 中的错误原文。
 应用单独注册的导出器需自行配置过滤。
 
+### 查看脱敏错误详情
+
+按 `mcp.downstream_error` 和请求编号查询下游错误。日志与失败工具观测的
+`langfuse.observation.output` 使用同一份脱敏 JSON，状态消息使用其中的 `message`。
+`tool_error_code` 表示下游业务码，`rpc_code` 表示协议错误码。重放回执不会再次生成下游失败记录。
+
+摘要最多 512 个 UTF-8 字节，整条诊断最多 8 KiB。`redacted` 表示发生遮蔽，
+`truncated` 表示展示内容被裁剪。对于匹配当前工具调用的 HTTP 错误，SDK 最多采集 64 KiB
+未压缩文本或 JSON，额外读取最多等待 250 毫秒。跳过 SSE 流、HTML 和二进制正文。
+`capture` 分别用 `complete`、`empty`、`partial`、`unavailable` 表示完整、空、部分和不可用。
+缺少诊断正文不代表可以重发工具请求。
+
+SDK 遮蔽常见凭据、邮箱、手机号、身份证号及可识别的敏感参数回显，无法识别所有私有业务值。
+请避免在服务端错误中包含敏感业务信息。读取旧错误摘要时会再次脱敏。原有工具结果仍按原约定
+返回和保存，包括交给模型或写入检查点的 `isError` 结果。请为各 HTTP 导出目标分别配置凭据。
+CloudMonitor 与动态路由不会继承通用 OTLP 凭据，SDK 管理的 OTLP HTTP 会话禁止重定向。
+
 ## 本地与托管环境变量
 
 图不自带 saver 时，本地使用 `KSADK_LANGGRAPH_AUTO_CHECKPOINT=1 agentengine web .`。

@@ -81,6 +81,7 @@ class Exchange:
         self._tool = None
         self._request = None
         self._ambiguous = False
+        self._evidence = None
 
     def ready(self):
         # A notification may have failed without preventing a successful listing.
@@ -127,6 +128,14 @@ class Exchange:
                 self._ambiguous = True
             self.status = response.status_code
             self.denial = _denial(response)
+            if self.status >= 400 and not self._ambiguous:
+                from ._response import capture_error
+
+                self._evidence = await capture_error(response, self._request[1])
+
+    @property
+    def evidence(self):
+        return None if self._ambiguous else self._evidence
 
     def check_failure(self, error):
         # A group with several causes may include an unrelated denial.
