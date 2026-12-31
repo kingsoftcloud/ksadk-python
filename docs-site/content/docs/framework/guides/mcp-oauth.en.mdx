@@ -219,6 +219,13 @@ arbitrary fixed callback registration compatible.
    was not durably confirmed, its outcome is `unknown`. Reconcile the external result instead of resending
    the call to guess whether it succeeded.
 
+When a LangGraph run fails because a tool receipt is unconfirmed, AG-UI
+`RUN_ERROR.code` and Responses `response.failed.error.code` use
+`MCP_TOOL_OUTCOME_UNKNOWN`. Check execution records before taking further action.
+The terminal message includes only a fixed warning and an optional validated request ID.
+Use application callbacks or sanitized diagnostics for protocol details. A pending or
+uncertain authorization alone does not imply that the tool ran.
+
 Local authorization state lives in the project's `.agentengine/mcp-oauth/`, protected by an encrypted vault,
 file permissions, and a project lock. One operating-system user can reuse authorization across sessions
 of the same project; a different directory is a separate project. This is a single-user facility and does

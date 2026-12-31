@@ -35,6 +35,7 @@ from ksadk.agui.config import (
     AGUI_REASONING_MESSAGE_SNAPSHOT_NAME,
     AGUI_TEXT_MESSAGE_SNAPSHOT_NAME,
 )
+from ksadk.common.diagnostics import mcp_public_request_id, mcp_unknown_message
 from ksadk.events.canonical import (
     ContinuationCreated,
     InteractionRequested,
@@ -54,6 +55,34 @@ from ksadk.events.content import (
     ToolCallContent,
     ToolResultContent,
 )
+
+
+def _run_failure_event(event: RunFailed, run: _ThreadRun) -> RunErrorEvent:
+    """Only a typed root failure can identify an unconfirmed MCP dispatch."""
+    code = "MCP_TOOL_OUTCOME_UNKNOWN"
+    metadata = event.source.metadata
+    fact = metadata.get("mcp")
+    if (
+        event.source.framework == "langgraph"
+        and event.run_id == run.handle.run_id
+        and event.parent_scope_id is None
+        and (not run.root_scope_id or event.scope_id == run.root_scope_id)
+        and event.error.scope_id == event.scope_id
+        and event.error.source == "langgraph"
+        and event.error.code == code
+        and metadata.get("error_type") == "MCPToolOutcomeUnknown"
+        and isinstance(fact, dict)
+        and fact.keys() <= {"code", "outcome_unknown", "request_id"}
+        and fact.get("code") == code
+        and fact.get("outcome_unknown") is True
+    ):
+        request_id = mcp_public_request_id(fact.get("request_id"))
+        if "request_id" not in fact or request_id is not None:
+            return RunErrorEvent(code=code, message=mcp_unknown_message(request_id))
+    return RunErrorEvent(
+        message=event.error.message or "Runtime execution failed",
+        code="RUNTIME_ERROR",
+    )
 
 
 class AGUIProjectionMixin:
@@ -288,10 +317,7 @@ class AGUIProjectionMixin:
             async for close_event in self._close_open_messages(wire):
                 yield close_event
             wire.terminal = True
-            yield RunErrorEvent(
-                message=event.error.message or "Runtime execution failed",
-                code="RUNTIME_ERROR",
-            )
+            yield _run_failure_event(event, run)
             return
 
     @staticmethod

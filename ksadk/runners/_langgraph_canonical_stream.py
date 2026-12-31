@@ -10,7 +10,7 @@ from langgraph.errors import is_invalid_resume
 from langgraph.stream import ProtocolEvent, StreamTransformer
 from langgraph.types import Command
 
-from ksadk.common.diagnostics import public_langgraph_failure
+from ksadk.common.diagnostics import langgraph_failure_details
 from ksadk.events.runtime_event import RuntimeEvent
 from ksadk.runners._langgraph_answer_contract import (
     has_explicit_answer_field,
@@ -518,12 +518,14 @@ class _LangGraphCanonicalStreamMixin:
             from ksadk.common.diagnostics import safe_exception_locations
 
             logger.error("LangGraph execution failed; locations=%s", safe_exception_locations(exc))
+            error_code, error_message, error_metadata = langgraph_failure_details(
+                exc, exc.code if isinstance(exc, LangGraphMappingError) else "langgraph_failed",
+            )
             error_source = SourceRef(
                 framework="langgraph",
                 native_run_id=native_run_id,
-                metadata={"error_type": type(exc).__name__},
+                metadata=error_metadata,
             )
-            error_code = exc.code if isinstance(exc, LangGraphMappingError) else "langgraph_failed"
             yield RunFailed(
                 schema_version=2,
                 event_id=stable_event_id(
@@ -543,7 +545,7 @@ class _LangGraphCanonicalStreamMixin:
                 status="failed",
                 error=ErrorInfo(
                     code=error_code,
-                    message=public_langgraph_failure(exc),
+                    message=error_message,
                     source="langgraph",
                     scope_id=run_scope_id,
                 ),
