@@ -8,11 +8,11 @@ from contextvars import ContextVar
 from .._errors import rpc_details, tool_error_text
 from .._request import (
     current_mcp_request_id,
-    log_provider_request_id,
     logged_call,
     request_headers,
 )
 from ._concurrency import timed
+from ._exchange import Exchange, session_exchange
 from .client import BrokerError, MCPToolOutcomeUnknown
 
 logger = logging.getLogger(__name__)
@@ -135,45 +135,27 @@ async def connect(credential):
     from ksadk._mcp_compat import streamable_http
     from .transport import http_client_factory
 
-    authorization_error = None
-    stateful = False
-
-    async def remember_authorization_error(response):
-        nonlocal authorization_error, stateful
-        log_provider_request_id("mcp", response)
-        if "mcp-session-id" in response.headers:
-            stateful = True
-        # MCP 2 replaces non-JSON-RPC HTTP errors with a generic MCPError.
-        # Retain only the safe authorization category, never the token/body/URL.
-        # A background GET/DELETE denial is not proof a business POST declined.
-        if response.request.method != "POST":
-            return
-        if response.status_code == 401:
-            authorization_error = "REAUTHORIZATION_REQUIRED"
-        elif response.status_code == 403:
-            authorization_error = (
-                "INSUFFICIENT_SCOPE"
-                if "insufficient_scope" in response.headers.get("WWW-Authenticate", "")
-                else "BUSINESS_PERMISSION_DENIED"
-            )
-
+    exchange = Exchange()
     async with http_client_factory(credential)(
         headers=request_headers({"Authorization": "Bearer " + credential["access_token"]}),
         timeout=30,
     ) as http_client:
-        http_client.event_hooks["response"].append(remember_authorization_error)
+        http_client.event_hooks["request"].append(exchange.request)
+        http_client.event_hooks["response"].append(exchange.response)
         try:
             async with streamable_http(
                 credential["resource"], http_client=http_client,
             ) as (read, write):
                 async with ClientSession(read, write) as session:
+                    session._ksadk_exchange = exchange
                     with timed("initialize"):
                         hello = await session.initialize()
+                    exchange.phase = "catalog"
                     # Only stateless servers with fixed listings can share
                     # concurrent discovery. Preserve per-session MCP validation.
                     tools = getattr(getattr(hello, "capabilities", None), "tools", None)
                     if (
-                        not stateful
+                        not exchange.stateful
                         and tools is not None
                         and not getattr(tools, "list_changed", getattr(tools, "listChanged", False))
                         and callable(getattr(session, "_absorb_tool_listing", None))
@@ -182,9 +164,10 @@ async def connect(credential):
                             hello, "protocol_version", None
                         ) or getattr(hello, "protocolVersion", None)
                     yield session
-        except Exception:
-            if authorization_error is not None:
-                raise BrokerError(authorization_error) from None
+        except Exception as exc:
+            exchange.check_failure(exc)
+            if exchange.phase in {"initialize", "catalog"} and exchange.denial:
+                raise BrokerError(exchange.denial) from None
             raise
 
 
@@ -341,6 +324,8 @@ async def _tool_session(config_id, request_key, credential):
                 catalog = await _catalog(session, credential)
                 if not catalog:
                     raise BrokerError("TOOLS_EMPTY")
+                if exchange := session_exchange(session):
+                    exchange.ready()
                 handed_off = True
                 yield session, catalog, credential
                 completed = True
@@ -443,6 +428,7 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy):
     # survives the approval interrupt.
     while True:
         dispatched = False
+        exchange = None
         phase = "connect"
         result = None
         try:
@@ -458,6 +444,9 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy):
                 if result is None:
                     dispatched = True
                     phase = "call_tool"
+                    exchange = session_exchange(session)
+                    if exchange:
+                        exchange.begin(tool)
                     try:
                         with timed("call_tool"):
                             reply = await session.call_tool(tool, arguments)
@@ -483,9 +472,9 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy):
                 raise
             # Streamable HTTP can report a lost reply when exiting its task group.
             # Cover both the call and teardown, including a failed durable receipt.
-            if result is not None or exc.code not in {
-                "REAUTHORIZATION_REQUIRED", "INSUFFICIENT_SCOPE", "BUSINESS_PERMISSION_DENIED",
-            }:
+            # Never release on a code from a previous POST, teardown or local exception.
+            rejection = exchange.rejected_call if exchange and phase == "call_tool" else None
+            if not rejection or result is not None:
                 failure = MCPToolOutcomeUnknown(
                     request_id=current_mcp_request_id(),
                     phase=phase,
@@ -504,9 +493,12 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy):
                             failure.request_id, type(storage_error).__name__,
                         )
                 raise failure from None
-            await extension.release_declined_dispatch(run_id, request_key, call_digest)
-            if exc.code == "BUSINESS_PERMISSION_DENIED" or not credential.get("_direct"):
-                raise
+            try:
+                await extension.release_declined_dispatch(run_id, request_key, call_digest)
+            except Exception:
+                raise MCPToolOutcomeUnknown(phase="release_declined_dispatch") from None
+            if rejection == "BUSINESS_PERMISSION_DENIED" or not credential.get("_direct"):
+                raise BrokerError(rejection, phase="call_tool") from None
             # The provider explicitly declined this grant. No business call ran.
             credential = await _authorized_credential(
                 config_id, request_key, rejected_grant_version=credential["grant_version"]

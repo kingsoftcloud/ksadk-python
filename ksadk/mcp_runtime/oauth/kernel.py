@@ -193,24 +193,29 @@ class MCPAuthorizationExtension:
 
     async def release_declined_dispatch(self, run_id, request_key, call_digest):
         async with self._connection(write=True) as conn, conn.transaction():
-            await conn.execute(
+            row = await conn.fetchrow(
                 "DELETE FROM mcp_tool_dispatches WHERE run_id=$1 AND request_key=$2 "
-                "AND call_digest=$3 AND result IS NULL",
+                "AND call_digest=$3 AND result IS NULL RETURNING run_id",
                 run_id,
                 request_key,
                 call_digest,
             )
+            if row is None:
+                raise MCPToolOutcomeUnknown(phase="release_declined_dispatch")
 
     async def finish_dispatch(self, run_id, request_key, call_digest, result):
         async with self._connection(write=True) as conn, conn.transaction():
-            await conn.execute(
+            row = await conn.fetchrow(
                 "UPDATE mcp_tool_dispatches SET result=$4::jsonb "
-                "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 AND result IS NULL",
+                "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 "
+                "AND result IS NULL RETURNING run_id",
                 run_id,
                 request_key,
                 call_digest,
                 json.dumps(result),
             )
+            if row is None:
+                raise MCPToolOutcomeUnknown(phase="save_receipt")
 
     async def ensure_schema(self):
         async with self._connection(write=True) as conn:
