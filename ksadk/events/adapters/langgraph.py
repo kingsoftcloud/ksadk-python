@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.stream import AsyncGraphRunStream
 from langgraph.types import Command
 
+from ksadk.events._langgraph_lifecycle import lifecycle_item_id
 from ksadk.events.adapters._langgraph_custom import CustomOutputMapper
 from ksadk.events.adapters._langgraph_model_tasks import NativeModelTasks
 from ksadk.events.adapters._langgraph_support import (
@@ -37,7 +38,6 @@ from ksadk.events.adapters._langgraph_support import (
     _message_visibility,
     _MessageState,
     _namespace,
-    _namespace_identity,
     _new_lane,
     _optional_string,
     _parent_scope_id,
@@ -153,6 +153,7 @@ class LangGraphEventAdapter:
         self._tools: dict[tuple[str, str], _ToolState] = {}
         self._tool_occurrences: dict[tuple[str, str], int] = {}
         self._lifecycles: dict[str, _LifecycleState] = {}
+        self._lifecycle_occurrences: dict[tuple[str, str | None], int] = {}
         self._tool_outcomes = tool_outcomes
         self._model_tasks = model_tasks
         self._usage_origin = usage_origin
@@ -330,8 +331,15 @@ class LangGraphEventAdapter:
             )
         scope_id = _scope_id(context.graph_run_id, target_namespace)
         parent_scope_id = _parent_scope_id(context.graph_run_id, target_namespace)
-        item_id = stable_item_id(
-            "langgraph", scope_id, "lifecycle", _namespace_identity(target_namespace)
+        active = self._lifecycles.get(scope_id)
+        occurrence_key = (scope_id, context.publication_epoch)
+        occurrence = self._lifecycle_occurrences.get(occurrence_key, 0)
+        item_id = (
+            active.item_id
+            if active is not None
+            else lifecycle_item_id(
+                scope_id, target_namespace, context.publication_epoch, occurrence
+            )
         )
         source = _source_ref(
             channel="lifecycle",
@@ -353,7 +361,7 @@ class LangGraphEventAdapter:
         )
 
         if native_type == "started":
-            if scope_id in self._lifecycles:
+            if active is not None:
                 _fail(
                     "lifecycle_already_started",
                     "lifecycle namespace",
@@ -366,6 +374,7 @@ class LangGraphEventAdapter:
                 namespace=target_namespace,
             )
             self._lifecycles[scope_id] = start_state
+            self._lifecycle_occurrences[occurrence_key] = occurrence + 1
             return (
                 RunProgress(
                     **envelope("run.progress"),
@@ -381,8 +390,7 @@ class LangGraphEventAdapter:
                 ),
             )
 
-        terminal_state = self._lifecycles.get(scope_id)
-        if terminal_state is None:
+        if active is None:
             _fail(
                 "lifecycle_not_started",
                 "lifecycle namespace",
