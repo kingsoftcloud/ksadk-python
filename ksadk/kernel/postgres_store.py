@@ -583,6 +583,29 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             for row in rows if row["part"] is not None
         }
 
+    async def history_native_message_ids(
+        self, accepted: dict[str, str], *, tenant_id: str, agent_instance_id: str, session_id: str,
+    ) -> set[str]:
+        """Verify native user bindings without transferring the admitted input body."""
+        verified = set()
+        ids = list(accepted)
+        for start in range(0, len(ids), 100):
+            batch = ids[start:start + 100]
+            async with self._connection() as connection:
+                rows = await connection.fetch("""
+                    SELECT message_id::text AS id FROM kernel_inbox
+                    JOIN unnest($1::uuid[], $2::text[]) AS accepted(id, cmd)
+                      ON message_id=accepted.id
+                    WHERE tenant_id=$3 AND agent_instance_id=$4 AND session_id=$5
+                      AND payload @> jsonb_build_object(
+                          'command_type', 'enqueue', 'command_id', accepted.cmd,
+                          'tenant_id', $6::text, 'agent_instance_id', $4::text,
+                          'session_id', $5::text)
+                """, batch, [accepted[mid] for mid in batch], self.tenant_id,
+                    agent_instance_id, session_id, tenant_id)
+            verified.update(row["id"] for row in rows)
+        return verified
+
     async def load_messages_for_history(
         self, message_ids: list[str], *, tenant_id: str, agent_instance_id: str,
         session_id: str,

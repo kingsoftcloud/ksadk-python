@@ -8,6 +8,7 @@ from typing import Any
 
 from ksadk.conversations.message_projection import project_session_messages
 from ksadk.sessions.base import SessionEvent
+from ksadk.sessions.history_budget import CURRENT_MESSAGE_PROJECTION
 
 
 def _input_text(value: Any) -> str:
@@ -83,6 +84,33 @@ async def _history_command_ids(runtime, session_id, run_ids, cache):
     return {run_id: commands[run_id] for run_id in run_ids if commands[run_id]}
 
 
+async def _native_bindings(runtime, session_id, tenant_id, accepted, run_by_command,
+                           existing_users, messages, cache):
+    """Only a readable page with a verified native input can skip the full Inbox read."""
+    lookup = getattr(runtime.kernel_store, "history_native_message_ids", None)
+    if not CURRENT_MESSAGE_PROJECTION.get() or not existing_users or not callable(lookup):
+        return {}
+    candidates = {}
+    for payload in accepted:
+        mid = str(payload.get("message_id") or "")
+        cmd = str(payload.get("command_id") or "")
+        if mid and cmd and mid not in messages and run_by_command.get(cmd) in existing_users:
+            candidates[mid] = cmd
+    # Cache proof only within this request. Recheck native presence for each
+    # window; a narrower window may need the original input for recovery.
+    verified = cache.setdefault("native_bindings", {})
+    scope = (tenant_id, runtime.config.agent_instance_id, session_id)
+    pending = {mid: cmd for mid, cmd in candidates.items() if verified.get(mid) != (scope, cmd)}
+    if pending:
+        found = await lookup(
+            pending, tenant_id=tenant_id, agent_instance_id=runtime.config.agent_instance_id,
+            session_id=session_id,
+        )
+        for mid in found:
+            verified[mid] = (scope, pending[mid])
+    return {mid: cmd for mid, cmd in candidates.items() if verified.get(mid) == (scope, cmd)}
+
+
 async def project_inbox_inputs(
     events: list[dict[str, Any]], *, runtime: Any, session_id: str,
     tenant_id: str | None = None,
@@ -97,7 +125,8 @@ async def project_inbox_inputs(
     if runtime is None or not any(_accepted_input(event, session_id) for event in events):
         return events
     existing_users = {
-        message.get("InvocationId") for message in project_session_messages(events)
+        message.get("InvocationId")
+        for message in project_session_messages(events, include_attachments=False)
         if message.get("Role") == "user" and message.get("InvocationId")
     }
     cache = request_cache if request_cache is not None else {}
@@ -120,7 +149,11 @@ async def project_inbox_inputs(
     accepted = [payload for event in events
                 if (payload := _accepted_input(event, session_id)) is not None]
     message_ids = {str(payload.get("message_id") or "") for payload in accepted} - {""}
-    missing_messages = sorted(message_ids - messages.keys())
+    native = await _native_bindings(
+        runtime, session_id, effective_tenant, accepted, run_by_command,
+        existing_users, messages, cache,
+    )
+    missing_messages = sorted(message_ids - messages.keys() - native.keys())
     batch_messages = getattr(runtime.kernel_store, "load_messages_for_history", None)
     if callable(batch_messages) and missing_messages:
         messages.update(await batch_messages(
@@ -138,7 +171,12 @@ async def project_inbox_inputs(
         if payload is None:
             projected.append(event)
             continue
-        message = messages.get(str(payload.get("message_id") or ""))
+        mid = str(payload.get("message_id") or "")
+        cmd = str(payload.get("command_id") or "")
+        if cmd and native.get(mid) == cmd:
+            projected.append({**event, "InvocationId": run_by_command[cmd]})
+            continue
+        message = messages.get(mid)
         command = message.command if message is not None else None
         if (command is None or command.command_type != "enqueue"
                 or command.session_id != session_id

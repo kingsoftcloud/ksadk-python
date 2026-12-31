@@ -1239,3 +1239,96 @@ async def test_postgres_enqueue_checks_and_legacy_run_lookup(pg_store):
             await previous("absent", AGENT, SESSION, "cmd")
     await pg_store.release_activation(lease.activation_id, expected_fence=lease.fencing_token)
     assert not await ready(AGENT, SESSION, lease.activation_id)
+
+
+@pytest.mark.asyncio
+async def test_native_history_skips_large_inbox_only_for_verified_user(pg_store, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ksadk.conversations.message_projection import project_session_messages
+    from ksadk.kernel.history_projection import project_inbox_inputs
+    from ksadk.sessions.history_budget import CURRENT_MESSAGE_PROJECTION
+
+    request = command("history-native", "large-" + "x" * 512_000)
+    receipt = await pg_store.accept_command(request, queue_limit=4)
+    mid, cmd = str(receipt.message_id), str(request.command_id)
+    await pg_store._pool.execute(
+        "INSERT INTO kernel_runs (run_id,tenant_id,agent_instance_id,session_id,state,metadata) "
+        "VALUES ('native-run',$1,$2,$3,'pending',jsonb_build_object('command_id',$4::text))",
+        pg_store.tenant_id, AGENT, SESSION, cmd,
+    )
+    runtime = SimpleNamespace(
+        config=SimpleNamespace(tenant_id=pg_store.tenant_id, agent_instance_id=AGENT),
+        kernel_store=pg_store,
+    )
+    accepted = {
+        "EventId": "accept", "SessionId": SESSION, "SeqId": 1,
+        "EventType": "control.command_accepted",
+        "Content": {"session_event": {"family": "control", "event_type": "control.command_accepted",
+                                     "payload": {"command_type": "enqueue", "command_id": cmd,
+                                                 "message_id": mid}}},
+    }
+    native = {
+        "EventId": "user", "SessionId": SESSION, "SeqId": 2, "InvocationId": "native-run",
+        "EventType": "user_message", "Content": {"parts": [
+            {"text": "original"}, {"inlineData": {"mimeType": "image/png", "data": "YWJj"}},
+        ]},
+    }
+    answer = {"EventId": "answer", "SessionId": SESSION, "SeqId": 3, "InvocationId": "native-run",
+              "EventType": "assistant_message", "Content": {"text": "answer"}}
+    proof = AsyncMock(wraps=pg_store.history_native_message_ids)
+    monkeypatch.setattr(pg_store, "history_native_message_ids", proof)
+    load = AsyncMock(wraps=pg_store.load_messages_for_history)
+    monkeypatch.setattr(pg_store, "load_messages_for_history", load)
+    args = dict(runtime=runtime, session_id=SESSION, tenant_id=request.tenant_id)
+    cache = {}
+    token = CURRENT_MESSAGE_PROJECTION.set(True)
+    try:
+        events = [accepted, native, answer]
+        first = await project_inbox_inputs(events, request_cache=cache, **args)
+        assert first[0]["InvocationId"] == "native-run"
+        assert await project_inbox_inputs(events, request_cache=cache, **args) == first
+        user, reply = project_session_messages(first)
+        assert user["StartSeqId"] == 1 and user["Content"]["text"] == "original"
+        assert len(user["Attachments"]) == 1 and reply["Role"] == "assistant"
+        load.assert_not_awaited()
+        proof.assert_awaited_once()
+        denied = await project_inbox_inputs(
+            events, **{**args, "tenant_id": "wrong-principal"},
+        )
+        assert denied == events
+        # A narrower window can lose the native user. A cached binding must
+        # never masquerade as a complete message or prevent recovery.
+        fallback = await project_inbox_inputs([accepted, answer], request_cache=cache, **args)
+        assert fallback[0]["Content"]["parts"][0]["text"] == request.payload["content"]["text"]
+    finally:
+        CURRENT_MESSAGE_PROJECTION.reset(token)
+    load.reset_mock()
+    assert await project_inbox_inputs(events, **args) == first
+    load.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_native_history_binding_requires_partition_and_command_scope(pg_store):
+    request = command("binding", "same input")
+    receipt = await pg_store.accept_command(request, queue_limit=4)
+    mid, cmd = str(receipt.message_id), str(request.command_id)
+    lookup = pg_store.history_native_message_ids
+    scope = dict(tenant_id=request.tenant_id, agent_instance_id=AGENT, session_id=SESSION)
+    assert await lookup({mid: cmd}, **scope) == {mid}
+    assert not await lookup({mid: str(uuid.uuid4())}, **scope)
+    assert not await lookup({str(uuid.uuid4()): cmd}, **scope)
+    for field in scope:
+        assert not await lookup({mid: cmd}, **{**scope, field: "wrong"})
+    for key in ("tenant_id", "session_id", "agent_instance_id", "command_type", "command_id"):
+        await pg_store._pool.execute(
+            "UPDATE kernel_inbox SET payload=$2::jsonb || jsonb_build_object($3::text,'other') "
+            "WHERE message_id=$1::uuid", mid, request.model_dump_json(), key,
+        )
+        assert not await lookup({mid: cmd}, **scope)
+    await pg_store._pool.execute(
+        "UPDATE kernel_inbox SET payload=$2::jsonb,tenant_id='other' WHERE message_id=$1::uuid",
+        mid, request.model_dump_json(),
+    )
+    assert not await lookup({mid: cmd}, **scope)
