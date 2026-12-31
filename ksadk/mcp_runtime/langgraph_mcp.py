@@ -27,6 +27,7 @@ from ksadk._mcp_compat import (
     streamable_http,
     tool_input_schema,
 )
+from ksadk.common.diagnostics import MCP_TOOL_METADATA_KEY
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
 from ._diagnostics import tool_diagnostic
@@ -87,8 +88,9 @@ def _display_label(config: MCPServerConfig) -> str:
 async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.0):
     from mcp import ClientSession
 
-    exchange = Exchange()
-    headers = request_headers(config.headers)
+    configured = config.headers
+    exchange = Exchange(configured_headers=configured)
+    headers = request_headers(configured)
     http_mod = httpx_module()
     async with http_mod.AsyncClient(
         headers=headers,
@@ -279,6 +281,7 @@ async def discover_api_key_mcp_tools(
                 description=description,
                 args_schema=schema,
                 handle_tool_error=True,
+                metadata={MCP_TOOL_METADATA_KEY: True},
             )
             tools.append(tool)
 

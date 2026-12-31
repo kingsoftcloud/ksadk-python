@@ -281,8 +281,14 @@ A rejection during initialization cannot authorize resending a business call.
 Only a confirmed rejection of that tool request can release its pending dispatch.
 
 When SDK tracing is enabled, look for `mcp.tool.call` and `mcp.request_id`.
-The SDK filters transport trace metadata and redacts underlying MCP client spans
-before its own exporters. Independently registered exporters require their own filters.
+API key connections preserve explicitly configured `traceparent`, `tracestate` and
+`baggage` headers. Only configure values intended for that server. The SDK still
+filters automatically injected trace context. The logged `request_key` is a
+process-local HMAC digest. Deduplication uses the original key. Use `request_id`
+for cross-worker correlation.
+SDK exporters redact the underlying MCP transport spans and remove raw stacks
+and status descriptions from failed MCP tools and LangChain spans propagating
+the same exception. Independently registered exporters require their own filters.
 
 ### Safe error details
 

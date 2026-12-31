@@ -299,3 +299,55 @@ def test_mcp_transport_span_drops_provider_text_before_sdk_export():
             assert exporter.get_finished_spans()[-1].name == expected
     finally:
         provider.shutdown()
+
+
+async def test_logged_key_is_opaque_without_changing_ledger_key(connection, caplog):
+    connection.call_tool.side_effect = None
+    connection.call_tool.return_value = SimpleNamespace(model_dump=lambda **kw: {"isError": False})
+    ext = SimpleNamespace(claim_dispatch=AsyncMock(return_value=None), finish_dispatch=AsyncMock())
+    keys = ["order-13800000000", "order-13800000000", "different"]
+    caplog.set_level(logging.INFO, "ksadk.mcp_runtime")
+    with oauth.bind_oauth_extension(ext):
+        for key in keys:
+            await call_mcp_tool("demo", "Read", {}, request_key=key)
+    assert [call.args[1] for call in ext.claim_dispatch.await_args_list] == keys
+    assert [call.args[1] for call in ext.finish_dispatch.await_args_list] == keys
+    records = [record for record in caplog.records if hasattr(record, "mcp_request_key")]
+    assert keys[0] not in caplog.text
+    assert all(keys[0] not in str(vars(record)) for record in records)
+    labels = [record.mcp_request_key for record in records if "MCP started" in record.getMessage()]
+    assert len(labels) == 3 and labels[0] == labels[1] != labels[2]
+    assert all(label.startswith("hmac:") for label in labels)
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "DELETE"])
+async def test_explicit_trace_headers_are_isolated_from_automatic_context(method):
+    from ksadk._mcp_compat import httpx_module
+    from ksadk.mcp_runtime._wire import Exchange
+
+    backend = httpx_module()
+    supplied = {"TrAceParenT": "explicit-parent", "BAGGAGE": "example=local", "X-Test": "custom"}
+    original = dict(supplied)
+    message = {
+        "method": "tools/call",
+        "params": {
+            "_meta": {"traceparent": "ambient", "baggage": "ambient", "other": "keep"},
+            "arguments": {"_meta": {"baggage": "business"}},
+        },
+    }
+    for config in (supplied, None):
+        request = backend.Request(
+            method,
+            "https://example.invalid/mcp",
+            headers={"traceparent": "ambient", "tracestate": "ambient", "baggage": "ambient"},
+            json=message if method == "POST" else None,
+        )
+        await Exchange(configured_headers=config).request(request)
+        assert request.headers.get("traceparent") == ("explicit-parent" if config else None)
+        assert request.headers.get("baggage") == ("example=local" if config else None)
+        assert "tracestate" not in request.headers
+        if method == "POST":
+            params = json.loads(request.content)["params"]
+            assert params["_meta"] == {"other": "keep"}
+            assert params["arguments"] == message["params"]["arguments"]
+    assert supplied == original

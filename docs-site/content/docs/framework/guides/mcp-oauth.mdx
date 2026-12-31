@@ -255,7 +255,11 @@ async def query_catalog(tool_call_id, correlation_id=None):
 初始化通知的拒绝不会触发业务重发。只有确认本次工具请求被拒绝后，SDK 才会释放未完成的派发记录。
 
 启用 SDK 追踪后，可通过 `mcp.tool.call` 和 `mcp.request_id` 查找工具调用。
-SDK 会过滤 MCP 请求中的自动追踪字段，并在自身导出前清理底层 MCP 客户端 Span 中的错误原文。
+API Key 连接会保留显式配置的 `traceparent`、`tracestate` 和 `baggage` 请求头，
+请仅配置允许发送给该服务的值。SDK 仍会过滤自动注入的追踪上下文。
+日志中的 `request_key` 是本进程的 HMAC 摘要，实际去重键保持不变，跨进程排查请使用 `request_id`。
+SDK 在自身导出前清理底层 MCP Span 的错误原文，也会从失败的 MCP 工具及传播该异常的
+LangChain Span 中移除原始堆栈和状态描述。
 应用单独注册的导出器需自行配置过滤。
 
 ### 查看脱敏错误详情

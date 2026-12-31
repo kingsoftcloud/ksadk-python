@@ -98,3 +98,58 @@ async def test_tool_error_preserves_handled_result_and_safe_meta_code(provider, 
     assert "LimitExceeded" in message and "LimitExceeded" in caplog.text
     assert provider.marker not in message + caplog.text
     assert provider.calls == 1
+
+
+async def test_sdk_filters_mcp_errors_on_tool_and_parent_but_not_same_named_tool(provider):
+    import traceback
+
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from opentelemetry.trace import Status, StatusCode
+
+    from ksadk.tracing.setup import _register_span_processor
+
+    provider.failure = "rpc"
+    tool, = await provider.platform.discover_api_key_tools()
+    with mcp_request_context("attempt-one"), pytest.raises(ExceptionGroup) as caught:
+        await tool.ainvoke({})
+    # OpenInference records the exception separately on the tool and parent chain.
+    # Tool metadata does not propagate up to the parent.
+    stack = "".join(traceback.format_exception(caught.value))
+    assert provider.marker in stack
+    exporter = InMemorySpanExporter()
+    traces = TracerProvider()
+    _register_span_processor(traces, SimpleSpanProcessor(exporter))
+    try:
+        tracer = traces.get_tracer("openinference.instrumentation.langchain")
+        with tracer.start_as_current_span("parent") as span:
+            span.set_attribute("openinference.span.kind", "CHAIN")
+            span.set_status(Status(StatusCode.ERROR, stack))
+            span.add_event("exception", {"exception.stacktrace": stack})
+        with tracer.start_as_current_span(tool.name) as span:
+            span.set_attribute("openinference.span.kind", "TOOL")
+            span.set_attribute("metadata", json.dumps(tool.metadata))
+            span.set_attribute("ksadk.session_id", "fixture-session")
+            # Also protect the tool if its stack and exception note were truncated.
+            span.set_status(Status(StatusCode.ERROR, provider.marker))
+            span.add_event("exception", {"exception.stacktrace": provider.marker})
+        with tracer.start_as_current_span(tool.name) as span:
+            span.set_attribute("openinference.span.kind", "TOOL")
+            span.set_status(Status(StatusCode.ERROR, "ordinary failure"))
+            span.add_event("exception", {"exception.stacktrace": "ordinary stack"})
+        with tracer.start_as_current_span(tool.name) as span:
+            span.set_attribute("openinference.span.kind", "TOOL")
+            span.set_attribute("metadata", json.dumps(tool.metadata))
+            span.set_attribute("output.value", "success")
+        parent, failed, ordinary, success = exporter.get_finished_spans()
+        for record in (parent, failed):
+            assert record.status.status_code == StatusCode.ERROR
+            assert not record.status.description and not record.events
+            assert provider.marker not in record.to_json()
+        assert failed.attributes["session.id"] == "fixture-session"
+        assert ordinary.status.description == "ordinary failure"
+        assert ordinary.events[0].attributes["exception.stacktrace"] == "ordinary stack"
+        assert success.attributes["output.value"] == "success"
+    finally:
+        traces.shutdown()

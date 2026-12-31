@@ -17,6 +17,8 @@ from langgraph.graph import MessagesState
 from langgraph.types import Command
 from pydantic import PrivateAttr
 
+from ksadk.common.diagnostics import MCP_TOOL_METADATA_KEY
+
 from . import langgraph as oauth
 from .client import BrokerError
 
@@ -419,6 +421,7 @@ class McpOAuthTools:
             name=call["name"],
             description="Configured OAuth MCP operation",
             args_schema=schema,
+            metadata={MCP_TOOL_METADATA_KEY: True},
         )
         name = connection if connection is not None else binding[0]
         declaration = next((d for d in self.declarations if d["name"] == name), None)

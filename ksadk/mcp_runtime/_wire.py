@@ -24,14 +24,19 @@ async def invoke_tool(session, name, arguments):
     return await call(name, arguments)
 
 
-def prepare_request(request, *, identify=False):
+def prepare_request(request, *, identify=False, trace_headers=None):
     """Strip automatic trace propagation from the buffered MCP envelope only.
 
     The client SDK injects trace context after call_tool receives meta. Do not touch
     nested application keys (including arguments._meta) or read streaming bodies.
     """
+    # A transport or instrumentor can overwrite caller headers. Restore only
+    # the explicitly configured values, without copying ambient context.
     for name in _TRACE_KEYS:
-        request.headers.pop(name, None)
+        if trace_headers and name in trace_headers:
+            request.headers[name] = trace_headers[name]
+        else:
+            request.headers.pop(name, None)
     if request.method != "POST":
         return None
     try:
@@ -73,7 +78,12 @@ def _denial(response):
 class Exchange:
     """One MCP session can issue many POSTs, but owns at most one business call."""
 
-    def __init__(self):
+    def __init__(self, *, configured_headers=None):
+        self._trace_headers = {
+            key.lower(): value
+            for key, value in (configured_headers or {}).items()
+            if key.lower() in _TRACE_KEYS
+        }
         self.stateful = False
         self.phase = "initialize"
         self.status = None
@@ -93,7 +103,9 @@ class Exchange:
         self._tool = tool
 
     async def request(self, request):
-        message = prepare_request(request, identify=self._tool is not None)
+        message = prepare_request(
+            request, identify=self._tool is not None, trace_headers=self._trace_headers
+        )
         if self._tool is None or request.method != "POST":
             return
         if message is None:

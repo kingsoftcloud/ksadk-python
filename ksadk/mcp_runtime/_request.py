@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
+import os
 import re
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+
+from ksadk.common.diagnostics import MCP_FAILURE_NOTE
 
 from ._diagnostics import protect_inputs, render_event, safe_log, safe_message
 from ._errors import _MCPCallError, failure_details
@@ -17,6 +21,17 @@ logger = logging.getLogger(__name__)
 REQUEST_HEADER = "X-Ksc-Request-Id"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")
 _current = ContextVar[str | None]("ksadk_mcp_request_id", default=None)
+
+# Short-lived, process-local correlation only. Cross-worker searches use request_id.
+_LOG_KEY = os.urandom(32)
+
+
+def _key_label(request_key):
+    if not isinstance(request_key, str) or not request_key:
+        return "-"
+    # A plain digest would allow guessing low-entropy identifiers such as phone numbers.
+    value = request_key.encode("utf-8", "surrogatepass")
+    return "hmac:" + hmac.digest(_LOG_KEY, value, "sha256").hex()[:32]
 
 
 def current_mcp_request_id() -> str | None:
@@ -258,7 +273,7 @@ def _annotate_failure(error, call, fields):
         error.mcp_diagnostic = info
         if getattr(error, "request_id", None) is None:
             error.request_id = call.request_id
-        error.add_note(f"MCP: {message} | RequestId: {call.request_id}")
+        error.add_note(f"{MCP_FAILURE_NOTE} RequestId: {call.request_id} | MCP: {message}")
     except Exception:
         # Custom third-party exceptions may reject additional attributes.
         pass
@@ -282,7 +297,7 @@ def logged_call(server, tool, *, request_id=None, request_key=None, arguments=No
             "mcp_request_id": rid,
             "mcp_server": _label(server),
             "mcp_tool": _label(tool),
-            "mcp_request_key": _label(request_key),
+            "mcp_request_key": _key_label(request_key),
         }
         labels = (
             f"request_id={rid} server={fields['mcp_server']} tool={fields['mcp_tool']} "

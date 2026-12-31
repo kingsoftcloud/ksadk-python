@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from ksadk.tracing._otlp_session import OtlpSession
 from ksadk.tracing._span_projection import clone_span as _clone_span
+from ksadk.tracing._span_projection import project_mcp_span
 from ksadk.tracing.exporters.inmemory_exporter import InMemoryExporter
 from ksadk.tracing.identity import USER_ATTRIBUTES, current_trace_identity
 
@@ -624,11 +625,7 @@ class _SessionIdentitySpanProcessor(SpanProcessor):
 
     def on_end(self, span):
         # Shared by local, static OTLP, CloudMonitor and per-request routed exporters.
-        scope = getattr(getattr(span, "instrumentation_scope", None), "name", "")
-        if scope == "mcp-python-sdk":
-            span = _clone_span(
-                span, attributes=span.attributes or {}, resource=span.resource, mcp_transport=True
-            )
+        span = project_mcp_span(span)
         attributes = span.attributes or {}
         session_id = attributes.get("ksadk.session_id")
         user_id = attributes.get("ksadk.user_id")

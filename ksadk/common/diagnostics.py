@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 import traceback
 
+# LangChain callbacks may finish on another thread, outside the MCP call context.
+MCP_TOOL_METADATA_KEY = "ksadk.mcp.tool"
+MCP_FAILURE_NOTE = "[ksadk.mcp.failure]"
+
 _URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s<>\"']+")
 _AUTH = re.compile(r"\b(?:bearer|basic)\s+[^\s,;\"']+", re.IGNORECASE)
 _PRIVATE_HEADER = re.compile(
