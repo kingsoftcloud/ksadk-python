@@ -11,8 +11,9 @@ from .._request import (
     capture_receipt,
     current_mcp_request_id,
     logged_call,
-    request_headers,
 )
+from .._callbacks import ResponseAttempt
+from .._metadata import check_headers, outbound, preflight
 from .._wire import Exchange, invoke_tool, session_exchange
 from ._concurrency import timed
 from .client import BrokerError, MCPToolOutcomeUnknown
@@ -38,6 +39,9 @@ def create_mcp_agent(
     max_tool_calls=12,
     checkpointer=None,
     include_env_mcp=None,
+    request_metadata=None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ):
     """Build an opt-in LangGraph agent using named or platform-injected MCP connections.
 
@@ -66,6 +70,9 @@ def create_mcp_agent(
         tools=tools,
         max_tool_calls=max_tool_calls,
         checkpointer=checkpointer,
+        request_metadata=request_metadata,
+        on_mcp_response=on_mcp_response,
+        on_mcp_body_chunk=on_mcp_body_chunk,
         include_env_mcp=(mcp_servers is None) if include_env_mcp is None else bool(include_env_mcp),
     )
 
@@ -137,10 +144,15 @@ async def connect(credential):
     from ksadk._mcp_compat import streamable_http
     from .transport import http_client_factory
 
+    from .resource_headers import resolve_resource_headers
+
+    static = resolve_resource_headers(credential)
+    for value in static.values():
+        remember_bearer(value)
     remember_bearer(credential.get("access_token"))
     exchange = Exchange()
     async with http_client_factory(credential)(
-        headers=request_headers({"Authorization": "Bearer " + credential["access_token"]}),
+        headers={**static, "Authorization": "Bearer " + credential["access_token"]},
         timeout=30,
     ) as http_client:
         http_client.event_hooks["request"].append(exchange.request)
@@ -151,6 +163,7 @@ async def connect(credential):
             ) as (read, write):
                 async with ClientSession(read, write) as session:
                     session._ksadk_exchange = exchange
+                    exchange.resource_headers = static
                     with timed("initialize"):
                         hello = await session.initialize()
                     exchange.phase = "catalog"
@@ -159,7 +172,8 @@ async def connect(credential):
                     # concurrent discovery. Preserve per-session MCP validation.
                     tools = getattr(getattr(hello, "capabilities", None), "tools", None)
                     if (
-                        not exchange.stateful
+                        not static
+                        and not exchange.stateful
                         and tools is not None
                         and not getattr(tools, "list_changed", getattr(tools, "listChanged", False))
                         and callable(getattr(session, "_absorb_tool_listing", None))
@@ -306,6 +320,8 @@ async def _catalog(session, credential):
     if (
         reads is not None
         and isinstance(protocol, str)
+        and not credential.get("resource_headers")
+        and not credential.get("resource_headers_env")
         and credential.get("_direct")
         and credential.get("access_token")
         and credential.get("grant_version") is not None
@@ -382,6 +398,8 @@ async def _tool_session(config_id, request_key, credential):
                     current_mcp_request_id(),
                 )
                 return
+            while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+                exc = exc.exceptions[0]
             if isinstance(exc, BrokerError):
                 failure = exc
             else:
@@ -438,6 +456,10 @@ async def call_mcp_tool(
     policy=None,
     raise_on_error: bool = True,
     request_id: str | None = None,
+    request_headers: dict[str, str] | None = None,
+    request_meta: dict | None = None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ):
     """Execute a model-selected call in its own checkpointed graph node.
 
@@ -451,7 +473,12 @@ async def call_mcp_tool(
     with logged_call(
         config_id, tool, request_id=request_id, request_key=request_key, arguments=arguments
     ) as call:
-        result = await _call_mcp_tool(config_id, tool, arguments, request_key, policy, call)
+        fields = outbound(config_id, tool, request_headers, request_meta, call.request_id)
+        opts = {}
+        if fields or on_mcp_response is not None or on_mcp_body_chunk is not None:
+            opts = {"fields": fields, "on_mcp_response": on_mcp_response,
+                    "on_mcp_body_chunk": on_mcp_body_chunk}
+        result = await _call_mcp_tool(config_id, tool, arguments, request_key, policy, call, **opts)
         if result.get("isError"):
             if call.replayed:
                 # Old/custom ledgers may only have the original, unfiltered body.
@@ -469,16 +496,19 @@ async def call_mcp_tool(
                     tool_message=call.tool_error,
                     diagnostic=call.diagnostic,
                 )
-        elif not call.replayed and business_failure(
+        elif not call.replayed and (call.reason == "BUSINESS_ERROR" or business_failure(
             result.get("structuredContent", result.get("structured_content"))
-        ):
+        )):
             call.diagnostic = tool_diagnostic(result)
             call.tool_error = call.diagnostic["message"]
             call.reason = "BUSINESS_ERROR"
         return result
 
 
-async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
+async def _call_mcp_tool(
+    config_id, tool, arguments, request_key, policy, call, *,
+    fields=None, on_mcp_response=None, on_mcp_body_chunk=None,
+):
     from ksadk.events.run_authority import current_run_event_authority
 
     from .security import digest
@@ -492,7 +522,14 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
     # A resumed node obtains a fresh credential above; no open MCP connection
     # survives the approval interrupt.
     while True:
+        if fields and (
+            credential.get("resource_headers") or credential.get("resource_headers_env")
+        ):
+            from .resource_headers import resolve_resource_headers
+
+            check_headers(fields, resolve_resource_headers(credential))
         dispatched = False
+        seen = None
         exchange = None
         phase = "connect"
         result = None
@@ -504,6 +541,10 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                 if tool not in catalog:
                     raise BrokerError("MCP_TOOL_UNAVAILABLE")
                 validate_input_schema(tool_input_schema(catalog[tool]), arguments)
+                exchange = session_exchange(session)
+                if fields is not None and exchange is None:
+                    raise BrokerError("MCP_REQUEST_METADATA_UNSUPPORTED")
+                preflight(session, fields, getattr(exchange, "resource_headers", {}))
                 call_digest = digest([credential["config_ref"], tool, arguments])
                 phase = "claim_dispatch"
                 with timed("claim_dispatch"), capture_receipt(call):
@@ -513,9 +554,13 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                     dispatched = True
                     call.attempt += 1
                     phase = "call_tool"
-                    exchange = session_exchange(session)
                     if exchange:
-                        exchange.begin(tool)
+                        exchange.begin(tool, fields=fields)
+                    if on_mcp_response is not None or on_mcp_body_chunk is not None:
+                        seen = ResponseAttempt(
+                            exchange, request_id=call.request_id, attempt=call.attempt,
+                            on_mcp_response=on_mcp_response, on_mcp_body_chunk=on_mcp_body_chunk,
+                        )
                     try:
                         with timed("call_tool"):
                             reply = await invoke_tool(session, tool, arguments)
@@ -543,6 +588,12 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                             current_mcp_request_id(),
                         )
                         raise
+        except MCPToolOutcomeUnknown:
+            # A concurrent ledger transition may remove the slot before the
+            # final UPDATE. This attempt still received a real response.
+            if seen:
+                await seen.deliver(result)
+            raise
         except BrokerError as exc:
             if not dispatched:
                 exc.phase = exc.phase or phase
@@ -578,6 +629,8 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                             failure.request_id,
                             type(storage_error).__name__,
                         )
+                if seen:
+                    await seen.deliver(result)
                 raise failure from None
             try:
                 await extension.release_declined_dispatch(run_id, request_key, call_digest)
@@ -585,6 +638,9 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                 raise MCPToolOutcomeUnknown(
                     phase="release_declined_dispatch", reason="RELEASE_UNCONFIRMED"
                 ) from None
+            finally:
+                if seen:
+                    await seen.deliver()
             if rejection == "BUSINESS_PERMISSION_DENIED" or not credential.get("_direct"):
                 raise BrokerError(
                     rejection,
@@ -600,6 +656,8 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                 config_id, request_key, rejected_grant_version=credential["grant_version"]
             )
             continue
+        if seen and await seen.deliver(result):
+            call.reason = "BUSINESS_ERROR"
         return result
 
 

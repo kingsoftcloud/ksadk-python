@@ -13,21 +13,27 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from ..._diagnostics import safe_log
+from .._extensions import oauth_error
 from ..._request import current_mcp_request_id
 
 logger = logging.getLogger(__name__)
 
 
 class OAuthError(Exception):
-    def __init__(self, code: str, status: int = 409, *, phase=None, reason=None, http_status=None):
+    def __init__(
+        self, code: str, status: int = 409, *, phase=None, reason=None,
+        http_status=None, oauth_error=None,
+    ):
         self.code, self.status = code, status
+        self.oauth_error = oauth_error
         self.phase, self.reason, self.http_status = phase, reason, http_status
         super().__init__(code)
 
     @property
     def diagnostic(self):
         # The legacy status is the local action status, not a provider HTTP response.
-        return {"phase": self.phase, "reason": self.reason, "http_status": self.http_status}
+        return {"phase": self.phase, "reason": self.reason, "http_status": self.http_status,
+                **({"oauth_error": self.oauth_error} if self.oauth_error else {})}
 
 
 def _failure(code, phase, error, response=None):
@@ -418,6 +424,7 @@ class OAuthProtocol:
             raise OAuthError(
                 "OAUTH_CLIENT_INCOMPATIBLE",
                 phase="register_client",
+                oauth_error=oauth_error(response),
                 reason="HTTP_STATUS",
                 http_status=response.status_code,
             )
@@ -485,6 +492,7 @@ class OAuthProtocol:
             raise OAuthError(
                 "TOKEN_EXCHANGE_FAILED",
                 phase=phase,
+                oauth_error=oauth_error(response),
                 reason="HTTP_STATUS",
                 http_status=response.status_code,
             )
@@ -552,6 +560,7 @@ class OAuthProtocol:
                     raise OAuthError(
                         "REVOCATION_FAILED",
                         phase="revoke",
+                        oauth_error=oauth_error(response),
                         reason="HTTP_STATUS",
                         http_status=response.status_code,
                     )

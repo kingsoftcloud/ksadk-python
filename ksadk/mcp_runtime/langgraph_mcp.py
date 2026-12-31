@@ -32,7 +32,9 @@ from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
 from ._diagnostics import business_failure, tool_diagnostic
 from ._errors import failure_details
-from ._request import configured_request_id, logged_call, request_headers
+from ._callbacks import ResponseAttempt
+from ._metadata import call_options, outbound, preflight
+from ._request import configured_request_id, logged_call
 from ._wire import Exchange, invoke_tool, session_exchange
 
 _DECL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
@@ -90,7 +92,7 @@ async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.
 
     configured = config.headers
     exchange = Exchange(configured_headers=configured, streamable=config.transport != "sse")
-    headers = request_headers(configured)
+    headers = dict(configured or {})
     http_mod = httpx_module()
     async with http_mod.AsyncClient(
         headers=headers,
@@ -156,6 +158,9 @@ async def discover_api_key_mcp_tools(
     *,
     seen_names: set[str] | None = None,
     timeout: float = 30.0,
+    request_metadata=None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ) -> tuple[list[BaseTool], list[dict[str, Any]], list[str]]:
     """Discover tools from API Key / no-auth MCP servers (HTTP & SSE).
 
@@ -223,6 +228,7 @@ async def discover_api_key_mcp_tools(
                 _cfg: MCPServerConfig = cfg,
                 _raw_name: str = raw_name,
                 _timeout: float = timeout,
+                /,  # Provider arguments must never override the bound connection or tool.
                 **arguments: Any,
             ) -> str:
                 with logged_call(
@@ -232,13 +238,30 @@ async def discover_api_key_mcp_tools(
                     arguments=arguments,
                     headers=_cfg.headers,
                 ) as call:
-                    exchange = None
+                    exchange = seen = None
+                    selected = call_options(_cfg.name, _raw_name, request_metadata, None, None)
+                    fields = outbound(_cfg.name, _raw_name, selected.get("request_headers"),
+                                      selected.get("request_meta"), call.request_id)
                     try:
                         async with _open_api_key_session(_cfg, timeout=_timeout) as call_session:
                             exchange = session_exchange(call_session)
+                            if fields is not None and exchange is None:
+                                from .oauth.client import BrokerError
+                                raise BrokerError("MCP_REQUEST_METADATA_UNSUPPORTED")
+                            preflight(call_session, fields, {})
+                            if fields and any(k.lower() in fields[0] or k.lower() == "x-request-id"
+                                              for k in (_cfg.headers or {})):
+                                from .oauth.client import BrokerError
+                                raise BrokerError("MCP_REQUEST_METADATA_INVALID")
                             if exchange:
-                                exchange.begin(_raw_name)
+                                exchange.begin(_raw_name, fields=fields)
                             call.attempt = 1
+                            if on_mcp_response is not None or on_mcp_body_chunk is not None:
+                                seen = ResponseAttempt(
+                                    exchange, request_id=call.request_id, attempt=1,
+                                    on_mcp_response=on_mcp_response,
+                                    on_mcp_body_chunk=on_mcp_body_chunk,
+                                )
                             res = await invoke_tool(call_session, _raw_name, arguments)
                             call.http_status = exchange.status if exchange else None
                     except Exception as exc:
@@ -251,13 +274,16 @@ async def discover_api_key_mcp_tools(
                         call.http_status = details.get("http_status")
                         call.rpc_code = details.get("rpc_code")
                         call.reason = details["reason"]
+                        if seen:
+                            await seen.deliver()
                         # handle_tool_error=True consumes ToolException. Preserve
                         # protocol/transport errors and their original except* tree.
                         raise
                     else:
                         protocol_error = field(res, "is_error", "isError", default=False)
                         structured = field(res, "structured_content", "structuredContent")
-                        if not protocol_error and not business_failure(structured):
+                        marked = seen and await seen.deliver(res)
+                        if not protocol_error and not marked and not business_failure(structured):
                             return _format_tool_result(res)
                         result = {
                             "_meta": field(res, "meta", "_meta"),
@@ -322,6 +348,9 @@ def _oauth_server_options(cfg: MCPServerConfig) -> tuple[str, dict[str, Any]]:
         opts["client_ref"] = str(oauth_cfg["client_ref"])
     if cfg.tool_filter:
         opts["tool_filter"] = list(cfg.tool_filter)
+    for key in ("resource_headers", "resource_headers_env"):
+        if value := getattr(cfg, key, None):
+            opts[key] = dict(value)
     if cfg.tool_policies:
         opts["tool_policies"] = dict(cfg.tool_policies)
     return decl_name, opts
@@ -340,15 +369,22 @@ class PlatformMcpTools:
         execution_policies: Mapping[str, Mapping[str, Any]] | None = None,
         discovery_tools: bool = True,
         timeout: float = 30.0,
+        request_metadata=None,
+        on_mcp_response=None,
+        on_mcp_body_chunk=None,
     ):
         from ksadk.mcp_runtime.oauth.tools import McpOAuthTools
 
         self.api_key_configs = tuple(api_key_configs)
         self.oauth_display_names = dict(oauth_display_names or {})
         self.timeout = float(timeout)
+        self._hooks = {k: v for k, v in {
+            "request_metadata": request_metadata, "on_mcp_response": on_mcp_response,
+            "on_mcp_body_chunk": on_mcp_body_chunk}.items() if v is not None}
         self.oauth = (
             McpOAuthTools(
                 oauth_servers,
+                **self._hooks,
                 read_only_tools=read_only_tools,
                 execution_policies=execution_policies,
                 discovery_tools=discovery_tools,
@@ -371,6 +407,9 @@ class PlatformMcpTools:
         execution_policies: Mapping[str, Mapping[str, Any]] | None = None,
         discovery_tools: bool = True,
         timeout: float = 30.0,
+        request_metadata=None,
+        on_mcp_response=None,
+        on_mcp_body_chunk=None,
     ) -> PlatformMcpTools:
         configs = load_mcp_server_configs(raw_value)
         api_key_configs = [cfg for cfg in configs if cfg.auth_mode != "oauth"]
@@ -393,6 +432,9 @@ class PlatformMcpTools:
                 oauth_display.setdefault(name, name)
 
         return cls(
+            request_metadata=request_metadata,
+            on_mcp_response=on_mcp_response,
+            on_mcp_body_chunk=on_mcp_body_chunk,
             api_key_configs=api_key_configs,
             oauth_servers=merged_oauth or None,
             oauth_display_names=oauth_display,
@@ -433,6 +475,7 @@ class PlatformMcpTools:
             self.api_key_configs,
             seen_names=reserved,
             timeout=self.timeout,
+            **self._hooks,
         )
         # Only lock in process-wide cache when all configured servers succeeded;
         # partial failures stay retryable on the next turn so transient outages self-heal.
@@ -526,10 +569,16 @@ def load_langgraph_mcp_tools_from_env(
     execution_policies: Mapping[str, Mapping[str, Any]] | None = None,
     discovery_tools: bool = True,
     timeout: float = 30.0,
+    request_metadata=None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ) -> PlatformMcpTools:
     """Load platform-injected ``KSADK_MCP_SERVERS`` for LangGraph."""
     return PlatformMcpTools.from_env(
         raw_value,
+        request_metadata=request_metadata,
+        on_mcp_response=on_mcp_response,
+        on_mcp_body_chunk=on_mcp_body_chunk,
         extra_oauth_servers=extra_oauth_servers,
         read_only_tools=read_only_tools,
         execution_policies=execution_policies,

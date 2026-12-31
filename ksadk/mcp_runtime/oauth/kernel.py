@@ -14,7 +14,8 @@ from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
 from .._diagnostics import receipt_summary, tool_diagnostic
 from .._request import current_mcp_request_id, note_receipt
 from ._concurrency import ConcurrentReads, timed
-from .client import BrokerError, MCPToolOutcomeUnknown
+from ._extensions import diagnostic_fields
+from .client import BrokerClient, BrokerError, MCPToolOutcomeUnknown
 from .langgraph import MARKER, prepare_connection, require_wait_checkpoint
 from .security import digest, verify
 
@@ -660,6 +661,8 @@ class MCPAuthorizationExtension:
                     ),
                     error=exc.code,
                     rejected_grant_version=exc.rejected_grant_version,
+                    **({"diagnostic": diagnostic_fields(vars(exc))}
+                       if isinstance(self.client, BrokerClient) else {}),
                 )
                 if failed["status"] in {"credential_ready", "connecting"}:
                     # A refresh won the race. Retry this same completion before native resume.

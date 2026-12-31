@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+import zlib
 
 from ksadk._mcp_compat import httpx_module
 
+from ._callbacks import BODY_LIMIT
 from ._diagnostics import Redactor, _reason, compact, parse_json, unavailable
 from ._errors import rpc_projection
 
@@ -25,27 +28,64 @@ class _PrefixStream(httpx_module().AsyncByteStream):
         self.iterator = original.__aiter__()
         self.prefix = []
         self.failure = None
+        self.tail = None
 
     async def __aiter__(self):
         for chunk in self.prefix:
-            yield chunk
+            yield bytes(chunk)
         if self.failure is not None:
             raise self.failure
-        async for chunk in self.iterator:
+        async for chunk in self._remaining():
             yield chunk
 
-    async def aclose(self):
-        await self.original.aclose()
+    async def _remaining(self):
+        # Do not enqueue a thread-pool callback for each tiny network read.
+        pending = bytearray()
+        async for chunk in self.iterator:
+            if self.tail and self.tail.wants_chunks:
+                if len(pending) + len(chunk) >= _LIMIT:
+                    if pending:
+                        await self.tail.chunks(bytes(pending))
+                        pending.clear()
+                    await self.tail.chunks(chunk)
+                else:
+                    pending.extend(chunk)
+            yield chunk
+        if pending:
+            await self.tail.chunks(bytes(pending))
 
-    async def preview(self):
+    async def aclose(self):
+        try:
+            if self.tail and not self.failure:
+                # Some protocol clients never read plain HTTP failures. At
+                # close no consumer can still need the unbuffered remainder.
+                async with asyncio.timeout(0.25):
+                    async for _ in self._remaining():
+                        if not self.tail.wants_chunks:
+                            break
+        except Exception:
+            pass
+        finally:
+            await self.original.aclose()
+
+    async def preview(self, limit=_LIMIT):
         size = 0
         try:
             # Bound both work and latency when the protocol library ignores this body.
             async with asyncio.timeout(0.25):
                 async for chunk in self.iterator:
-                    self.prefix.append(chunk)
+                    if limit == BODY_LIMIT and len(chunk) < _LIMIT:
+                        if (
+                            not self.prefix
+                            or not isinstance(self.prefix[-1], bytearray)
+                            or len(self.prefix[-1]) >= _LIMIT
+                        ):
+                            self.prefix.append(bytearray())
+                        self.prefix[-1].extend(chunk)
+                    else:
+                        self.prefix.append(chunk)
                     size += len(chunk)
-                    if size > _LIMIT or len(self.prefix) > 128:
+                    if size > limit or len(self.prefix) > 128:
                         return None
         except Exception as exc:
             self.failure = exc
@@ -188,6 +228,7 @@ class _Events:
         self.data = []
         self.size = 0
         self.skip_lf = False
+        self.cursor = None
 
     def feed(self, text):
         if self.skip_lf:
@@ -213,45 +254,90 @@ class _Events:
                 self.event = line[6:].removeprefix(" ")
             elif line == "data" or line.startswith("data:"):
                 self.data.append(line[5:].removeprefix(" "))
+            elif line == "id" or line.startswith("id:"):
+                value = line[3:].removeprefix(" ")
+                if "\0" not in value:
+                    self.cursor = value or None
 
 
-def _observe_events(response, on_frame, abort, evidence):
+def _observe_events(response, on_frame, abort, evidence, attempt, on_cursor):
     """Inspect only text the streamable HTTP client reads. Never drain an SSE stream."""
     original = response.aiter_text
 
     async def observe(*args, **kwargs):
         del response.aiter_text
         events = _Events()
-        async for chunk in original(*args, **kwargs):
-            if events:
-                for raw in events.feed(chunk):
-                    if raw is None:
-                        evidence["diagnostic"]["capture"] = "partial"
-                        evidence["_unbound_frame"] = True
-                        abort()
-                        return
-                    try:
-                        if not raw:
-                            continue
-                        if len(raw.encode()) > _EVENT_LIMIT:
-                            # Still check the ID before yielding the final chunk.
-                            settled = await asyncio.to_thread(on_frame, raw, capture=False)
-                        else:
-                            settled = on_frame(raw)
-                        if settled:
-                            events = None
-                            break
-                    except (ValueError, RecursionError):
-                        abort()
-                        return
-            yield chunk
+
+        def invalid_frame():
+            nonlocal events
+            # On a resumable stream, normal EOF tells the 2.x client to
+            # reconnect. Reject the bad frame without starting another GET.
+            if httpx_module().__name__ == "httpx2" and (
+                events.cursor or response.request.method == "GET"
+            ):
+                events = None
+                raise httpx_module().SSEError("Invalid MCP response") from None
+            abort()
+
+        async def end_of_stream():
+            if events is None:
+                return
+            if events.size or events.pending:
+                # Never expose an unfinished event before its RPC ID is known.
+                evidence["diagnostic"]["capture"] = "partial"
+                if attempt:
+                    await attempt.entity(b"", partial=True)
+            if (
+                not events.cursor
+                and abort
+                and httpx_module().__name__ == "httpx"
+                and response.request.method != "GET"
+            ):
+                # 1.x otherwise leaves the call waiting for an event that can
+                # no longer arrive. A resumable stream is still owned by MCP.
+                abort()
+
+        try:
+            async for chunk in original(*args, **kwargs):
+                if events:
+                    for raw in events.feed(chunk):
+                        if raw is None:
+                            evidence["diagnostic"]["capture"] = "partial"
+                            evidence["_unbound_frame"] = True
+                            invalid_frame()
+                            return
+                        try:
+                            if not raw:
+                                continue
+                            if len(raw.encode()) > _EVENT_LIMIT:
+                                # Still check the ID before yielding the final chunk.
+                                settled = await asyncio.to_thread(on_frame, raw, capture=False)
+                            else:
+                                settled = on_frame(raw)
+                            if settled:
+                                if attempt:
+                                    await attempt.entity(
+                                        raw.encode(), frame=settled, binding="rpc_id"
+                                    )
+                                events = None
+                                break
+                        except (ValueError, RecursionError):
+                            invalid_frame()
+                            return
+                    if on_cursor and (not events or events.cursor):
+                        on_cursor(response.request.url, events.cursor if events else None)
+                yield chunk
+        except Exception:
+            await end_of_stream()
+            raise
+        await end_of_stream()
 
     # Both MCP generations consume the decoded text iterator. This hook is
     # scoped to one response, including gzip and split UTF-8 code points.
     response.aiter_text = observe
 
 
-async def observe_reply(response, rpc_id, evidence, abort):
+async def observe_reply(response, rpc_id, evidence, abort, *, attempt=None, on_cursor=None):
     """Do not use a client's synthesized code as evidence of a server RPC error."""
     status = response.status_code
     media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
@@ -268,25 +354,144 @@ async def observe_reply(response, rpc_id, evidence, abort):
         if not capture:
             evidence["diagnostic"]["capture"] = "partial"
             evidence["_unbound_frame"] = True
-            return True
+            return frame
         evidence.clear()
         if "error" in frame:
             err = frame["error"]
             evidence.update(rpc_projection(err["code"], err["message"], err.get("data")))
-        return True
+        return frame
 
     if media == "text/event-stream":
-        _observe_events(response, observe, abort, evidence)
+        _observe_events(response, observe, abort, evidence, attempt, on_cursor)
     elif media == "application/json" and status != 202:
         # Both generations already read a complete JSON reply. HTTPX caches
         # these bytes, so the original parser receives the same body once.
-        raw = await response.aread()
+        try:
+            raw = await response.aread()
+        except Exception:
+            if attempt:
+                # An interrupted frame cannot establish the original RPC ID.
+                await attempt.entity(b"", partial=True)
+            raise
         # Large tool results are still delivered intact. Keep their extra
         # validation off the event loop and never retain the parsed tree.
-        valid = await asyncio.to_thread(observe, raw) if len(raw) > _LIMIT else observe(raw)
-        if not valid:
+        try:
+            frame = await asyncio.to_thread(observe, raw) if len(raw) > _LIMIT else observe(raw)
+        except (ValueError, RecursionError):
+            if attempt:
+                await _raw_entity(response, rpc_id, attempt, raw)
+            raise
+        if not frame:
             raise ValueError("Missing MCP response")
-    elif status != 202 and httpx_module().__name__ == "httpx":
-        # 1.x sends an unbound exception to the session and leaves the original
-        # request waiting indefinitely when the response media is unsupported.
-        raise ValueError("Unsupported MCP response")
+        if attempt:
+            await attempt.entity(raw, frame=frame, binding="rpc_id")
+    else:
+        if attempt:
+            await observe_unparsed(response, rpc_id, attempt)
+        if status != 202 and httpx_module().__name__ == "httpx":
+            # 1.x sends an unbound exception to the session and leaves the original
+            # request waiting indefinitely when the response media is unsupported.
+            raise ValueError("Unsupported MCP response")
+
+
+async def _raw_entity(response, rpc_id, attempt, data, *, partial=False):
+    """Never pass an unrelated or ambiguous RPC envelope to either callback."""
+    try:
+        if data.lstrip().startswith((b"{", b"[", b"\xef\xbb\xbf")):
+            if partial:
+                await attempt.entity(b"", partial=True)
+                return
+            try:
+                value = (
+                    await asyncio.to_thread(parse_json, data)
+                    if len(data) > _LIMIT
+                    else parse_json(data)
+                )
+            except (json.JSONDecodeError, UnicodeError):
+                value = None  # malformed JSON is still an HTTP body
+            if isinstance(value, dict) and (
+                "jsonrpc" in value or "id" in value and {"error", "result"} & value.keys()
+            ):
+                if _bound_frame(value, rpc_id):
+                    await attempt.entity(data, frame=value, binding="rpc_id")
+                elif (
+                    response.status_code >= 400
+                    and "id" in value
+                    and value["id"] is None
+                    and "error" in value
+                    and _bound_frame(value, None)
+                ):
+                    # Null IDs cannot authorize a replay. The POST itself
+                    # uniquely binds this rejected HTTP response for inspection.
+                    await attempt.entity(data, frame=value, binding="http")
+                return
+            if isinstance(value, list) and any(
+                isinstance(v, dict) and "jsonrpc" in v for v in value
+            ):
+                return
+        await attempt.entity(data, partial=partial)
+    except Exception:
+        # An optional snapshot must not change protocol handling, including
+        # whether a denial is strong enough to release a dispatch claim.
+        return
+
+
+def _decompress(raw, encoding):
+    if encoding in ("", "identity"):
+        return raw, False
+    if encoding not in ("gzip", "deflate"):
+        raise ValueError("unsupported content encoding")
+    decoder = zlib.decompressobj(31 if encoding == "gzip" else 15)
+    data = decoder.decompress(raw, BODY_LIMIT + 1)
+    return data, not decoder.eof or bool(decoder.unused_data)
+
+
+async def observe_unparsed(response, rpc_id, attempt):
+    """Observe non-tool HTTP bodies without a second request or unbounded drain."""
+    try:
+        media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if media == "text/event-stream":
+            return
+        if response.is_stream_consumed:
+            await _raw_entity(response, rpc_id, attempt, response.content)
+            return
+        if (
+            response.status_code >= 400
+            and media == "application/json"
+            and httpx_module().__name__ == "httpx2"
+        ):
+            # MCP 2 reads JSON errors itself. Observe its decoded entity
+            # after the single read, including compressed and large frames.
+            original = response.aread
+
+            async def read():
+                del response.aread
+                try:
+                    data = await original()
+                except Exception:
+                    await attempt.entity(b"", partial=True)
+                    raise
+                await _raw_entity(response, rpc_id, attempt, data)
+                return data
+
+            response.aread = read
+            return
+        stream = _PrefixStream(response.stream)
+        response.stream = stream
+        data = await stream.preview(BODY_LIMIT)
+        partial = data is None
+        if partial:
+            data = b"".join(stream.prefix)
+        encoding = response.headers.get("content-encoding", "identity").strip().lower()
+        data, incomplete = _decompress(data, encoding)
+        await _raw_entity(response, rpc_id, attempt, data, partial=partial or incomplete)
+        if (
+            partial
+            and not stream.failure
+            and encoding == "identity"
+            and not data.lstrip().startswith((b"{", b"[", b"\xef\xbb\xbf"))
+            and attempt.wants_chunks
+        ):
+            stream.tail = attempt
+    except Exception:
+        return

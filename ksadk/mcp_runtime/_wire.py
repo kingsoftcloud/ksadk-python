@@ -2,30 +2,22 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 
 import anyio
 
-from ._request import current_mcp_request_id, log_provider_request_id
+from ._metadata import REQUEST_META as REQUEST_META
+from ._request import log_provider_request_id
 
-REQUEST_META = "com.ksyun.ksadk/requestId"
 _TRACE_KEYS = frozenset({"baggage", "tracestate", "traceparent"})
 
 
 async def invoke_tool(session, name, arguments):
     """Determine support before the single send. A TypeError may follow execution."""
     call = session.call_tool
-    request_id = current_mcp_request_id()
-    try:
-        meta = inspect.signature(call).parameters.get("meta")
-    except (ValueError, TypeError):
-        meta = None
-    if request_id and meta and meta.kind in (meta.KEYWORD_ONLY, meta.POSITIONAL_OR_KEYWORD):
-        kwargs = {"meta": {REQUEST_META: request_id}}
-    else:
-        kwargs = {}
     exchange = session_exchange(session)
+    fields = getattr(exchange, "outbound", None)
+    kwargs = {"meta": fields[1]} if fields else {}
     if exchange is None:
         return await call(name, arguments, **kwargs)
     # MCP may silently rewrite a foreign SSE frame's ID or leave the call
@@ -107,6 +99,7 @@ class Exchange:
         self.phase = "initialize"
         self.status = None
         self.denial = None
+        self.outbound = None
         self._tool = None
         self._request = None
         self._ambiguous = False
@@ -119,7 +112,8 @@ class Exchange:
         self.phase = "ready"
         self.denial = self.status = None
 
-    def begin(self, tool):
+    def begin(self, tool, *, fields=None):
+        self.outbound = fields
         self.phase = "call_tool"
         self._tool = tool
 
@@ -131,6 +125,8 @@ class Exchange:
             return
         if message is None:
             self._ambiguous = True
+            if self.outbound:
+                raise ValueError("Invalid MCP business envelope")
             return
         if message.get("method") != "tools/call":
             return
@@ -143,15 +139,65 @@ class Exchange:
             or params.get("name") != self._tool
         ):
             self._ambiguous = True
+            if self.outbound:
+                raise ValueError("Ambiguous MCP dispatch")
             return
+        if self.outbound:
+            headers, expected = self.outbound
+            meta = params.get("_meta")
+            if (
+                not isinstance(meta, dict)
+                or any(k not in meta or meta[k] != v for k, v in expected.items())
+                or "X-Request-Id" in request.headers
+                or any(k in request.headers for k in headers)
+            ):
+                raise ValueError("Invalid MCP request metadata")
+            request.headers.update(headers)
+            request.headers["X-Request-Id"] = expected[REQUEST_META]
         self._request = (object(), rpc_id)
         request.extensions["ksadk.mcp.request"] = self._request
+        request.extensions["ksadk.mcp.redirect_observer"] = self._redirect
+
+    async def _redirect(self, response):
+        # OAuth transport rejects redirects before HTTPX's response hooks.
+        self.status = response.status_code
+        attempt = getattr(self, "raw_attempt", None)
+        if attempt and not self._ambiguous:
+            from ._response import observe_unparsed
+
+            attempt.headers(response)
+            await observe_unparsed(response, self._request[1], attempt)
+
+    def _cursor(self, url, value):
+        self._resume = (url, value) if value else None
 
     async def response(self, response):
         log_provider_request_id("mcp", response)
         self.stateful |= "mcp-session-id" in response.headers
         request = response.request
         if request.method != "POST":
+            # A resumed event stream is not an independent business attempt.
+            # Do not attach a background reader's events or authorization errors.
+            if (
+                request.method == "GET"
+                and self.abort
+                and not self._ambiguous
+                and response.status_code == 200
+                and response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                == "text/event-stream"
+                and getattr(self, "_resume", None)
+                == (request.url, request.headers.get("last-event-id"))
+            ):
+                from ._response import observe_reply
+
+                await observe_reply(
+                    response,
+                    self._request[1],
+                    self._evidence,
+                    self.abort,
+                    attempt=getattr(self, "raw_attempt", None),
+                    on_cursor=self._cursor,
+                )
             return
         if self.phase in {"initialize", "catalog"}:
             self.status = response.status_code
@@ -161,17 +207,31 @@ class Exchange:
                 self._ambiguous = True
             self.status = response.status_code
             self.denial = _denial(response)
+            attempt = getattr(self, "raw_attempt", None) if not self._ambiguous else None
+            if attempt:
+                attempt.headers(response)
             if self.status >= 400 and not self._ambiguous:
-                from ._response import capture_error
+                from ._response import capture_error, observe_unparsed
 
                 self._evidence = await capture_error(
                     response, self._request[1], confirm=self._confirm if self.denial else None
                 )
+                if attempt:
+                    await observe_unparsed(response, self._request[1], attempt)
             elif self.streamable and 200 <= self.status < 300 and not self._ambiguous:
                 from ._response import observe_reply
 
                 self._evidence = {}
-                await observe_reply(response, self._request[1], self._evidence, self.abort)
+                await observe_reply(
+                    response,
+                    self._request[1],
+                    self._evidence,
+                    self.abort,
+                    attempt=attempt,
+                    on_cursor=self._cursor,
+                )
+            elif attempt and 300 <= self.status < 400:
+                await self._redirect(response)
 
     def _confirm(self):
         self._confirmed = True

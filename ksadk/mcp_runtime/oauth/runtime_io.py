@@ -3,7 +3,6 @@ from dataclasses import replace
 
 import httpx
 
-from .._request import request_headers
 from .local.protocol import MCPConnection, OAuthProtocol
 from .local.transport import PublicOAuthTransport
 
@@ -25,7 +24,6 @@ class RuntimeOAuthExecutor:
             raise BrokerError("OAUTH_UNTRUSTED_ENDPOINT")
         async with httpx.AsyncClient(
             transport=self.transport or PublicOAuthTransport(),
-            headers=request_headers(),
             timeout=15,
             follow_redirects=False,
             trust_env=False,

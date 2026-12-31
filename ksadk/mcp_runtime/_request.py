@@ -62,8 +62,7 @@ def _stable_request_id(request_key):
 
     run_id = getattr(current_run_event_authority(), "run_id", None)
     if isinstance(run_id, str) and run_id:
-        # Preserve the existing 32-hex format. Neither input leaves the SDK.
-        return digest(["ksadk.mcp.request/v1", run_id, request_key])[:32]
+        return "mcp-" + digest(["ksadk.mcp.request/v1", run_id, request_key])[:32]
     return None
 
 
@@ -75,15 +74,6 @@ def configured_request_id(headers):
         if key.lower() == REQUEST_HEADER.lower() and _IDENTIFIER.fullmatch(value):
             return value
     return None
-
-
-def request_headers(headers=None):
-    copied = dict(headers or {})
-    request_id = _current.get()
-    if request_id:
-        copied = {k: v for k, v in copied.items() if k.lower() != REQUEST_HEADER.lower()}
-        copied[REQUEST_HEADER] = request_id
-    return copied
 
 
 def log_provider_request_id(provider, response):

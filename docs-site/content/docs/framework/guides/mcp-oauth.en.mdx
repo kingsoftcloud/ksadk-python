@@ -229,23 +229,17 @@ trusted identity, Agent, configuration version, and task binding; local authoriz
 
 ## Correlate MCP requests and errors
 
-Both `call_mcp_tool` and `list_mcp_tools` take an optional `request_id`. An explicit ID
-takes precedence over `mcp_request_context`. By default the SDK generates a 32-character
-hexadecimal ID. Custom IDs may contain 1 to 128 ASCII letters, digits and underscores.
-Dots, colons and hyphens are allowed after the first character. Use opaque IDs without
-secrets or personal data. The SDK logs this ID and sends it as `X-Ksc-Request-Id` to MCP
-and the OAuth Broker. The SDK records a different gateway ID as
-`provider_request_id` only if it passes format and sensitive-value checks.
+An explicit `request_id` on `call_mcp_tool` or `list_mcp_tools` takes precedence over
+`mcp_request_context`. OAuth uses `mcp-` followed by 32 hexadecimal digits derived from
+the run and `request_key` across worker restarts. Without both inputs the ID is random.
+Custom IDs accept 1 to 128 ASCII letters, digits and underscores, plus dots, colons and
+hyphens after the first character. Avoid credentials and personal data. Downstream IDs
+appear as `provider_request_id` only after format and sensitive-value checks.
 
-For OAuth graph calls the default ID is stable for a given run and `request_key`,
-including after a worker restart. Without both inputs, automatic IDs are random.
-An explicit `mcp_request_context()` allocates an ID for the scope and overrides
-automatic per-call derivation. Reuse the same ID when resuming an explicit scope.
-
-With compatible clients the business `tools/call` request carries the same ID in
-`params._meta["com.ksyun.ksadk/requestId"]`. Older clients retain the header.
-Neither tool arguments nor JSON-RPC IDs change. If a call fails, the SDK does
-not retry it to negotiate metadata support.
+Correlation stays local by default. With per-call metadata enabled, only the business
+`tools/call` POST receives `X-Request-Id` and the matching
+`params._meta["com.ksyun.ksadk/requestId"]`. Initialization, notifications, discovery
+and authorization receive no dynamic fields. Tool arguments and JSON-RPC IDs stay unchanged.
 
 ```python
 from ksadk.mcp_runtime.oauth import call_mcp_tool
@@ -345,3 +339,77 @@ sets and fresh sessions. Successful OAuth consent does not prove A2A registratio
 or remote task completion.
 
 For private MCP servers reachable only from the enterprise network, see the [tool tunnel guide](/en/docs/framework/guides/tool-tunnel/).
+
+## Supply per-call metadata for a specific connection and tool
+
+This example assumes hosted ingress has explicitly admitted two public labels, `scene`
+and `channel`, for `cloud/lookup`. Upgrade ingress and workers first. The callback receives
+a read-only copy of the original admitted strings, even after recovery. Keep it deterministic
+and free of side effects. Use labels only for correlation or presentation. Never use them
+for authorization, billing, identity or selecting a write target.
+
+```bash
+export KSADK_MCP_REQUEST_METADATA=1
+export KSADK_MCP_REQUEST_POLICY='{"cloud":{"lookup":{"headers":["X-App-Scene"],"namespaces":["com.example"],"required_inputs":["scene","channel"]}}}'
+```
+
+```python
+from ksadk.mcp_runtime.oauth import McpOAuthTools
+
+def forward_context(connection, tool, inputs):
+    if (connection, tool) != ("cloud", "lookup"):
+        return {}
+    return {
+        "request_headers": {"X-App-Scene": inputs["scene"]},
+        "request_meta": {"com.example/channel": inputs["channel"]},
+    }
+
+def observe(response):
+    if response.source == "tool" and response.result is not None:
+        return response.result.get("accepted") is False
+    return None
+
+tools = McpOAuthTools(
+    ["cloud"], request_metadata=forward_context, on_mcp_response=observe
+)
+```
+
+Pass `request_headers` and `request_meta` directly to `call_mcp_tool`, or provide the
+synchronous `request_metadata` callback to `McpOAuthTools`, `create_mcp_agent` or a platform
+tool loader. Use original connection and tool names. The callback requires every configured
+`required_inputs` key. Disabled metadata or a client without `meta` support yields
+`MCP_REQUEST_METADATA_UNSUPPORTED` for an explicit request. Forbidden headers yield
+`MCP_HEADER_NOT_ALLOWED`. Invalid values, duplicates, excessive size or mapping failures
+yield `MCP_REQUEST_METADATA_INVALID`. Preflight failures prevent dispatch.
+
+Use non-reserved ASCII header names and printable values without surrounding whitespace.
+Static and per-call headers share limits of 16 entries, 1 KiB per value and 8 KiB overall.
+Use finite JSON up to four levels deep within an approved namespace. Including the ID,
+metadata permits 16 keys and 8 KiB. Keep credentials, cookies, routing and tracing fields out.
+
+OAuth connections accept public static `resource_headers` such as
+`{"X-App-Client": "reports"}`. Use `resource_headers_env` for references only, e.g.
+`{"X-App-Service-Key": "REPORTS_MCP_SERVICE_KEY"}`. The runtime independently approves the
+resource, header and variable. Missing bindings or values fail before connecting. Use only
+with trusted endpoints that do not echo secrets. Static fields go to resource initialization,
+discovery and calls, never to token exchange. Changes create a new connection version and may
+require authorization again.
+
+## Inspect a raw response inside your application
+
+`on_mcp_response` receives a read-only `McpResponse` once per actual attempt. Inspect
+`request_id`, `attempt`, `source`, `http_status`, `media_type`, `capture`, `binding` and
+where available `result`, `rpc_error` and `body`. Sources include `tool`, `rpc`, `http`
+and `transport`. A saved receipt does not trigger another callback. Returning `True`
+adds a failure diagnostic only. Ordinary callback errors leave the receipt and retry
+decision unchanged. Keep callbacks fast and cooperate with cancellation.
+
+Handle raw values as sensitive data in process. The body copy is bounded. Use
+`on_mcp_body_chunk(request_id, attempt, chunk)` for bytes from the same read.
+SSE exposes only the matching message. Check `capture` for `complete`, `partial`, `empty`
+or `unavailable`. Never resend a tool request to recover missing data.
+
+Hosted runtimes separately negotiate `diagnostics-v1` and `resource-headers-v1` via
+`X-MCP-Extensions`. Existing connections can use v1 without extensions. New connections
+requiring static headers fail closed without support. Before rollback, retire dependent
+mappings and static configurations and drain pending authorizations on their original version.

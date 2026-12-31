@@ -38,6 +38,7 @@ async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, noti
     backend = httpx_module()
     requests = []
     ids = set()
+    monkeypatch.setenv("KSADK_MCP_REQUEST_METADATA", "1")
 
     async def respond(request):
         if request.method != "POST":
@@ -45,13 +46,15 @@ async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, noti
         body = json.loads(request.content)
         method = body["method"]
         requests.append(method)
-        rid = request.headers["X-Ksc-Request-Id"]
-        ids.add(rid)
+        assert "X-Ksc-Request-Id" not in request.headers
+        rid = request.headers.get("X-Request-Id")
         meta = body.get("params", {}).get("_meta", {})
         if method == "tools/call":
-            assert meta["com.ksyun.ksadk/requestId"] == rid
+            assert rid and meta["com.ksyun.ksadk/requestId"] == rid
+            ids.add(rid)
             assert body["params"]["arguments"] == {}
         else:
+            assert rid is None
             assert "com.ksyun.ksadk/requestId" not in meta
         if method == "initialize":
             result = {
@@ -112,7 +115,7 @@ async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, noti
         else:
             assert (await call)["content"][0]["text"] == "ok"
 
-    assert len(ids) == 1
+    assert len(ids) == (0 if preflight_denial else 1)
     assert requests.count("tools/call") == (0 if preflight_denial else 2 if business == 401 else 1)
     async with ledger._connection() as conn:
         row = await conn.fetchrow("SELECT result FROM mcp_tool_dispatches")
@@ -125,6 +128,7 @@ async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, noti
 async def test_rotated_credential_and_legacy_tool_error_receipts(monkeypatch, ledger, caplog):
     backend = httpx_module()
     calls = []
+    monkeypatch.setenv("KSADK_MCP_REQUEST_METADATA", "1")
     first = "synthetic-previous-grant"
     raw = {"isError": True, "content": [{"type": "text", "text": "denied " + first}]}
 
@@ -145,7 +149,7 @@ async def test_rotated_credential_and_legacy_tool_error_receipts(monkeypatch, le
             result = {"tools": [{"name": "Read", "inputSchema": {"type": "object"}}]}
         else:
             assert method == "tools/call"
-            calls.append(request.headers["X-Ksc-Request-Id"])
+            calls.append(request.headers["X-Request-Id"])
             result = raw
         return backend.Response(200, json={"jsonrpc": "2.0", "id": frame["id"], "result": result})
 

@@ -212,19 +212,16 @@ client_options = {
 
 ## 关联 MCP 请求与错误
 
-`call_mcp_tool` 和 `list_mcp_tools` 接受可选的 `request_id`。SDK 优先使用调用方显式传入的 ID，
-其次使用 `mcp_request_context` 绑定的 ID，未指定时自动生成 32 位十六进制 ID。
-自定义 ID 限 1 到 128 个 ASCII 字符，首字符为字母、数字或下划线，后续还可使用点、冒号和连字符。
-这个 ID 会出现在日志和发往 MCP、OAuth Broker 的 `X-Ksc-Request-Id` 请求头中，请勿使用令牌、用户标识或会话内容。
-网关可能改写请求头。SDK 仅在另一个响应编号格式有效、通过敏感信息检查时记录 `provider_request_id`。
+`call_mcp_tool` 和 `list_mcp_tools` 先使用显式 `request_id`，再使用
+`mcp_request_context` 绑定的编号。OAuth 默认根据运行和 `request_key` 生成稳定的
+`mcp-` 加 32 位十六进制编号，跨 Worker 恢复仍可关联。缺少运行或请求键时使用随机编号。
+显式编号限 1 到 128 个 ASCII 字符，首字符是字母、数字或下划线，后续还允许点、冒号和连字符。
+不要使用令牌、用户标识或会话内容。只有通过格式和敏感信息检查的下游编号才会记为
+`provider_request_id`。
 
-OAuth 图节点默认根据当前运行和 `request_key` 生成稳定编号，切换 worker 后仍可关联。
-缺少这两个输入中的任一个时自动生成随机编号。显式使用 `mcp_request_context()` 会为该作用域
-分配编号并覆盖默认生成逻辑，恢复时请复用显式绑定的编号。
-
-客户端支持时，业务 `tools/call` 的 `params._meta["com.ksyun.ksadk/requestId"]`
-也会携带相同编号。旧客户端保留请求头。工具参数和 JSON-RPC ID 不变，SDK 不会为了尝试
-兼容 `_meta` 而重发工具请求。
+默认仅在应用内部关联。开启下方的单次请求功能后，SDK 仅为业务 `tools/call` POST 加入
+`X-Request-Id` 和同值的 `params._meta["com.ksyun.ksadk/requestId"]`。
+初始化、通知、目录和授权端不会收到这些动态字段。原工具参数和 JSON-RPC ID 保持不变。
 
 ```python
 from ksadk.mcp_runtime.oauth import call_mcp_tool
@@ -307,3 +304,71 @@ API Key MCP 可与这些工具对象接入同一个应用，但验证 OAuth 与 
 不要把 OAuth 授权成功当作 A2A 已注册、已授权或已完成远端任务。
 
 MCP 服务仅在企业内网可达时，参见[工具隧道接入指南](/cn/docs/framework/guides/tool-tunnel/)。
+
+## 按连接和工具传递单次请求信息
+
+下面的示例假定托管入口已为 `cloud/lookup` 单独准入非敏感的 `scene` 和 `channel`。
+入口和 Worker 必须先支持这两个来源。客户端不能直接传入内部上下文。应用回调只读取本次运行
+为该工具选取的字符串副本。恢复时读取原运行快照，回调可能重新执行，应保持无副作用。
+单次字段只能用于关联或展示，不应用于授权、计费、身份识别或选择写入目标。
+
+```bash
+export KSADK_MCP_REQUEST_METADATA=1
+export KSADK_MCP_REQUEST_POLICY='{"cloud":{"lookup":{"headers":["X-App-Scene"],"namespaces":["com.example"],"required_inputs":["scene","channel"]}}}'
+```
+
+```python
+from ksadk.mcp_runtime.oauth import McpOAuthTools
+
+def forward_context(connection, tool, inputs):
+    if (connection, tool) != ("cloud", "lookup"):
+        return {}
+    return {
+        "request_headers": {"X-App-Scene": inputs["scene"]},
+        "request_meta": {"com.example/channel": inputs["channel"]},
+    }
+
+def observe(response):
+    if response.source == "tool" and response.result is not None:
+        return response.result.get("accepted") is False
+    return None
+
+tools = McpOAuthTools(
+    ["cloud"], request_metadata=forward_context, on_mcp_response=observe
+)
+```
+
+低层应用可在 `call_mcp_tool` 直接传入 `request_headers` 和 `request_meta`。
+高层可在 `McpOAuthTools`、`create_mcp_agent` 或平台工具加载入口传入同步的 `request_metadata`。
+白名单中的连接和工具使用原始名称。填写 `required_inputs` 时，回调的输入必须包含这些字段。
+未启用功能或客户端缺少 `meta` 支持时，显式调用返回 `MCP_REQUEST_METADATA_UNSUPPORTED`。
+不允许的头名返回 `MCP_HEADER_NOT_ALLOWED`，无效值、重名、超限或回调失败返回
+`MCP_REQUEST_METADATA_INVALID`。这些预检在派发前完成，不会降级重发。
+
+自定义头使用非保留 ASCII 名称和可打印的非空 ASCII 值，静态与动态合计最多 16 项、
+每值 1 KiB、总计 8 KiB。自定义元数据使用批准的命名空间，值为有限 JSON，
+最多 4 层。含编号共计最多 16 项、8 KiB。禁止传入认证头、Cookie、路由、协议和追踪字段。
+不要把密钥写入单次头、元数据、日志或连接声明。
+
+OAuth 连接可另设 `resource_headers` 保存非敏感固定值，例如
+`{"X-App-Client": "reports"}`。`resource_headers_env` 仅保存引用名，例如
+`{"X-App-Service-Key": "REPORTS_MCP_SERVICE_KEY"}`，运行环境须独立允许该资源、头名和变量的组合。
+缺少授权或变量时建连失败。只在可信资源不会回显密钥时使用。静态头随资源初始化、目录和业务请求发送，
+不进入令牌交换。变更静态配置会产生新连接版本，可能要求重新授权。
+
+## 在应用内读取原始响应
+
+`on_mcp_response` 每次真实业务尝试收到一份只读的 `McpResponse`，包含
+`request_id`、`attempt`、`source`、`http_status`、`media_type`、`capture`、`binding`
+和适用的 `result`、`rpc_error`、`body`。来源可能是 `tool`、`rpc`、`http` 或 `transport`。
+回执重放不会再次触发。返回 `True` 仅追加业务失败诊断。回调普通异常不会更改回执或触发重试。
+回调应快速完成，异步逻辑应配合取消。
+
+原文可能包含对端回显的敏感数据，请仅在本进程按需处理。正文只保留有界副本。
+`on_mcp_body_chunk(request_id, attempt, chunk)` 可在同一次读取中接收字节块。
+SSE 仅交付匹配的事件，无法验证归属时不交付其他请求的内容。检查 `capture` 的
+`complete`、`partial`、`empty` 或 `unavailable` 状态，不能用再次调用补取缺失正文。
+
+托管环境通过 `X-MCP-Extensions` 分别协商 `diagnostics-v1` 与 `resource-headers-v1`。
+旧连接在未协商时继续走 v1。需要静态头的新连接缺少协商时会提前失败。
+回退前停用依赖新能力的映射和静态连接，待原版本的授权等待结束后再降级。

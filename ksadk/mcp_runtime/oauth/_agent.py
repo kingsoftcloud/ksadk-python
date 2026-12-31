@@ -38,12 +38,18 @@ class _Agent:
         execution_policies,
         *,
         include_env_mcp=False,
+        request_metadata=None,
+        on_mcp_response=None,
+        on_mcp_body_chunk=None,
     ):
         self.platform_mcp = None
         if include_env_mcp:
             from ksadk.mcp_runtime.langgraph_mcp import PlatformMcpTools
 
             self.platform_mcp = PlatformMcpTools.from_env(
+                request_metadata=request_metadata,
+                on_mcp_response=on_mcp_response,
+                on_mcp_body_chunk=on_mcp_body_chunk,
                 extra_oauth_servers=servers,
                 read_only_tools=read_only,
                 execution_policies=execution_policies,
@@ -53,7 +59,10 @@ class _Agent:
             )
         else:
             self.oauth = McpOAuthTools(
-                servers, read_only_tools=read_only, execution_policies=execution_policies
+                servers, read_only_tools=read_only, execution_policies=execution_policies,
+                request_metadata=request_metadata,
+                on_mcp_response=on_mcp_response,
+                on_mcp_body_chunk=on_mcp_body_chunk,
             )
         if type(limit) is not int or not 1 <= limit <= 128:
             raise ValueError("max_tool_calls must be between 1 and 128")
@@ -225,6 +234,9 @@ def build_agent(
     checkpointer,
     execution_policies=None,
     include_env_mcp=False,
+    request_metadata=None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ):
     agent = _Agent(
         model,
@@ -235,6 +247,9 @@ def build_agent(
         max_tool_calls,
         execution_policies,
         include_env_mcp=include_env_mcp,
+        request_metadata=request_metadata,
+        on_mcp_response=on_mcp_response,
+        on_mcp_body_chunk=on_mcp_body_chunk,
     )
     return _compile_agent(agent, checkpointer=checkpointer)
 

@@ -649,6 +649,9 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
             conversation_metadata[CONVERSATION_PREPROCESSING_METADATA_KEY] = prepared_conversation
             conversation_metadata["invocation_id"] = run_id
 
+        from ksadk.mcp_runtime._metadata import bind_mcp_context, validated_context
+
+        mcp_context = validated_context(command.payload.get("mcp_context"))
         start_request = StartRequest(
             input=command.payload.get("content"),
             user_id=effective_user_id,
@@ -684,6 +687,7 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                 ),
                 **continuation_metadata,
                 **conversation_metadata,
+                **({"mcp_context": mcp_context} if mcp_context else {}),
                 # Opaque policy reference is supplied only by a trusted
                 # ingress. The Provider resolves and reauthorizes it for
                 # this exact Run; Kernel owns no plugin policy semantics.
@@ -723,7 +727,7 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                 message_id=carrier.get("message_id"),
             )
             binding = claim_task(verified, command.correlation_id or str(command.command_id))
-        with start_session_scope:
+        with start_session_scope, bind_mcp_context(mcp_context):
             if callable(prepare_continuation) and continuation_metadata.get("thread_id"):
                 predecessor_id = continuation_metadata.get("continuation_run_id")
                 predecessor = await self._store.load_run(predecessor_id) if predecessor_id else None
@@ -746,6 +750,9 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
             "handle_digest": handle_digest(handle),
             "tenant_id": command.tenant_id,
         }
+        if mcp_context and start_snapshot is None:
+            # Lightweight adapters normally persist no StartRequest.
+            running_update["mcp_context"] = mcp_context
         if start_snapshot is not None:
             # Private RunRecord metadata, committed before the stream can
             # invoke tools or contact a model. Never a public control payload.
@@ -915,6 +922,18 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
         run: RunRecord,
         guard: ActivationWriteGuard,
     ) -> None:
+        from ksadk.mcp_runtime._metadata import bind_mcp_context
+
+        # Recovery always binds the original invocation, never a follow-up
+        # response, a browser callback or a different message in this session.
+        snapshot = run.metadata.get("start_request") or {}
+        inputs = (snapshot.get("metadata") or {}).get("mcp_context") or run.metadata.get(
+            "mcp_context"
+        )
+        with bind_mcp_context(inputs):
+            return await self._consume_bound_stream(execution, run, guard)
+
+    async def _consume_bound_stream(self, execution, run, guard):
         if self._session_events is None:
             return await self._consume_owned_stream(execution, run, guard)
         from ksadk.events.run_authority import RunEventAuthority, bind_run_event_authority

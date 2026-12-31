@@ -411,6 +411,25 @@ _ENV_VAR_REGISTRY_ITEMS: tuple[EnvVarSpec, ...] = (
         "Internal bundled MCP adapter runtime requirement constant.",
     ),
     EnvVarSpec(
+        "KSADK_MCP_RESOURCE_HEADER_BINDINGS",
+        "configs",
+        "Runtime-only MCP resource header references.",
+        sensitive=True,
+        documented=False,
+    ),
+    EnvVarSpec(
+        "KSADK_MCP_REQUEST_METADATA",
+        "mcp_runtime",
+        "Enable opt-in per-call MCP metadata.",
+        "0",
+    ),
+    EnvVarSpec(
+        "KSADK_MCP_REQUEST_POLICY",
+        "mcp_runtime",
+        "MCP connection and tool request metadata allowlist.",
+        sensitive=True,
+    ),
+    EnvVarSpec(
         "KSADK_MCP_KEY",
         "mcp_runtime",
         "MCP service API key (also reused by ksyun web search provider).",

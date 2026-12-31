@@ -15,6 +15,7 @@ from ksadk.mcp_runtime.oauth._agent import _Agent
 
 @pytest.fixture
 def provider(monkeypatch):
+    monkeypatch.setenv("KSADK_MCP_REQUEST_METADATA", "1")
     backend = httpx_module()
     state = SimpleNamespace(failure=None, calls=0, marker="synthetic-value-for-redaction")
 
@@ -41,7 +42,7 @@ def provider(monkeypatch):
         else:
             assert method == "tools/call"
             state.calls += 1
-            assert request.headers["X-Ksc-Request-Id"] == "attempt-one"
+            assert request.headers["X-Request-Id"] == "attempt-one"
             if state.failure == "business":
                 result = {
                     "isError": False,

@@ -1,15 +1,27 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from pathlib import Path
 from typing import Callable
 
 import httpx
 
-from .._diagnostics import protect_inputs
+from .._diagnostics import protect_inputs, safe_log
 from .._errors import _MCPCallError
-from .._request import log_provider_request_id, request_headers
+from .._request import log_provider_request_id
+from ._extensions import (
+    DIAGNOSTICS,
+    EXTENSION_HEADER,
+    RESOURCE_HEADERS,
+    broker_reason,
+    configuration_code,
+    diagnostic_fields,
+    negotiate,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class BrokerError(_MCPCallError):
@@ -23,10 +35,18 @@ class BrokerError(_MCPCallError):
         }
     )
 
-    def __init__(self, code, *, retry_after=None, rejected_grant_version=None, **details):
+    def __init__(self, code, *, retry_after=None, rejected_grant_version=None, oauth_error=None,
+                 broker_http_status=None, **details):
         super().__init__(code, **details)
+        self.oauth_error = oauth_error
+        self.broker_http_status = broker_http_status
         self.retry_after = retry_after
         self.rejected_grant_version = rejected_grant_version
+
+    def public_error(self, *, include_request_id=False):
+        result = super().public_error(include_request_id=include_request_id)
+        result["error"] = configuration_code(self.code) or self.code
+        return result
 
 
 class MCPToolOutcomeUnknown(_MCPCallError):
@@ -50,15 +70,40 @@ class BrokerClient:
         self.project_dir = project_dir
         self._runtime_executor = None
         self._provider_io = None
+        self._extensions = ()
 
     @classmethod
     def from_token_file(cls, url, path, **kwargs):
         return cls(url, lambda: Path(path).read_text().strip(), **kwargs)
 
     async def call(self, operation, **body):
+        from .contract import CAPABILITY
+
+        capability = operation == "GetMcpAuthorizationCapabilities"
+        if capability:
+            self._provider_io, self._extensions = None, ()
+        declaration = body.get("declaration")
+        if isinstance(declaration, dict) and (
+            declaration.get("resource_headers") or declaration.get("resource_headers_env")
+        ):
+            if self._provider_io is None:
+                await self.capabilities()
+            if RESOURCE_HEADERS not in self._extensions:
+                raise BrokerError("MCP_REQUEST_METADATA_UNSUPPORTED")
+        if "diagnostic" in body:
+            details = diagnostic_fields(body.pop("diagnostic"))
+            if details and body.get("error") and DIAGNOSTICS in self._extensions and (
+                (operation == "ConfirmMcpAuthorizationWait" and body.get("phase") in (
+                    "connection_failed", "authorization_failed", "resume_unknown"
+                ))
+                or (operation == "RuntimeMcpOAuthIO" and body.get("io_action") == "complete")
+            ):
+                body["diagnostic"] = details
         for attempt in range(31):
             try:
-                headers = request_headers({"Authorization": "Bearer " + self.token_source()})
+                headers = {"Authorization": "Bearer " + self.token_source()}
+                if self._extensions and not capability:
+                    headers[EXTENSION_HEADER] = ", ".join(self._extensions)
                 response = await self.http.post(
                     self.url + "/agentengine/internal/mcp-oauth/" + operation,
                     json=body,
@@ -76,17 +121,44 @@ class BrokerClient:
             if response.status_code == 200:
                 if not isinstance(data, dict):
                     raise BrokerError("BROKER_UNAVAILABLE")
-                if operation == "GetMcpAuthorizationCapabilities":
+                if capability:
+                    if data != CAPABILITY:
+                        raise BrokerError("MCP_OAUTH_CONTRACT_MISMATCH")
+                    values = response.headers.get_list(EXTENSION_HEADER)
+                    if len(values) == 1 and len(values[0]) <= 256:
+                        self._extensions = negotiate(values[0])
                     self._provider_io = response.headers.get("X-MCP-Provider-IO") == "runtime/v1"
+                if operation in {"LookupMcpCredential", "ResolveMcpCredential"}:
+                    credential = (
+                        data.get("credential") if operation == "LookupMcpCredential" else data
+                    )
+                    if (
+                        isinstance(credential, dict)
+                        and RESOURCE_HEADERS not in self._extensions
+                        and (
+                            credential.get("resource_headers")
+                            or credential.get("resource_headers_env")
+                        )
+                    ):
+                        raise BrokerError("MCP_REQUEST_METADATA_UNSUPPORTED")
+                if data.get("wait_id") and data.get("error"):
+                    data["error"] = broker_reason(data["error"])
                 return data
+            if response.status_code == 422 and "diagnostic" in body:
+                # A mixed fleet may route the receipt to a strict v1 worker.
+                # Only drop the optional field. Never acquire another provider claim.
+                body.pop("diagnostic")
+                return await self.call(operation, **body)
             code = data.get("ReasonCode") if isinstance(data, dict) else None
-            if not code:
+            if not isinstance(code, str) or not code:
                 code = {
                     429: "MCP_CONTROL_RATE_LIMITED",
                     502: "MCP_CONTROL_UNAVAILABLE",
                     503: "MCP_CONTROL_UNAVAILABLE",
                     504: "MCP_CONTROL_TIMEOUT",
                 }.get(response.status_code, "BROKER_REJECTED")
+            else:
+                code = broker_reason(code)
             # Only a missing name on a binding request can use the uploaded project's
             # declaration. Existing published policies and explicit bindings win.
             if (
@@ -110,7 +182,12 @@ class BrokerClient:
                 delay = None
                 if retry_after.isascii() and retry_after.isdecimal():
                     delay = int((retry_after.lstrip("0") or "0")[:9])
-                raise BrokerError(code, retry_after=delay)
+                details = {}
+                if DIAGNOSTICS in self._extensions and isinstance(data, dict):
+                    details = diagnostic_fields(data.get("Diagnostic"))
+                raise BrokerError(
+                    code, retry_after=delay, broker_http_status=response.status_code, **details
+                )
             await asyncio.sleep(0.5)
 
     async def capabilities(self):
@@ -163,6 +240,7 @@ class BrokerClient:
                         claim=operation["claim"],
                         result=result,
                         error=error,
+                        diagnostic=diagnostic,
                     )
                     break
                 except BrokerError as exc:
@@ -171,6 +249,13 @@ class BrokerClient:
                         exc.code not in BrokerError.transient_codes
                         or time.monotonic() + delay >= delivery_deadline
                     ):
+                        if error:
+                            safe_log(
+                                logger, logging.WARNING, "MCP provider failure receipt unconfirmed "
+                                "operation=%s broker_http_status=%s", operation["kind"],
+                                exc.broker_http_status,
+                            )
+                            raise BrokerError(error, **diagnostic) from exc
                         raise
                     await asyncio.sleep(delay)
                     backoff = min(5, 2 * backoff)
@@ -198,6 +283,7 @@ class BrokerClient:
 
     async def confirm(
         self, wait_id, runtime_ref=None, *, phase=None, error=None, rejected_grant_version=None,
+        diagnostic=None,
     ):
         return await self.call(
             "ConfirmMcpAuthorizationWait",
@@ -205,6 +291,7 @@ class BrokerClient:
             runtime_ref=runtime_ref,
             phase=phase,
             error=error,
+            diagnostic=diagnostic,
             **({"rejected_grant_version": rejected_grant_version} if rejected_grant_version is not None else {}),
         )
 

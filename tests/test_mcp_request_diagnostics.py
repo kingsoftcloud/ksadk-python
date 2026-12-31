@@ -126,7 +126,7 @@ async def test_summary_write_failure_does_not_hide_rpc_error(connection):
     )
     with oauth.bind_oauth_extension(extension), pytest.raises(MCPToolOutcomeUnknown) as caught:
         await call_mcp_tool("demo", "Read", {}, request_key="key")
-    assert len(caught.value.request_id) == 32
+    assert caught.value.request_id.startswith("mcp-") and len(caught.value.request_id) == 36
     assert caught.value.rpc_code == -32603
     extension.release_declined_dispatch.assert_not_awaited()
 
@@ -147,20 +147,20 @@ async def test_parallel_calls_isolate_request_ids_and_log_results(connection, ca
             call_mcp_tool("demo", "Read", {"index": 1}, request_key="a"),
             call_mcp_tool("demo", "Read", {"index": 2}, request_key="b", request_id="external"),
         )
-    assert seen[2] == "external" and len(seen[1]) == 32
+    assert seen[2] == "external" and len(seen[1]) == 36
     assert current_mcp_request_id() is None
     for rid in seen.values():
         assert f"MCP started request_id={rid}" in caplog.text
         assert f"MCP completed request_id={rid}" in caplog.text
 
 
-async def test_broker_and_mcp_use_bound_header_without_mutating_arguments(monkeypatch, caplog):
+async def test_broker_and_catalog_never_receive_tool_request_header(monkeypatch, caplog):
     from ksadk.mcp_runtime.oauth import transport
 
     received = []
 
     async def broker(request):
-        received.append(request.headers["X-Ksc-Request-Id"])
+        received.append(request.headers.get("X-Ksc-Request-Id"))
         assert "request_id" not in json.loads(request.content)
         return httpx.Response(
             200, json={"status": "authorized"}, headers={"X-Ksc-Request-Id": "gateway-id"}
@@ -169,7 +169,7 @@ async def test_broker_and_mcp_use_bound_header_without_mutating_arguments(monkey
     def factory(credential):
         @asynccontextmanager
         async def client(*, headers, timeout):
-            received.append(headers["X-Ksc-Request-Id"])
+            received.append(headers.get("X-Ksc-Request-Id"))
             raise BrokerError("STOP_BEFORE_NETWORK")
             yield
 
@@ -184,7 +184,7 @@ async def test_broker_and_mcp_use_bound_header_without_mutating_arguments(monkey
             with pytest.raises(BrokerError, match="STOP_BEFORE_NETWORK"):
                 async with oauth.connect({"access_token": "fixture"}):
                     pytest.fail("unexpected network access")
-    assert received == ["caller", "caller"]
+    assert received == [None, None]
     assert "provider_request_id=gateway-id" in caplog.text
     assert current_mcp_request_id() is None
     with pytest.raises(ValueError), mcp_request_context("unsafe\r\ninjected: value"):
@@ -226,7 +226,7 @@ async def test_metadata_support_checked_before_sending():
         await invoke_tool(SimpleNamespace(call_tool=legacy), "Read", {})
         with pytest.raises(TypeError, match="after sending"):
             await invoke_tool(SimpleNamespace(call_tool=modern), "Read", {})
-    assert sent == ["Read", {"com.ksyun.ksadk/requestId": "example"}]
+    assert sent == ["Read", None]
 
 
 @pytest.mark.parametrize("resource", [True, False])
