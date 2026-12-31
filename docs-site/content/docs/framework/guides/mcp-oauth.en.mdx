@@ -234,8 +234,8 @@ takes precedence over `mcp_request_context`. By default the SDK generates a 32-c
 hexadecimal ID. Custom IDs may contain 1 to 128 ASCII letters, digits and underscores.
 Dots, colons and hyphens are allowed after the first character. Use opaque IDs without
 secrets or personal data. The SDK logs this ID and sends it as `X-Ksc-Request-Id` to MCP
-and the OAuth Broker. If a gateway returns a different valid ID, the SDK also logs
-`provider_request_id`.
+and the OAuth Broker. The SDK records a different gateway ID as
+`provider_request_id` only if it passes format and sensitive-value checks.
 
 For OAuth graph calls the default ID is stable for a given run and `request_key`,
 including after a worker restart. Without both inputs, automatic IDs are random.
@@ -279,6 +279,20 @@ A provider HTTP 503 can produce a synthetic RPC error in the client library.
 Use the recorded HTTP status and the original provider message when available.
 A rejection during initialization cannot authorize resending a business call.
 Only a confirmed rejection of that tool request can release its pending dispatch.
+If HTTP 401 or 403 carries a success result, the JSON-RPC ID differs, or the refusal
+cannot be verified, the SDK keeps the dispatch and reports `MCP_TOOL_OUTCOME_UNKNOWN`.
+Check the provider's records before taking further action. Resuming the same run
+with the same `request_key` prevents a second dispatch. A new key starts a separate operation.
+
+For protocol failures, `McpOAuthTools` sends the model only the `error` code by default.
+Binding a correlation ID via `mcp_request_context()` also includes `error_info.request_id`.
+The application still receives the original tool result. An explicit boolean `false`
+in `structuredContent.success` or `structuredContent.ok` adds a business failure
+diagnostic without changing `isError`, the tool message status or the receipt.
+If the result lacks a reason, the SDK can use a sanitized `_meta.error.message` as a fallback.
+
+For Streamable HTTP, SSE events above 1 MiB skip diagnostic text capture but still undergo ID checks.
+The SDK treats events above its 16 MiB validation limit as unconfirmed. The MCP client may impose a lower limit.
 
 When SDK tracing is enabled, look for `mcp.tool.call` and `mcp.request_id`.
 API key connections preserve explicitly configured `traceparent`, `tracestate` and

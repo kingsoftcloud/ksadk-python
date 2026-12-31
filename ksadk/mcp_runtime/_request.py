@@ -96,6 +96,7 @@ def log_provider_request_id(provider, response):
         and isinstance(upstream, str)
         and upstream != request_id
         and _IDENTIFIER.fullmatch(upstream)
+        and safe_message(upstream) == upstream
     ):
         safe_log(
             logger,

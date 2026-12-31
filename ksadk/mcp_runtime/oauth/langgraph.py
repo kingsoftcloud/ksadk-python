@@ -5,7 +5,7 @@ import os
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
-from .._diagnostics import remember_bearer, safe_log, tool_diagnostic
+from .._diagnostics import business_failure, remember_bearer, safe_log, tool_diagnostic
 from .._errors import failure_details, failure_phase
 from .._request import (
     capture_receipt,
@@ -469,6 +469,12 @@ async def call_mcp_tool(
                     tool_message=call.tool_error,
                     diagnostic=call.diagnostic,
                 )
+        elif not call.replayed and business_failure(
+            result.get("structuredContent", result.get("structured_content"))
+        ):
+            call.diagnostic = tool_diagnostic(result)
+            call.tool_error = call.diagnostic["message"]
+            call.reason = "BUSINESS_ERROR"
         return result
 
 
@@ -524,7 +530,7 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                     except Exception as error:
                         # Leave the sanitized provider message to the outer call log.
                         status = exchange.status if exchange else None
-                        if status and status >= 400:
+                        if status and exchange.evidence is not None:
                             code = failure_details(error, status, exchange.evidence).get("rpc_code")
                         else:
                             code = getattr(getattr(error, "error", None), "code", None)

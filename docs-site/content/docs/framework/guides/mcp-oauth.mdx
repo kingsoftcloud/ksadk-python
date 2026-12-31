@@ -216,7 +216,7 @@ client_options = {
 其次使用 `mcp_request_context` 绑定的 ID，未指定时自动生成 32 位十六进制 ID。
 自定义 ID 限 1 到 128 个 ASCII 字符，首字符为字母、数字或下划线，后续还可使用点、冒号和连字符。
 这个 ID 会出现在日志和发往 MCP、OAuth Broker 的 `X-Ksc-Request-Id` 请求头中，请勿使用令牌、用户标识或会话内容。
-网关可能改写请求头。若响应带回另一个有效 ID，SDK 会同时记录 `provider_request_id`。
+网关可能改写请求头。SDK 仅在另一个响应编号格式有效、通过敏感信息检查时记录 `provider_request_id`。
 
 OAuth 图节点默认根据当前运行和 `request_key` 生成稳定编号，切换 worker 后仍可关联。
 缺少这两个输入中的任一个时自动生成随机编号。显式使用 `mcp_request_context()` 会为该作用域
@@ -253,6 +253,19 @@ async def query_catalog(tool_call_id, correlation_id=None):
 表示资源元数据发现，`discovery_metadata` 表示授权服务器元数据发现。
 部分客户端会把 HTTP 503 转换成通用 RPC 错误，排查时请结合收到的 HTTP 状态及服务端消息。
 初始化通知的拒绝不会触发业务重发。只有确认本次工具请求被拒绝后，SDK 才会释放未完成的派发记录。
+如果 HTTP 401 或 403 同时带回成功结果、JSON-RPC 编号不匹配，或拒绝响应无法核实，
+SDK 会保留派发记录并报告 `MCP_TOOL_OUTCOME_UNKNOWN`。请先到下游核对执行记录。
+使用同一运行和 `request_key` 恢复不会再次派发，换一个键会被视为另一笔操作。
+
+`McpOAuthTools` 将协议失败交给模型时，默认只提供 `error` 错误码。
+通过 `mcp_request_context()` 显式绑定编号后，模型还可读取 `error_info.request_id`。
+工具返回的业务结果仍按原样交给应用。若 `structuredContent.success` 或
+`structuredContent.ok` 明确为布尔值 `false`，SDK 会记录业务失败诊断，保持
+`isError`、工具消息状态和回执不变。仅在缺少正文说明时，才从 `_meta.error.message`
+提取脱敏摘要。
+
+Streamable HTTP 的 SSE 单条事件超过 1 MiB 后不再采集正文诊断，仍校验响应编号。
+SDK 的单条事件校验上限为 16 MiB，超过后按结果未确认处理。MCP 客户端自身可能有更低的限制。
 
 启用 SDK 追踪后，可通过 `mcp.tool.call` 和 `mcp.request_id` 查找工具调用。
 API Key 连接会保留显式配置的 `traceparent`、`tracestate` 和 `baggage` 请求头，

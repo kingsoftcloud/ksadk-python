@@ -42,6 +42,17 @@ def provider(monkeypatch):
             assert method == "tools/call"
             state.calls += 1
             assert request.headers["X-Ksc-Request-Id"] == "attempt-one"
+            if state.failure == "business":
+                result = {
+                    "isError": False,
+                    "content": [],
+                    "structuredContent": {"ok": False, "message": "busy " + state.marker},
+                }
+                return backend.Response(
+                    200,
+                    json={**envelope, "result": result},
+                    headers={"X-Ksc-Request-Id": state.marker},
+                )
             if state.failure == "http":
                 return backend.Response(503, json={"message": "busy " + state.marker})
             if state.failure == "rpc":
@@ -153,3 +164,18 @@ async def test_sdk_filters_mcp_errors_on_tool_and_parent_but_not_same_named_tool
         assert success.attributes["output.value"] == "success"
     finally:
         traces.shutdown()
+
+
+
+async def test_api_key_business_error_keeps_return_but_not_echoed_key(provider, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, "ksadk.mcp_runtime")
+    provider.failure = "business"
+    tool, = await provider.platform.discover_api_key_tools()
+    with mcp_request_context("attempt-one"):
+        result = await tool.ainvoke({})
+    assert json.loads(result) == {"ok": False, "message": "busy " + provider.marker}
+    assert "BUSINESS_ERROR" in caplog.text and provider.marker not in caplog.text
+    assert not any(hasattr(r, "mcp_provider_request_id") for r in caplog.records)
+    assert provider.calls == 1

@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from typing import Annotated
+from typing import Annotated, Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -19,6 +19,7 @@ from pydantic import PrivateAttr
 
 from ksadk.common.diagnostics import MCP_TOOL_METADATA_KEY
 
+from .._request import current_mcp_request_id
 from . import langgraph as oauth
 from .client import BrokerError
 
@@ -408,7 +409,12 @@ class McpOAuthTools:
             except BrokerError as error:
                 if error.code == "TOOL_APPROVAL_DENIED":
                     update["mcp_stop"] = True
-                return _reply(call, error.public_error(), error=True)
+                # Only a caller-bound ID opts in. The per-call generated ID
+                # has already left its context and stays in operations telemetry.
+                public = error.public_error(
+                    include_request_id=current_mcp_request_id() == error.request_id
+                )
+                return _reply(call, public, error=True)
             # Never catch GraphInterrupt: Kernel persists and resumes this node.
 
         schema = (

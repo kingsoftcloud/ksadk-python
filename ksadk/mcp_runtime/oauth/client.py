@@ -7,6 +7,7 @@ from typing import Callable
 
 import httpx
 
+from .._diagnostics import protect_inputs
 from .._errors import _MCPCallError
 from .._request import log_provider_request_id, request_headers
 
@@ -57,18 +58,21 @@ class BrokerClient:
     async def call(self, operation, **body):
         for attempt in range(31):
             try:
+                headers = request_headers({"Authorization": "Bearer " + self.token_source()})
                 response = await self.http.post(
                     self.url + "/agentengine/internal/mcp-oauth/" + operation,
                     json=body,
-                    headers=request_headers({"Authorization": "Bearer " + self.token_source()}),
+                    headers=headers,
                 )
             except (httpx.TransportError, OSError):
                 raise BrokerError("BROKER_UNAVAILABLE") from None
-            log_provider_request_id("broker", response)
             try:
                 data = response.json()
             except ValueError:
                 data = None
+            # A syntactically valid correlation ID may echo either credential.
+            with protect_inputs([body, data], headers):
+                log_provider_request_id("broker", response)
             if response.status_code == 200:
                 if not isinstance(data, dict):
                     raise BrokerError("BROKER_UNAVAILABLE")

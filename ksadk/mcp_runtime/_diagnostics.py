@@ -49,7 +49,9 @@ def compact(value):
 @contextmanager
 def protect_inputs(arguments=None, headers=None):
     """Remember sensitive scalar inputs only for this call, including unlabelled echoes."""
-    values = set()
+    # A nested Broker request must also protect the enclosing tool's inputs.
+    outer = _values.get()
+    values = set(outer or ())
     remaining = 256
 
     def collect(obj, private=False, depth=0):
@@ -79,6 +81,8 @@ def protect_inputs(arguments=None, headers=None):
                 values.add(text.split(" ", 1)[1])
 
     try:
+        if outer is None:
+            raise ValueError
         collect(arguments)
         collect(headers, True)
     except Exception:
@@ -226,6 +230,13 @@ def _reason(value):
     return None
 
 
+def business_failure(structured):
+    """Observe explicit business flags without changing protocol or tool results."""
+    return isinstance(structured, dict) and (
+        structured.get("success") is False or structured.get("ok") is False
+    )
+
+
 def tool_diagnostic(result):
     """Project text blocks and structured errors. Do not copy arbitrary tool metadata."""
     try:
@@ -244,17 +255,18 @@ def tool_diagnostic(result):
             detail["structuredContent"] = structured
         candidates = {}
         metadata = result.get("_meta")
-        meta_codes = None
+        meta_error = None
         if isinstance(metadata, dict):
             # Never include the complete metadata object in diagnostics.
             error = metadata.get("error")
             if isinstance(error, dict):
-                meta_codes = redactor.clean(
-                    {key: error.get(key) for key in ("code", "errorCode", "error_code")}
-                )
+                fields = {key: error.get(key) for key in ("code", "errorCode", "error_code")}
+                if isinstance(error.get("message"), str):
+                    fields["message"] = error["message"]
+                meta_error = redactor.clean(fields)
         for source, data in [
             ("structured", structured),
-            ("meta", meta_codes),
+            ("meta", meta_error),
             *(("text_json", t) for t in texts),
         ]:
             if isinstance(data, dict):
@@ -269,6 +281,8 @@ def tool_diagnostic(result):
             code, source = candidates.popitem()
             extra.update(tool_error_code=code, tool_error_source=source)
         message = _reason(structured) or next((m for t in texts if (m := _reason(t))), None)
+        if message is None and meta_error:
+            message = _reason(meta_error)
         if message is None and structured:
             message = compact(structured)
         return redactor.diagnostic(

@@ -351,3 +351,90 @@ async def test_explicit_trace_headers_are_isolated_from_automatic_context(method
             assert params["_meta"] == {"other": "keep"}
             assert params["arguments"] == message["params"]["arguments"]
     assert supplied == original
+
+
+@pytest.mark.parametrize("field", ["success", "ok"])
+async def test_explicit_business_failure_is_observation_only(field, connection, caplog):
+    raw = {
+        "isError": False,
+        "content": [],
+        "structuredContent": {field: False},
+        "_meta": {
+            "error": {"message": "本月额度已用尽", "code": "NovelLimit", "other": "private-meta"}
+        },
+    }
+    connection.call_tool.side_effect = None
+    connection.call_tool.return_value = SimpleNamespace(model_dump=lambda **kwargs: raw)
+    ext = SimpleNamespace(claim_dispatch=AsyncMock(return_value=None), finish_dispatch=AsyncMock())
+    with oauth.bind_oauth_extension(ext):
+        assert await call_mcp_tool("demo", "Read", {}, request_key="read") == raw
+    ext.finish_dispatch.assert_awaited_once()
+    events = [
+        json.loads(r.getMessage())
+        for r in caplog.records
+        if "mcp.downstream_error" in r.getMessage()
+    ]
+    assert len(events) == 1
+    assert events[0]["message"] == "本月额度已用尽"
+    assert events[0]["tool_error_code"] == "NovelLimit"
+    assert "private-meta" not in caplog.text
+
+
+@pytest.mark.parametrize("echo", ["workload-opaque", "downstream-opaque", "13800000000"])
+async def test_broker_response_id_does_not_log_credentials(echo, caplog):
+    async def respond(request):
+        return httpx.Response(
+            200, json={"access_token": "downstream-opaque"}, headers={"X-Ksc-Request-Id": echo}
+        )
+
+    caplog.set_level(logging.INFO, "ksadk.mcp_runtime")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = BrokerClient("https://broker.example", lambda: "workload-opaque", http=http)
+        with mcp_request_context("caller"):
+            assert (await client.call("LookupMcpCredential"))["access_token"] == "downstream-opaque"
+    assert not any(hasattr(r, "mcp_provider_request_id") for r in caplog.records)
+    assert echo not in caplog.text
+
+
+def test_response_id_does_not_echo_active_bearer(caplog):
+    from ksadk.mcp_runtime._diagnostics import remember_bearer
+    from ksadk.mcp_runtime._request import log_provider_request_id, logged_call
+
+    caplog.set_level(logging.INFO, "ksadk.mcp_runtime")
+    with logged_call("example", "Read", arguments={"password": "arg-marker"}):
+        remember_bearer("opaque-credential")
+        for marker in ("opaque-credential", "prefix-opaque-credential", "arg-marker"):
+            log_provider_request_id(
+                "mcp", httpx.Response(200, headers={"X-Ksc-Request-Id": marker})
+            )
+    assert not any(hasattr(r, "mcp_provider_request_id") for r in caplog.records)
+    assert "opaque-credential" not in caplog.text and "arg-marker" not in caplog.text
+
+
+@pytest.mark.parametrize("request_id", [None, "explicit-correlation"])
+async def test_model_gets_only_stable_error_and_opted_in_id(monkeypatch, request_id):
+    from contextlib import nullcontext
+
+    from ksadk.mcp_runtime.oauth.tools import McpOAuthTools
+    from tests.test_mcp_oauth_agent import ai_call
+
+    exc = BrokerError(
+        "CONNECTION_FAILED",
+        request_id=request_id or "generated",
+        phase="list_tools",
+        reason="HTTP_STATUS",
+        http_status=503,
+        rpc_code=-32603,
+        rpc_message="private explanatory text",
+    )
+    monkeypatch.setattr(oauth, "list_mcp_tools", AsyncMock(side_effect=exc))
+    component = McpOAuthTools(["cloud"])
+    msg = ai_call("connect_cloud", "id")
+    with mcp_request_context(request_id) if request_id else nullcontext():
+        update = await component._execute_call({"messages": [msg]}, {}, msg.tool_calls[0])
+    reply = update["messages"][0]
+    expected = {"error": "CONNECTION_FAILED"}
+    if request_id:
+        expected["error_info"] = {"request_id": request_id}
+    assert reply.status == "error" and json.loads(reply.content) == expected
+    assert exc.rpc_code == -32603 and exc.http_status == 503

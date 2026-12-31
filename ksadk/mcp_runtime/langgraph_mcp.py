@@ -30,7 +30,7 @@ from ksadk._mcp_compat import (
 from ksadk.common.diagnostics import MCP_TOOL_METADATA_KEY
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
-from ._diagnostics import tool_diagnostic
+from ._diagnostics import business_failure, tool_diagnostic
 from ._errors import failure_details
 from ._request import configured_request_id, logged_call, request_headers
 from ._wire import Exchange, invoke_tool, session_exchange
@@ -89,7 +89,7 @@ async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.
     from mcp import ClientSession
 
     configured = config.headers
-    exchange = Exchange(configured_headers=configured)
+    exchange = Exchange(configured_headers=configured, streamable=config.transport != "sse")
     headers = request_headers(configured)
     http_mod = httpx_module()
     async with http_mod.AsyncClient(
@@ -255,19 +255,23 @@ async def discover_api_key_mcp_tools(
                         # protocol/transport errors and their original except* tree.
                         raise
                     else:
-                        if not field(res, "is_error", "isError", default=False):
+                        protocol_error = field(res, "is_error", "isError", default=False)
+                        structured = field(res, "structured_content", "structuredContent")
+                        if not protocol_error and not business_failure(structured):
                             return _format_tool_result(res)
                         result = {
                             "_meta": field(res, "meta", "_meta"),
-                            "structuredContent": field(
-                                res, "structured_content", "structuredContent"
-                            ),
+                            "structuredContent": structured,
                             "content": [
                                 {"text": field(part, "text")} if not isinstance(part, str) else part
                                 for part in (field(res, "content") or [])[:17]
                             ],
                         }
                         call.diagnostic = tool_diagnostic(result)
+                        if not protocol_error:
+                            call.reason = "BUSINESS_ERROR"
+                            call.tool_error = call.diagnostic["message"]
+                            return _format_tool_result(res)
                         call.tool_error = (
                             f"MCP tool {_raw_name} failed: {call.diagnostic['message']}"
                         )

@@ -51,7 +51,8 @@ def failure_details(error, status=None, evidence=None):
     if evidence is not None:
         client_code = details.get("rpc_code")
         details = dict(evidence)
-        if client_code is not None and "rpc_code" not in details:
+        unbound = details.pop("_unbound_frame", False)
+        if not unbound and client_code is not None and "rpc_code" not in details:
             details["diagnostic"] = {**details["diagnostic"], "client_rpc_code": client_code}
     while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
         error = error.exceptions[0]
@@ -139,19 +140,9 @@ class _MCPCallError(RuntimeError):
             message += f" | RequestId: {self.request_id}"
         return message
 
-    def public_error(self):
+    def public_error(self, *, include_request_id=False):
+        """Model-facing protocol failure. Keep provider detail on the exception."""
         result = {"error": self.code}
-        if self.request_id:
-            result["request_id"] = self.request_id
-        if self.phase and self.reason:
-            result.update(phase=self.phase, reason=self.reason)
-        if self.http_status is not None:
-            result["http_status"] = self.http_status
-        if self.rpc_code is not None:
-            result["rpc_code"] = self.rpc_code
-            result["message"] = self.rpc_message
-        elif self.tool_message:
-            result["message"] = self.tool_message
-        elif self.diagnostic:
-            result["message"] = self.diagnostic["message"]
+        if include_request_id and self.request_id:
+            result["error_info"] = {"request_id": self.request_id}
         return result

@@ -5,6 +5,8 @@ from __future__ import annotations
 import inspect
 import json
 
+import anyio
+
 from ._request import current_mcp_request_id, log_provider_request_id
 
 REQUEST_META = "com.ksyun.ksadk/requestId"
@@ -20,8 +22,23 @@ async def invoke_tool(session, name, arguments):
     except (ValueError, TypeError):
         meta = None
     if request_id and meta and meta.kind in (meta.KEYWORD_ONLY, meta.POSITIONAL_OR_KEYWORD):
-        return await call(name, arguments, meta={REQUEST_META: request_id})
-    return await call(name, arguments)
+        kwargs = {"meta": {REQUEST_META: request_id}}
+    else:
+        kwargs = {}
+    exchange = session_exchange(session)
+    if exchange is None:
+        return await call(name, arguments, **kwargs)
+    # MCP may silently rewrite a foreign SSE frame's ID or leave the call
+    # waiting forever. Abort this invocation only. Outer cancellations propagate.
+    with anyio.CancelScope() as scope:
+        exchange.abort = scope.cancel
+        try:
+            reply = await call(name, arguments, **kwargs)
+        finally:
+            exchange.abort = None
+    if scope.cancel_called:
+        raise ValueError("Invalid MCP response")
+    return reply
 
 
 def prepare_request(request, *, identify=False, trace_headers=None):
@@ -78,7 +95,9 @@ def _denial(response):
 class Exchange:
     """One MCP session can issue many POSTs, but owns at most one business call."""
 
-    def __init__(self, *, configured_headers=None):
+    def __init__(self, *, configured_headers=None, streamable=True):
+        # Legacy SSE delivers RPC frames on GET, the POST only acknowledges receipt.
+        self.streamable = streamable
         self._trace_headers = {
             key.lower(): value
             for key, value in (configured_headers or {}).items()
@@ -92,6 +111,8 @@ class Exchange:
         self._request = None
         self._ambiguous = False
         self._evidence = None
+        self._confirmed = False
+        self.abort = None
 
     def ready(self):
         # A notification may have failed without preventing a successful listing.
@@ -143,11 +164,21 @@ class Exchange:
             if self.status >= 400 and not self._ambiguous:
                 from ._response import capture_error
 
-                self._evidence = await capture_error(response, self._request[1])
+                self._evidence = await capture_error(
+                    response, self._request[1], confirm=self._confirm if self.denial else None
+                )
+            elif self.streamable and 200 <= self.status < 300 and not self._ambiguous:
+                from ._response import observe_reply
+
+                self._evidence = {}
+                await observe_reply(response, self._request[1], self._evidence, self.abort)
+
+    def _confirm(self):
+        self._confirmed = True
 
     @property
     def evidence(self):
-        return None if self._ambiguous else self._evidence
+        return None if self._ambiguous else self._evidence or None
 
     def check_failure(self, error):
         # A group with several causes may include an unrelated denial.
@@ -159,7 +190,7 @@ class Exchange:
 
     @property
     def rejected_call(self):
-        if self.phase == "call_tool" and self._request and not self._ambiguous:
+        if self.phase == "call_tool" and self._request and self._confirmed and not self._ambiguous:
             return self.denial
         return None
 

@@ -141,3 +141,24 @@ async def test_wrong_frame_id_and_oversized_preview():
     evidence = await capture_error(response, 7)
     assert evidence["diagnostic"]["capture"] == "partial"
     assert "private" not in str(evidence)
+
+
+def test_metadata_message_alone_is_safe_and_never_exposes_other_fields():
+    event = tool_diagnostic(
+        {
+            "isError": True,
+            "_meta": {
+                "error": {"message": "限额已用尽 case@example.invalid", "extra": "private"},
+                "other": "private",
+            },
+        }
+    )
+    assert "限额已用尽" in event["message"]
+    assert event["redacted"] and "example.invalid" not in str(event) and "private" not in str(event)
+
+
+@pytest.mark.parametrize("value", [None, 0, "false", True, [], {"ok": False}])
+def test_no_guesses_about_business_failure(value):
+    from ksadk.mcp_runtime._diagnostics import business_failure
+
+    assert not business_failure({"ok": value, "success": value})
