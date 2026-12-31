@@ -20,6 +20,8 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor
 from opentelemetry.sdk.trace.export import SpanExportResult
 
+from ._otlp_session import OtlpSession
+
 _BACKENDS = ("langfuse", "cloud_monitor")
 _exporting: ContextVar[bool] = ContextVar("ksadk_routed_exporting", default=False)
 
@@ -30,22 +32,6 @@ class _TransportLogFilter(logging.Filter):
 
 
 _transport_log_filter = _TransportLogFilter()
-
-
-class _RoutedSession(requests.Session):
-    def __init__(self):
-        super().__init__()
-        # Never inherit netrc or a process-global credential provider's identity.
-        self.trust_env = False
-
-    def post(self, url, **kwargs):
-        kwargs["allow_redirects"] = False
-        kwargs["cert"] = None
-        response = super().post(url, **kwargs)
-        if 300 <= response.status_code < 400:
-            response.close()
-            raise requests.RequestException("Observability redirects are not allowed")
-        return response
 
 
 @dataclass(frozen=True)
@@ -350,7 +336,7 @@ class RoutedSpanProcessor(SpanProcessor):
                             endpoint=target.endpoint,
                             headers=dict(target.headers),
                             timeout=self._export_timeout,
-                            session=_RoutedSession(),
+                            session=OtlpSession(target.endpoint, target.headers, routed=True),
                         ),
                         monotonic(),
                     )

@@ -23,6 +23,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from ksadk.tracing._otlp_session import OtlpSession
 from ksadk.tracing.exporters.inmemory_exporter import InMemoryExporter
 from ksadk.tracing.identity import USER_ATTRIBUTES, current_trace_identity
 
@@ -784,6 +785,9 @@ def setup_tracing(
             raw_otlp_exporter = HttpOTLPSpanExporter(
                 endpoint=generic_otlp_config["endpoint"],
                 headers=generic_otlp_config["headers"],
+                session=OtlpSession(
+                    generic_otlp_config["endpoint"], generic_otlp_config["headers"], primary=True
+                ),
             )
             otlp_exporter = _LoggingSpanExporter(
                 raw_otlp_exporter,
@@ -818,6 +822,7 @@ def setup_tracing(
             raw_cloud_monitor_exporter = HttpOTLPSpanExporter(
                 endpoint=cloud_monitor_config.endpoint,
                 headers=cloud_monitor_config.headers,
+                session=OtlpSession(cloud_monitor_config.endpoint, cloud_monitor_config.headers),
             )
             cloud_monitor_exporter = _LoggingSpanExporter(
                 raw_cloud_monitor_exporter,
