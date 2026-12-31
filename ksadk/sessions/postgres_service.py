@@ -15,6 +15,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from ksadk.sessions._postgres_content_sql import (
+    _ITEM_KEY_RANGE,
     _message_projection_filter,
     _model_history_content,
     _message_projection_content,
@@ -1122,18 +1123,19 @@ class PostgresSessionService(
             raise ValueError("Invalid item window byte limit")
         await self._ensure_schema()
         direction = "ASC" if query.from_start else "DESC"
-        # Scalar parameters keep a new session and its range out of stale histograms.
-        # Otherwise a one-row estimate can sort an entire timestamp index for LIMIT 50.
+        # Seek by the full index key. Recheck both scope fields after LIMIT.
         # Oversize rows cost only their manifest in the page budget. Small
         # rows that do not fit this page remain eligible on the following page.
         candidates = timeline_candidates(KSADK_PG_EVENTS_TABLE) if query.history_timeline else f"""
             candidates AS (
-                SELECT id, session_id, author, event_type, timestamp, seq_id,
-                       invocation_id, content_json, metadata_json, history_body_bytes, history_tool_facts
-                FROM {KSADK_PG_EVENTS_TABLE}
-                WHERE namespace=$1 AND session_id=(SELECT $2::text)
-                  AND seq_id>(SELECT $3::bigint) AND seq_id<(SELECT $4::bigint)
-                ORDER BY seq_id {direction} LIMIT $5
+                SELECT page.* FROM (
+                    SELECT namespace, id, session_id, author, event_type, timestamp, seq_id,
+                           invocation_id, content_json, metadata_json,
+                           history_body_bytes, history_tool_facts
+                    FROM {KSADK_PG_EVENTS_TABLE} WHERE {_ITEM_KEY_RANGE}
+                    ORDER BY namespace {direction}, session_id {direction}, seq_id {direction}
+                    LIMIT $5
+                ) AS page WHERE namespace=$1 AND session_id=$2
             )
         """
         sql = f"""
@@ -1445,21 +1447,19 @@ class PostgresSessionService(
     ) -> bool:
         """Probe a page boundary without transferring a potentially huge body."""
         await self._ensure_schema()
-        clauses = ["namespace=$1", "session_id=(SELECT $2::text)"]
+        clauses = [_ITEM_KEY_RANGE]
         _message_projection_filter(clauses)
-        params: list[Any] = [self.namespace, session_id]
-        if after_seq_id is not None:
-            params.append(after_seq_id)
-            clauses.append(f"seq_id>(SELECT ${len(params)}::bigint)")
-        if before_seq_id is not None:
-            params.append(before_seq_id)
-            clauses.append(f"seq_id<(SELECT ${len(params)}::bigint)")
-        # Match the manifest seek even before ANALYZE sees a newly imported session.
+        # Open ends must include the entire int4 domain, including legacy zero.
+        lower = after_seq_id if after_seq_id is not None else -(2**31) - 1
+        upper = before_seq_id if before_seq_id is not None else 2**31
         direction = "ASC" if after_seq_id is not None else "DESC"
         async with self._connection() as connection:
             return bool(await connection.fetchval(
-                f"SELECT TRUE FROM {KSADK_PG_EVENTS_TABLE} "
-                f"WHERE {' AND '.join(clauses)} ORDER BY seq_id {direction} LIMIT 1", *params,
+                f"SELECT namespace=$1 AND session_id=$2 FROM {KSADK_PG_EVENTS_TABLE} "
+                f"WHERE {' AND '.join(clauses)} "
+                f"ORDER BY namespace {direction}, session_id {direction}, "
+                f"seq_id {direction} LIMIT 1",
+                self.namespace, session_id, lower, upper,
             ))
 
     async def count_events(

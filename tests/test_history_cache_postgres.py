@@ -1033,9 +1033,22 @@ async def test_stale_statistics_keep_item_and_boundary_reads_bounded(pg):
             SELECT $1, $2, $2 || '-' || n, 'assistant', 'assistant_message', n, n
             FROM generate_series(1, $3::int) n
         """
-        await conn.execute(insert, pg.namespace, 'prior', 4096)
+        # Independent column estimates multiply in a database with many scopes.
+        await conn.execute("""
+            INSERT INTO pg_temp.ksadk_events
+                (namespace, session_id, id, author, event_type, timestamp, seq_id)
+            SELECT 'other-' || k, 'prior-' || k, 'old-' || n, 'assistant', 'assistant_message', n, n
+            FROM generate_series(1, 80) k CROSS JOIN generate_series(1, 100) n
+        """)
         await conn.execute("ANALYZE pg_temp.ksadk_events")
         await conn.execute(insert, pg.namespace, 'import', 65536)
+        # Adjacent prefixes extend past the real end of this session.
+        for ns, sid in [(pg.namespace + '-other', 'import'), (pg.namespace, 'import-other')]:
+            await conn.execute("""
+                INSERT INTO pg_temp.ksadk_events
+                    (namespace, session_id, id, author, event_type, timestamp, seq_id)
+                VALUES ($1, $2, 'outside', 'assistant', 'assistant_message', 65537, 65537)
+            """, ns, sid)
 
         @asynccontextmanager
         async def pinned():
@@ -1076,4 +1089,7 @@ async def test_stale_statistics_keep_item_and_boundary_reads_bounded(pg):
                 edge = ({"after_seq_id": 60050, "before_seq_id": 65537} if forward
                         else {"before_seq_id": first})
                 assert await pg.has_events("import", **edge)
-            assert len(scans) == 4
+            assert not await pg.has_events("import", after_seq_id=65536)
+            query = SessionEventQuery(session_ids=["import"], after_seq_id=65536, limit=50)
+            assert await pg.get_history_item_manifest_window(query, byte_limit=524288) == []
+            assert len(scans) == 6
