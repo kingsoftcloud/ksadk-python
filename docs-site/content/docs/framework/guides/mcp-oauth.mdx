@@ -241,7 +241,13 @@ async def query_catalog(tool_call_id, correlation_id=None):
 `raise_on_error=False` 保留工具的 `isError` 结果。协议异常仍会抛出，捕获
 `BrokerError` 或 `MCPToolOutcomeUnknown` 后可读取 `request_id`、`rpc_code`、`rpc_message`
 和经过脱敏、限长的 `rpc_data`。当结果尚未确认，先核对业务执行状态。
-重放时可用首次分发的 ID 和错误摘要排查，旧记录可能没有这些字段。
+重放时可用首次分发的 ID 和错误摘要排查。OAuth 工具返回 `isError=true` 时会随回执保存
+首次脱敏的错误摘要。若旧回执没有安全摘要，重放时默认只报告 `MCP_TOOL_FAILED`，
+避免凭据轮换后再次从旧结果提取错误。显式使用 `raise_on_error=False` 仍会得到原始工具结果。
+
+通过 LangGraph 的 API Key 工具直接调用 `ainvoke()` 时，协议和传输错误仍抛出原异常。
+可通过 `getattr(exc, "mcp_diagnostic", None)` 获取脱敏消息、`request_id` 及可用的 HTTP
+状态或 RPC 错误码。展示错误时请使用这些字段，原异常及子异常可能包含敏感信息。
 
 异常还可提供 `phase`、`reason` 和 `http_status`。例如，`discovery_resource`
 表示资源元数据发现，`discovery_metadata` 表示授权服务器元数据发现。

@@ -280,6 +280,26 @@ def _clone_cloud_monitor_resource(resource: Resource | None) -> Resource | None:
     return Resource(attributes, schema_url=resource.schema_url)
 
 
+# Only protocol methods are stable labels. The SDK can append tool names,
+# resource URIs and other caller-controlled text to the transport span name.
+_MCP_METHODS = frozenset({
+    "initialize", "ping", "tools/list", "tools/call", "prompts/list", "prompts/get",
+    "resources/list", "resources/read", "resources/templates/list", "resources/subscribe",
+    "resources/unsubscribe", "logging/setLevel", "completion/complete", "roots/list",
+    "sampling/createMessage", "elicitation/create", "tasks/list", "tasks/get",
+    "tasks/result", "tasks/cancel",
+})
+
+
+def _mcp_transport_name(name: str) -> str:
+    prefix = "MCP send "
+    if name.startswith(prefix):
+        method = name[len(prefix):].partition(" ")[0]
+        if method in _MCP_METHODS:
+            return prefix + method
+    return "mcp.transport"
+
+
 def _clone_span(
     span: ReadableSpan,
     *,
@@ -297,7 +317,7 @@ def _clone_span(
             if key in {"ksadk.session_id", "ksadk.user_id", "mcp.request_id"}
         }
     return ReadableSpan(
-        name="mcp.transport" if mcp_transport else span.name,
+        name=_mcp_transport_name(span.name) if mcp_transport else span.name,
         context=span.context,
         parent=span.parent,
         resource=resource,

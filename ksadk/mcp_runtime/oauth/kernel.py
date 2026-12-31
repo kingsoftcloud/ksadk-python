@@ -11,8 +11,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
 
-from .._diagnostics import receipt_summary
-from .._request import current_mcp_request_id
+from .._diagnostics import receipt_summary, tool_diagnostic
+from .._request import current_mcp_request_id, note_receipt
 from ._concurrency import ConcurrentReads, timed
 from .client import BrokerError, MCPToolOutcomeUnknown
 from .langgraph import MARKER, prepare_connection, require_wait_checkpoint
@@ -176,6 +176,8 @@ class MCPAuthorizationExtension:
                     rpc_message=detail.get("rpc_message"),
                     tool_message=detail.get("http_message"),
                 )
+            detail = receipt_summary(row["error_detail"])
+            note_receipt(row["request_id"], detail.get("tool_message"))
             return json.loads(row["result"]) if isinstance(row["result"], str) else row["result"]
 
     async def record_dispatch_error(self, run_id, request_key, call_digest, error):
@@ -218,15 +220,21 @@ class MCPAuthorizationExtension:
                 )
 
     async def finish_dispatch(self, run_id, request_key, call_digest, result):
+        # A later grant cannot mask echoes of the original bearer. Persist the
+        # safe message atomically with the unchanged result while it is in scope.
+        summary = None
+        if isinstance(result, dict) and result.get("isError"):
+            summary = json.dumps({"tool_message": tool_diagnostic(result)["message"]})
         async with self._connection(write=True) as conn, conn.transaction():
             row = await conn.fetchrow(
-                "UPDATE mcp_tool_dispatches SET result=$4::jsonb "
+                "UPDATE mcp_tool_dispatches SET result=$4::jsonb, error_detail=$5::jsonb "
                 "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 "
                 "AND result IS NULL RETURNING run_id",
                 run_id,
                 request_key,
                 call_digest,
                 json.dumps(result),
+                summary,
             )
             if row is None:
                 raise MCPToolOutcomeUnknown(phase="save_receipt", reason="RECEIPT_UNCONFIRMED")

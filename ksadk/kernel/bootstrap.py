@@ -41,13 +41,12 @@ from ksadk.kernel.contract_fingerprints import (
 from ksadk.kernel.contracts import RuntimeCapabilityMatrix
 from ksadk.kernel.control import AgentKernel, default_capability_matrix
 from ksadk.kernel.errors import InvalidCommandError, StaleFenceError
-from ksadk.kernel.recovery import RecoveryCoordinator, is_checkpointed_native_wait
+from ksadk.kernel.recovery import RecoveryCoordinator, is_checkpointed_native_wait, recover_takeover
 from ksadk.kernel.runtime_config import AgentKernelRuntimeConfig
 from ksadk.kernel.runtime_identity import runtime_identity
 from ksadk.kernel.store import AgentKernelStore
 from ksadk.kernel.worker import AgentKernelWorker
 from ksadk.runtime.adapter import RuntimeAdapter
-from ksadk.sessions.errors import CheckpointReadUnavailable
 from ksadk.sessions.resilience import is_transient_session_backend_failure
 
 logger = logging.getLogger(__name__)
@@ -690,16 +689,9 @@ class AgentKernelRuntime:
         """
 
         try:
-            report = await self.recovery.recover(
-                self.config.agent_instance_id, lease, session_id=session_id
+            return await recover_takeover(
+                self.recovery, self.config.agent_instance_id, lease, session_id=session_id
             )
-            if getattr(report, "outcome", None) == "failed":
-                if getattr(report, "retry_checkpoint_read", False) is True:
-                    # Use the session backoff path. Settling now would discard
-                    # a still-valid approval before its checkpoint can be read.
-                    return CheckpointReadUnavailable("LangGraph checkpoint read unavailable")
-                raise RuntimeError(f"runtime recovery failed: {report.reason}")
-            return None
         except Exception as exc:
             first_failure = exc
             # 恢复主路径失败：降级/quarantine 决策前必须先留下完整现场

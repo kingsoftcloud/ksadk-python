@@ -120,3 +120,69 @@ async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, noti
         assert row is None
     else:
         assert (row["result"] is None) == (business in (503, -32603))
+
+
+async def test_rotated_credential_and_legacy_tool_error_receipts(monkeypatch, ledger, caplog):
+    backend = httpx_module()
+    calls = []
+    first = "synthetic-previous-grant"
+    raw = {"isError": True, "content": [{"type": "text", "text": "denied " + first}]}
+
+    async def respond(request):
+        if request.method != "POST":
+            return backend.Response(405)
+        frame = json.loads(request.content)
+        method = frame["method"]
+        if method == "initialize":
+            result = {
+                "protocolVersion": frame["params"]["protocolVersion"],
+                "serverInfo": {"name": "example", "version": "1"},
+                "capabilities": {"tools": {}},
+            }
+        elif method == "notifications/initialized":
+            return backend.Response(202)
+        elif method == "tools/list":
+            result = {"tools": [{"name": "Read", "inputSchema": {"type": "object"}}]}
+        else:
+            assert method == "tools/call"
+            calls.append(request.headers["X-Ksc-Request-Id"])
+            result = raw
+        return backend.Response(200, json={"jsonrpc": "2.0", "id": frame["id"], "result": result})
+
+    def factory(_):
+        return lambda **kw: backend.AsyncClient(transport=backend.MockTransport(respond), **kw)
+
+    async def credential(*args, **kwargs):
+        return {
+            "config_ref": "demo",
+            "access_token": "synthetic-new-grant" if calls else first,
+            "resource": "https://example.invalid/mcp",
+        }
+
+    monkeypatch.setattr(transport, "http_client_factory", factory)
+    monkeypatch.setattr(oauth, "_authorized_credential", credential)
+    monkeypatch.setattr(
+        run_authority, "current_run_event_authority", lambda: SimpleNamespace(run_id="run")
+    )
+    with oauth.bind_oauth_extension(ledger):
+        for rid in ("original", "rotated", "legacy"):
+            if rid == "legacy":
+                async with ledger._connection(write=True) as conn:
+                    await conn.execute("UPDATE mcp_tool_dispatches SET error_detail=NULL")
+            with pytest.raises(BrokerError) as caught:
+                await call_mcp_tool("demo", "Read", {}, request_key="call", request_id=rid)
+            error = caught.value
+            assert error.code == "MCP_TOOL_FAILED"
+            assert error.request_id == "original"
+            assert first not in str(error) + str(error.public_error()) + caplog.text
+            if rid == "legacy":
+                assert error.tool_message == "MCP_TOOL_FAILED"
+            else:
+                assert "denied" in error.tool_message
+                async with ledger._connection() as conn:
+                    row = await conn.fetchrow("SELECT error_detail FROM mcp_tool_dispatches")
+                assert first not in row["error_detail"]
+        # The caller explicitly opting into the raw result keeps the original contract.
+        result = await call_mcp_tool("demo", "Read", {}, request_key="call", raise_on_error=False)
+        assert result["content"][0]["text"] == raw["content"][0]["text"]
+    assert calls == ["original"]

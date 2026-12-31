@@ -294,7 +294,7 @@ def receipt_summary(detail):
             value = detail.get(key)
             if type(value) is int:
                 data[key] = value
-        for key in ("rpc_message", "http_message"):
+        for key in ("rpc_message", "http_message", "tool_message"):
             if isinstance(detail.get(key), str):
                 data[key] = safe_message(detail[key])
         return data

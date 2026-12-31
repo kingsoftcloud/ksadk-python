@@ -106,6 +106,8 @@ class CallLog:
     reason: str | None = None
     rpc_code: int | None = None
     replayed: bool = False
+    original_request_id: str | None = None
+    replay_message: str | None = None
     diagnostic: dict | None = None
     attempt: int = 0
     output: str | None = None
@@ -144,6 +146,27 @@ class CallLog:
             if key in event:
                 fields["mcp_" + key] = event[key]
         safe_log(logger, logging.WARNING, "%s", self.output, extra=fields)
+
+
+_claim_log = ContextVar[CallLog | None]("ksadk_mcp_claim_log", default=None)
+
+
+@contextmanager
+def capture_receipt(call: CallLog):
+    """Keep receipt metadata out of the extension API and the raw tool result."""
+    token = _claim_log.set(call)
+    try:
+        yield
+    finally:
+        _claim_log.reset(token)
+
+
+def note_receipt(request_id, message):
+    call = _claim_log.get()
+    if call is not None:
+        if isinstance(request_id, str) and _IDENTIFIER.fullmatch(request_id):
+            call.original_request_id = request_id
+        call.replay_message = message
 
 
 def _span_value(value):
@@ -223,6 +246,24 @@ def _span(fields, call):
                 safe_log(logger, logging.DEBUG, "MCP trace completion unavailable")
 
 
+def _annotate_failure(error, call, fields):
+    """Expose a safe projection without changing the exception type or args."""
+    try:
+        diagnostic = call.diagnostic or {}
+        message = diagnostic.get("message") or fields.get("mcp_reason") or "MCP_TOOL_FAILED"
+        info = {"request_id": call.request_id, "message": message}
+        for key in ("http_status", "rpc_code", "reason"):
+            if (value := fields.get("mcp_" + key)) is not None:
+                info[key] = value
+        error.mcp_diagnostic = info
+        if getattr(error, "request_id", None) is None:
+            error.request_id = call.request_id
+        error.add_note(f"MCP: {message} | RequestId: {call.request_id}")
+    except Exception:
+        # Custom third-party exceptions may reject additional attributes.
+        pass
+
+
 @contextmanager
 def logged_call(server, tool, *, request_id=None, request_key=None, arguments=None, headers=None):
     """Log the whole operation, including lookup and catalog discovery."""
@@ -250,6 +291,7 @@ def logged_call(server, tool, *, request_id=None, request_key=None, arguments=No
         stack.enter_context(_span(fields, call))
         safe_log(logger, logging.INFO, "MCP started %s", labels, extra=fields)
         status = "completed"
+        original_error = None
         message = ""
         try:
             yield call
@@ -287,14 +329,22 @@ def logged_call(server, tool, *, request_id=None, request_key=None, arguments=No
                     fields["mcp_retryable"] = False
             else:
                 # Local exceptions may contain authorization headers, URLs, or inputs.
-                detail = failure_details(exc, call.http_status)
-                call.diagnostic = call.diagnostic or detail.get("diagnostic")
+                original_error = exc
+                # A matched HTTP response outranks any synthetic client RPC code.
+                if call.reason is None:
+                    detail = failure_details(exc, call.http_status)
+                    call.diagnostic = call.diagnostic or detail.get("diagnostic")
+                    call.rpc_code = detail.get("rpc_code")
+                    call.reason = detail["reason"]
+                    call.http_status = detail.get("http_status")
                 message = type(exc).__name__
                 fields.update(
-                    mcp_rpc_code=detail.get("rpc_code"),
-                    mcp_reason=detail["reason"],
-                    mcp_http_status=detail.get("http_status"),
+                    mcp_rpc_code=call.rpc_code,
+                    mcp_reason=call.reason,
+                    mcp_http_status=call.http_status,
                 )
+                if call.attempt:
+                    fields.update(mcp_error_code="MCP_TOOL_FAILED", mcp_phase="call_tool")
             raise
         except BaseException:
             status = "cancelled"
@@ -304,6 +354,10 @@ def logged_call(server, tool, *, request_id=None, request_key=None, arguments=No
             fields.update(mcp_status=status, mcp_duration_ms=elapsed, mcp_replayed=call.replayed)
             if fields.get("mcp_http_status") is None:
                 fields["mcp_http_status"] = call.http_status
+            if call.original_request_id and call.original_request_id != rid:
+                if "mcp_original_request_id" not in fields:
+                    fields["mcp_original_request_id"] = call.original_request_id
+                    labels += f" original_request_id={call.original_request_id}"
             if call.attempt:
                 fields["mcp_attempt"] = call.attempt
             if (
@@ -350,6 +404,8 @@ def logged_call(server, tool, *, request_id=None, request_key=None, arguments=No
             if status == "failed" and call.diagnostic:
                 call.report(fields)
                 message = fields.get("mcp_error_code") or "MCP_TOOL_FAILED"
+            if original_error is not None:
+                _annotate_failure(original_error, call, fields)
             for key in ("phase", "reason", "http_status", "rpc_code", "outcome_unknown"):
                 if fields.get("mcp_" + key) is not None:
                     labels += f" {key}={fields['mcp_' + key]}"

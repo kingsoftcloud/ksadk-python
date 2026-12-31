@@ -29,8 +29,8 @@ from ksadk._mcp_compat import (
 )
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
-from ._diagnostics import safe_message, tool_diagnostic
-from ._errors import failure_details, rpc_details
+from ._diagnostics import tool_diagnostic
+from ._errors import failure_details
 from ._request import configured_request_id, logged_call, request_headers
 from ._wire import Exchange, invoke_tool, session_exchange
 
@@ -171,6 +171,7 @@ async def discover_api_key_mcp_tools(
             continue
         label = _display_label(cfg)
         server_key = cfg.server_id or cfg.name or cfg.url
+        call = None
         try:
             with logged_call(
                 cfg.name,
@@ -180,10 +181,13 @@ async def discover_api_key_mcp_tools(
             ) as call:
                 async with _open_api_key_session(cfg, timeout=timeout) as session:
                     specs = await _list_all_tools(session)
-        except Exception as exc:
-            message = rpc_details(exc).get("rpc_message") or safe_message(str(exc))
-            msg = f"MCP {label} 当前不可用：{message[:240]} | RequestId: {call.request_id}"
-            warnings.append(msg)
+        except Exception:
+            # This warning also enters the model's system prompt. Only reuse the
+            # projection made while the configured header values were protected.
+            diagnostic = call.diagnostic if call else None
+            message = diagnostic["message"] if diagnostic else "MCP discovery failed"
+            suffix = f" | RequestId: {call.request_id}" if call else ""
+            warnings.append(f"MCP {label} 当前不可用：{message[:240]}{suffix}")
             summary.append(
                 {
                     "id": cfg.server_id or cfg.name,
@@ -245,23 +249,14 @@ async def discover_api_key_mcp_tools(
                         call.http_status = details.get("http_status")
                         call.rpc_code = details.get("rpc_code")
                         call.reason = details["reason"]
-                        if not rpc_details(exc):
-                            # Keep legacy HTTP/transport exception handling intact.
-                            raise
-                        if call.rpc_code is not None:
-                            call.tool_error = (
-                                f"MCP Error ({call.rpc_code}): {details['rpc_message']}"
-                            )
-                        elif call.reason == "HTTP_STATUS" and call.diagnostic:
-                            call.tool_error = (
-                                f"MCP HTTP {call.http_status}: {call.diagnostic['message']}"
-                            )
-                        else:
-                            raise
+                        # handle_tool_error=True consumes ToolException. Preserve
+                        # protocol/transport errors and their original except* tree.
+                        raise
                     else:
                         if not field(res, "is_error", "isError", default=False):
                             return _format_tool_result(res)
                         result = {
+                            "_meta": field(res, "meta", "_meta"),
                             "structuredContent": field(
                                 res, "structured_content", "structuredContent"
                             ),
@@ -274,6 +269,8 @@ async def discover_api_key_mcp_tools(
                         call.tool_error = (
                             f"MCP tool {_raw_name} failed: {call.diagnostic['message']}"
                         )
+                        if code := call.diagnostic.get("tool_error_code"):
+                            call.tool_error += f" | ToolErrorCode: {code}"
                 raise ToolException(f"{call.tool_error} | RequestId: {call.request_id}")
 
             tool = StructuredTool.from_function(

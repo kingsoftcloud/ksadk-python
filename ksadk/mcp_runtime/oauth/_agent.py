@@ -148,9 +148,12 @@ class _Agent:
                     await self._env_api_tools[call["name"]].ainvoke(call, config=config)
                 ]
             except Exception as exc:
-                update["messages"] = [
-                    _reply(call, {"error": "MCP_TOOL_FAILED", "message": str(exc)[:400]}, error=True)
-                ]
+                # Never render the raw ExceptionGroup, its children may echo headers.
+                diagnostic = getattr(exc, "mcp_diagnostic", None)
+                result = {"error": "MCP_TOOL_FAILED", "message": "MCP_TOOL_FAILED"}
+                if isinstance(diagnostic, dict):
+                    result.update(diagnostic)
+                update["messages"] = [_reply(call, result, error=True)]
             return update
         selected = next(
             (

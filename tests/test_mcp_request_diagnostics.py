@@ -286,6 +286,16 @@ def test_mcp_transport_span_drops_provider_text_before_sdk_export():
             span.add_event("private")
         (record,) = exporter.get_finished_spans()
         assert record.status.status_code == StatusCode.ERROR
+        assert record.name == "MCP send tools/call"
         assert "private" not in record.to_json()
+        for name, expected in (
+            ("MCP send initialize", "MCP send initialize"),
+            ("MCP send tools/list", "MCP send tools/list"),
+            ("MCP send resources/read private", "MCP send resources/read"),
+            ("MCP send private", "mcp.transport"),
+        ):
+            with tracer.start_as_current_span(name):
+                pass
+            assert exporter.get_finished_spans()[-1].name == expected
     finally:
         provider.shutdown()

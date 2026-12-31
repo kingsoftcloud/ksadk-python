@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from .._diagnostics import remember_bearer, safe_log, tool_diagnostic
 from .._errors import failure_details, failure_phase
 from .._request import (
+    capture_receipt,
     current_mcp_request_id,
     logged_call,
     request_headers,
@@ -452,11 +453,17 @@ async def call_mcp_tool(
     ) as call:
         result = await _call_mcp_tool(config_id, tool, arguments, request_key, policy, call)
         if result.get("isError"):
-            call.diagnostic = tool_diagnostic(result)
-            call.tool_error = call.diagnostic["message"]
+            if call.replayed:
+                # Old/custom ledgers may only have the original, unfiltered body.
+                # Never reconstruct a public error from it after credential rotation.
+                call.tool_error = call.replay_message or "MCP_TOOL_FAILED"
+            else:
+                call.diagnostic = tool_diagnostic(result)
+                call.tool_error = call.diagnostic["message"]
             if raise_on_error:
                 raise BrokerError(
                     "MCP_TOOL_FAILED",
+                    request_id=call.original_request_id,
                     phase="call_tool",
                     reason="TOOL_ERROR",
                     tool_message=call.tool_error,
@@ -493,7 +500,7 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy, call):
                 validate_input_schema(tool_input_schema(catalog[tool]), arguments)
                 call_digest = digest([credential["config_ref"], tool, arguments])
                 phase = "claim_dispatch"
-                with timed("claim_dispatch"):
+                with timed("claim_dispatch"), capture_receipt(call):
                     result = await extension.claim_dispatch(run_id, request_key, call_digest)
                 call.replayed = result is not None
                 if result is None:

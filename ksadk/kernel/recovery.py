@@ -60,6 +60,23 @@ class RecoveryReport:
     retry_checkpoint_read: bool = False
 
 
+async def recover_takeover(
+    coordinator: RecoveryCoordinator,
+    agent_instance_id: str,
+    lease: ActivationLease,
+    *,
+    session_id: str | None,
+) -> CheckpointReadUnavailable | None:
+    """Return a temporary read failure for backoff, raise only to trigger settlement."""
+    report = await coordinator.recover(agent_instance_id, lease, session_id=session_id)
+    if getattr(report, "outcome", None) != "failed":
+        return None
+    if getattr(report, "retry_checkpoint_read", False) is True:
+        # Settling now would discard an approval whose checkpoint is still valid.
+        return CheckpointReadUnavailable("LangGraph checkpoint read unavailable")
+    raise RuntimeError(f"runtime recovery failed: {report.reason}")
+
+
 def is_checkpointed_native_wait(run: RunRecord | None) -> bool:
     """A native wait outlives its stream. A poll timeout does not cancel it."""
     if run is None or run.state is not RunState.WAITING:

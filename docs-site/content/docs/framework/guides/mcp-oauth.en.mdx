@@ -263,7 +263,15 @@ and outcomes. Keep the same `request_key` when resuming a tool call for deduplic
 Inspect `request_id`, `rpc_code`, `rpc_message` and the bounded, redacted `rpc_data` on
 `BrokerError` or `MCPToolOutcomeUnknown`. Verify the external effect before retrying
 an unconfirmed operation. A replay can include the original request ID and error
-summary. Older records may lack these fields.
+summary. An OAuth `isError=true` receipt stores the first redacted summary. If an
+older receipt lacks a safe summary, replay reports `MCP_TOOL_FAILED` by default
+to avoid reconstructing errors with a rotated credential. Explicitly setting
+`raise_on_error=False` still returns the original tool result.
+
+Direct `ainvoke()` calls on LangGraph API key tools continue to raise the original
+protocol and transport exceptions. Use `getattr(exc, "mcp_diagnostic", None)` to
+read the sanitized message, `request_id` and any HTTP status or RPC code. Display
+these fields only. Original exceptions and their children can contain sensitive data.
 
 Inspect `phase`, `reason` and `http_status` where available. For example,
 `discovery_resource` and `discovery_metadata` identify different discovery steps.
