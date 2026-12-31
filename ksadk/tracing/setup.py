@@ -24,6 +24,7 @@ from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from ksadk.tracing._otlp_session import OtlpSession
+from ksadk.tracing._span_projection import clone_span as _clone_span
 from ksadk.tracing.exporters.inmemory_exporter import InMemoryExporter
 from ksadk.tracing.identity import USER_ATTRIBUTES, current_trace_identity
 
@@ -278,58 +279,6 @@ def _clone_cloud_monitor_resource(resource: Resource | None) -> Resource | None:
         return resource
     attributes["service.name"] = agent_id
     return Resource(attributes, schema_url=resource.schema_url)
-
-
-# Only protocol methods are stable labels. The SDK can append tool names,
-# resource URIs and other caller-controlled text to the transport span name.
-_MCP_METHODS = frozenset({
-    "initialize", "ping", "tools/list", "tools/call", "prompts/list", "prompts/get",
-    "resources/list", "resources/read", "resources/templates/list", "resources/subscribe",
-    "resources/unsubscribe", "logging/setLevel", "completion/complete", "roots/list",
-    "sampling/createMessage", "elicitation/create", "tasks/list", "tasks/get",
-    "tasks/result", "tasks/cancel",
-})
-
-
-def _mcp_transport_name(name: str) -> str:
-    prefix = "MCP send "
-    if name.startswith(prefix):
-        method = name[len(prefix):].partition(" ")[0]
-        if method in _MCP_METHODS:
-            return prefix + method
-    return "mcp.transport"
-
-
-def _clone_span(
-    span: ReadableSpan,
-    *,
-    attributes: dict[str, Any],
-    resource: Resource | None,
-    mcp_transport: bool = False,
-) -> ReadableSpan:
-    if mcp_transport:
-        from opentelemetry.trace import Status
-
-        # The MCP client puts remote error text in status.description and events.
-        attributes = {
-            key: value
-            for key, value in attributes.items()
-            if key in {"ksadk.session_id", "ksadk.user_id", "mcp.request_id"}
-        }
-    return ReadableSpan(
-        name=_mcp_transport_name(span.name) if mcp_transport else span.name,
-        context=span.context,
-        parent=span.parent,
-        resource=resource,
-        attributes=attributes,
-        events=() if mcp_transport else span.events,
-        links=() if mcp_transport else span.links,
-        kind=span.kind,
-        status=Status(span.status.status_code) if mcp_transport else span.status,
-        start_time=span.start_time,
-        end_time=span.end_time,
-        instrumentation_scope=getattr(span, "instrumentation_scope", None),
-    )
 
 
 def _prepare_cloud_monitor_spans(
