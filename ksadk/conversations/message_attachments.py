@@ -12,6 +12,7 @@ from urllib.parse import quote
 HISTORY_PREFIX = "ae-history://v1/"
 _HISTORY = re.compile(r"ae-history://v1/([1-9][0-9]{0,17})/([0-9]{1,6})/[a-f0-9]{32}")
 _MIME = re.compile(r"[\w.+-]+/[\w.+-]+", re.ASCII)
+_RESERVED_REFERENCE = re.compile(r"\s*(?:data|ae-history):", re.IGNORECASE)
 _PREVIEW = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 
 
@@ -49,7 +50,29 @@ def _inline(part):
 
 
 def _uri(info):
-    return str(info.get("file_uri") or info.get("fileUri") or "")
+    value = info.get("file_uri") or info.get("fileUri")
+    return value if isinstance(value, str) else ""
+
+
+def _reference(uri):
+    # Preserve legacy file references as metadata only. Never echo an embedded
+    # data URL or accept a pre-built history locator as an original file.
+    return isinstance(uri, str) and bool(uri.strip()) and not _RESERVED_REFERENCE.match(uri)
+
+
+def _reference_info(file, part, metadata):
+    def first(*fields):
+        return next(
+            (src[key] for src in (file, part, metadata) for key in fields if src.get(key)), ""
+        )
+
+    return {
+        "display_name": first("display_name", "displayName", "filename"),
+        "mime_type": first("mime_type", "mimeType"),
+        "size_bytes": metadata.get("size_bytes")
+        or metadata.get("sizeBytes")
+        or first("size_bytes", "sizeBytes"),
+    }
 
 
 def _descriptor(uri, info, mime=None, size=0):
@@ -99,9 +122,13 @@ def event_attachments(event):
     for index, value in enumerate(_parts(event)):
         part = _obj(value)
         file = _obj(part.get("fileData") or part.get("file_data"))
-        uri = _uri(file) or part.get("file_url") or _image_url(part)
-        if isinstance(uri, str) and uri.startswith(("ae-upload://", "ksadk-upload://")):
-            info = {**part, **file, **refs.get(uri, {})}
+        uri = _uri(file) or part.get("file_url")
+        if not uri:
+            image = _image_url(part)
+            if isinstance(image, str) and image.startswith(("ae-upload://", "ksadk-upload://")):
+                uri = image
+        if _reference(uri):
+            info = _reference_info(file, part, refs.get(uri, {}))
             att = _descriptor(uri, info)
             if not att["mime"] and part.get("type") == "input_image":
                 att.update(mime="image/png", is_image=True)
@@ -116,8 +143,8 @@ def event_attachments(event):
         if att:
             result.setdefault(att["file_uri"], att)
     for uri, info in refs.items():
-        if not uri.startswith("ae-history://"):
-            result.setdefault(uri, _descriptor(uri, info))
+        if _reference(uri) and uri not in result:
+            result[uri] = _descriptor(uri, info)
     return list(result.values())
 
 
