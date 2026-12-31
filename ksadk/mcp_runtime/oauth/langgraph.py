@@ -5,6 +5,7 @@ import os
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
+from .._errors import rpc_details, tool_error_text
 from ._concurrency import timed
 from .client import BrokerError, MCPToolOutcomeUnknown
 
@@ -118,7 +119,7 @@ def classify_mcp_error(error):
             )
         if error.response.status_code == 401:
             return "REAUTHORIZATION_REQUIRED"
-    return "CONNECTION_FAILED"
+    return "MCP_TOOL_FAILED" if rpc_details(error) else "CONNECTION_FAILED"
 
 
 @asynccontextmanager
@@ -353,6 +354,10 @@ async def _tool_session(config_id, request_key, credential):
             if completed:
                 # Session teardown cannot invalidate an already recorded reply.
                 return
+            # Keep structured provider errors before the transport collapses them.
+            # A protocol error is not a failed connection or an authorization challenge.
+            if details := rpc_details(exc):
+                raise BrokerError("MCP_TOOL_FAILED", **details) from None
             reason = exc.code if isinstance(exc, BrokerError) else classify_mcp_error(exc)
             if handed_off or not credential.get("_direct"):
                 raise BrokerError(reason) from None
@@ -417,6 +422,7 @@ async def call_mcp_tool(
     # survives the approval interrupt.
     while True:
         dispatched = False
+        phase = "connect"
         result = None
         try:
             async with _tool_session(config_id, request_key, credential) as (
@@ -456,7 +462,12 @@ async def call_mcp_tool(
             if result is not None or exc.code not in {
                 "REAUTHORIZATION_REQUIRED", "INSUFFICIENT_SCOPE", "BUSINESS_PERMISSION_DENIED",
             }:
-                raise MCPToolOutcomeUnknown("MCP_TOOL_OUTCOME_UNKNOWN") from None
+                raise MCPToolOutcomeUnknown(
+                    phase=phase,
+                    rpc_code=exc.rpc_code,
+                    rpc_message=exc.rpc_message,
+                    rpc_data=exc.rpc_data,
+                ) from None
             await extension.release_declined_dispatch(run_id, request_key, call_digest)
             if exc.code == "BUSINESS_PERMISSION_DENIED" or not credential.get("_direct"):
                 raise
@@ -466,7 +477,9 @@ async def call_mcp_tool(
             )
             continue
         if result.get("isError") and raise_on_error:
-            raise BrokerError("MCP_TOOL_FAILED")
+            raise BrokerError(
+                "MCP_TOOL_FAILED", phase="call_tool", tool_message=tool_error_text(result)
+            )
         return result
 
 

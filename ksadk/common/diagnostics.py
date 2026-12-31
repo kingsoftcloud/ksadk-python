@@ -43,7 +43,11 @@ def safe_exception_detail(error: Exception, *, limit: int = 2048) -> str:
     URL 整体移除，避免遗漏签名下载地址中厂商各异的鉴权参数。
     不使用 exc_info，防止日志在安全摘要后再次打印原始异常。
     """
-    detail = f"{type(error).__name__}: {error}"
+    return safe_diagnostic_text(f"{type(error).__name__}: {error}", limit=limit)
+
+
+def safe_diagnostic_text(detail: str, *, limit: int = 2048) -> str:
+    """Redact a diagnostic message without adding a Python exception type."""
     for pattern in (_URL, _AUTH, _PRIVATE_HEADER, _CREDENTIAL, _API_KEY):
         detail = pattern.sub("[REDACTED]", detail)
     return detail[:limit]

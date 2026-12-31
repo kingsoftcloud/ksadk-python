@@ -406,7 +406,7 @@ class McpOAuthTools:
             except BrokerError as error:
                 if error.code == "TOOL_APPROVAL_DENIED":
                     update["mcp_stop"] = True
-                return _reply(call, {"error": error.code}, error=True)
+                return _reply(call, error.public_error(), error=True)
             # Never catch GraphInterrupt: Kernel persists and resumes this node.
 
         schema = (

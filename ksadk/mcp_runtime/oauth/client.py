@@ -8,7 +8,45 @@ from typing import Callable
 import httpx
 
 
-class BrokerError(RuntimeError):
+class _MCPCallError(RuntimeError):
+    """Keep the original machine code and exception args for existing callers."""
+
+    def __init__(
+        self, code, *, request_id=None, phase=None, rpc_code=None,
+        rpc_message=None, rpc_data=None, tool_message=None,
+    ):
+        self.code = code
+        self.request_id = request_id
+        self.phase = phase
+        self.rpc_code = rpc_code
+        self.rpc_message = rpc_message
+        self.rpc_data = rpc_data
+        self.tool_message = tool_message
+        super().__init__(code)
+
+    def __str__(self):
+        message = super().__str__()
+        if self.rpc_code is not None:
+            message += f" | MCP Error ({self.rpc_code}): {self.rpc_message}"
+        elif self.tool_message:
+            message += f" | {self.tool_message}"
+        if self.request_id:
+            message += f" | RequestId: {self.request_id}"
+        return message
+
+    def public_error(self):
+        result = {"error": self.code}
+        if self.request_id:
+            result["request_id"] = self.request_id
+        if self.rpc_code is not None:
+            result["rpc_code"] = self.rpc_code
+            result["message"] = self.rpc_message
+        elif self.tool_message:
+            result["message"] = self.tool_message
+        return result
+
+
+class BrokerError(_MCPCallError):
     transient_codes = frozenset(
         {
             "BROKER_UNAVAILABLE",
@@ -19,15 +57,18 @@ class BrokerError(RuntimeError):
         }
     )
 
-    def __init__(self, code, *, retry_after=None, rejected_grant_version=None):
-        self.code = code
+    def __init__(self, code, *, retry_after=None, rejected_grant_version=None, **details):
+        super().__init__(code, **details)
         self.retry_after = retry_after
         self.rejected_grant_version = rejected_grant_version
-        super().__init__(code)
 
 
-class MCPToolOutcomeUnknown(RuntimeError):
+class MCPToolOutcomeUnknown(_MCPCallError):
     """Dispatch started, but its result was not durably confirmed."""
+
+    def __init__(self, message="MCP_TOOL_OUTCOME_UNKNOWN", **details):
+        super().__init__(message, **details)
+        self.code = "MCP_TOOL_OUTCOME_UNKNOWN"
 
 
 class BrokerClient:
