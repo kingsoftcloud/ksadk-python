@@ -7,43 +7,8 @@ from typing import Callable
 
 import httpx
 
-
-class _MCPCallError(RuntimeError):
-    """Keep the original machine code and exception args for existing callers."""
-
-    def __init__(
-        self, code, *, request_id=None, phase=None, rpc_code=None,
-        rpc_message=None, rpc_data=None, tool_message=None,
-    ):
-        self.code = code
-        self.request_id = request_id
-        self.phase = phase
-        self.rpc_code = rpc_code
-        self.rpc_message = rpc_message
-        self.rpc_data = rpc_data
-        self.tool_message = tool_message
-        super().__init__(code)
-
-    def __str__(self):
-        message = super().__str__()
-        if self.rpc_code is not None:
-            message += f" | MCP Error ({self.rpc_code}): {self.rpc_message}"
-        elif self.tool_message:
-            message += f" | {self.tool_message}"
-        if self.request_id:
-            message += f" | RequestId: {self.request_id}"
-        return message
-
-    def public_error(self):
-        result = {"error": self.code}
-        if self.request_id:
-            result["request_id"] = self.request_id
-        if self.rpc_code is not None:
-            result["rpc_code"] = self.rpc_code
-            result["message"] = self.rpc_message
-        elif self.tool_message:
-            result["message"] = self.tool_message
-        return result
+from .._errors import _MCPCallError
+from .._request import log_provider_request_id, request_headers
 
 
 class BrokerError(_MCPCallError):
@@ -91,10 +56,11 @@ class BrokerClient:
                 response = await self.http.post(
                     self.url + "/agentengine/internal/mcp-oauth/" + operation,
                     json=body,
-                    headers={"Authorization": "Bearer " + self.token_source()},
+                    headers=request_headers({"Authorization": "Bearer " + self.token_source()}),
                 )
             except (httpx.TransportError, OSError):
                 raise BrokerError("BROKER_UNAVAILABLE") from None
+            log_provider_request_id("broker", response)
             try:
                 data = response.json()
             except ValueError:

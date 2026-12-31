@@ -6,6 +6,12 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
 from .._errors import rpc_details, tool_error_text
+from .._request import (
+    current_mcp_request_id,
+    log_provider_request_id,
+    logged_call,
+    request_headers,
+)
 from ._concurrency import timed
 from .client import BrokerError, MCPToolOutcomeUnknown
 
@@ -134,6 +140,7 @@ async def connect(credential):
 
     async def remember_authorization_error(response):
         nonlocal authorization_error, stateful
+        log_provider_request_id("mcp", response)
         if "mcp-session-id" in response.headers:
             stateful = True
         # MCP 2 replaces non-JSON-RPC HTTP errors with a generic MCPError.
@@ -151,7 +158,8 @@ async def connect(credential):
             )
 
     async with http_client_factory(credential)(
-        headers={"Authorization": "Bearer " + credential["access_token"]}, timeout=30,
+        headers=request_headers({"Authorization": "Bearer " + credential["access_token"]}),
+        timeout=30,
     ) as http_client:
         http_client.event_hooks["response"].append(remember_authorization_error)
         try:
@@ -372,7 +380,7 @@ async def _tool_session(config_id, request_key, credential):
             raise BrokerError(reason)
 
 
-async def list_mcp_tools(config_id: str, *, request_key: str):
+async def list_mcp_tools(config_id: str, *, request_key: str, request_id: str | None = None):
     """Authorize on demand and return MCP tool names, descriptions and schemas.
 
     Call from a separate graph node before invoking the model. The returned
@@ -380,16 +388,17 @@ async def list_mcp_tools(config_id: str, *, request_key: str):
     Convert each inputSchema to a model tool's parameters when binding tools.
     request_key must remain stable when this node resumes after authorization.
     """
-    credential = await _authorized_credential(config_id, request_key)
-    async with _tool_session(config_id, request_key, credential) as (_, tools, _):
-        return [
-            {
-                "name": tool.name,
-                "description": tool.description or "",
-                "inputSchema": tool_input_schema(tool),
-            }
-            for tool in tools.values()
-        ]
+    with logged_call(config_id, "tools.list", request_id=request_id, request_key=request_key):
+        credential = await _authorized_credential(config_id, request_key)
+        async with _tool_session(config_id, request_key, credential) as (_, tools, _):
+            return [
+                {
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "inputSchema": tool_input_schema(tool),
+                }
+                for tool in tools.values()
+            ]
 
 
 async def call_mcp_tool(
@@ -400,6 +409,7 @@ async def call_mcp_tool(
     request_key: str,
     policy=None,
     raise_on_error: bool = True,
+    request_id: str | None = None,
 ):
     """Execute a model-selected call in its own checkpointed graph node.
 
@@ -407,8 +417,19 @@ async def call_mcp_tool(
     on replay. Execution approval is added only by an explicit policy. Optional
     Broker tool_policies constrain arguments; input validation also uses the
     provider's current inputSchema. raise_on_error=False lets an agent feed
-    MCP tool errors back to the model for correction.
+    MCP tool errors back to the model for correction. request_id is optional
+    HTTP/log correlation only. It never replaces the durable request_key.
     """
+    with logged_call(config_id, tool, request_id=request_id, request_key=request_key) as call:
+        result = await _call_mcp_tool(config_id, tool, arguments, request_key, policy)
+        if result.get("isError"):
+            call.tool_error = tool_error_text(result) or "MCP_TOOL_FAILED"
+            if raise_on_error:
+                raise BrokerError("MCP_TOOL_FAILED", phase="call_tool", tool_message=call.tool_error)
+        return result
+
+
+async def _call_mcp_tool(config_id, tool, arguments, request_key, policy):
     from ksadk.events.run_authority import current_run_event_authority
 
     from .security import digest
@@ -444,14 +465,18 @@ async def call_mcp_tool(
                         result = reply.model_dump(mode="json", by_alias=True)
                         phase = "save_receipt"
                         with timed("finish_dispatch"):
-                            await extension.finish_dispatch(run_id, request_key, call_digest, result)
+                            await extension.finish_dispatch(
+                                run_id, request_key, call_digest, result
+                            )
                     except Exception as error:
                         # The exception text, payload, arguments and remote URL
                         # may all contain credentials. Keep only protocol codes.
                         code = getattr(getattr(error, "error", None), "code", None)
                         logger.warning(
-                            "OAuth MCP dispatch failed phase=%s rpc=%s", phase,
-                            code if type(code) is int and -32768 <= code <= -32000 else "unknown",
+                            "OAuth MCP dispatch failed phase=%s rpc=%s request_id=%s", phase,
+                            code if type(code) is int and -32768 <= code <= -32000
+                            else "unknown",
+                            current_mcp_request_id(),
                         )
                         raise
         except BrokerError as exc:
@@ -476,10 +501,6 @@ async def call_mcp_tool(
                 config_id, request_key, rejected_grant_version=credential["grant_version"]
             )
             continue
-        if result.get("isError") and raise_on_error:
-            raise BrokerError(
-                "MCP_TOOL_FAILED", phase="call_tool", tool_message=tool_error_text(result)
-            )
         return result
 
 

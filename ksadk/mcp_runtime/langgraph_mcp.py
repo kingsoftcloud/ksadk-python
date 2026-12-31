@@ -12,7 +12,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import logging
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -30,7 +29,8 @@ from ksadk._mcp_compat import (
 )
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
-logger = logging.getLogger(__name__)
+from ._errors import rpc_details, safe_message
+from ._request import configured_request_id, logged_call, request_headers
 
 _DECL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 
@@ -85,7 +85,7 @@ def _display_label(config: MCPServerConfig) -> str:
 async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.0):
     from mcp import ClientSession
 
-    headers = config.headers or {}
+    headers = request_headers(config.headers)
     http_mod = httpx_module()
     async with http_mod.AsyncClient(
         headers=headers,
@@ -165,11 +165,14 @@ async def discover_api_key_mcp_tools(
         label = _display_label(cfg)
         server_key = cfg.server_id or cfg.name or cfg.url
         try:
-            async with _open_api_key_session(cfg, timeout=timeout) as session:
-                specs = await _list_all_tools(session)
+            with logged_call(
+                cfg.name, "tools.list", request_id=configured_request_id(cfg.headers)
+            ) as call:
+                async with _open_api_key_session(cfg, timeout=timeout) as session:
+                    specs = await _list_all_tools(session)
         except Exception as exc:
-            msg = f"MCP {label} 当前不可用：{str(exc)[:240]}"
-            logger.warning("Failed to discover API key MCP server %s: %s", label, exc)
+            message = rpc_details(exc).get("rpc_message") or safe_message(str(exc))
+            msg = f"MCP {label} 当前不可用：{message[:240]} | RequestId: {call.request_id}"
             warnings.append(msg)
             summary.append(
                 {
@@ -206,12 +209,25 @@ async def discover_api_key_mcp_tools(
                 _timeout: float = timeout,
                 **arguments: Any,
             ) -> str:
-                async with _open_api_key_session(_cfg, timeout=_timeout) as call_session:
-                    res = await call_session.call_tool(_raw_name, arguments)
-                text = _format_tool_result(res)
-                if field(res, "is_error", "isError", default=False):
-                    raise ToolException(f"MCP tool {_raw_name} failed: {text[:400]}")
-                return text
+                with logged_call(
+                    _cfg.name, _raw_name, request_id=configured_request_id(_cfg.headers)
+                ) as call:
+                    try:
+                        async with _open_api_key_session(_cfg, timeout=_timeout) as call_session:
+                            res = await call_session.call_tool(_raw_name, arguments)
+                    except Exception as exc:
+                        details = rpc_details(exc)
+                        if not details:
+                            raise
+                        call.tool_error = (
+                            f"MCP Error ({details['rpc_code']}): {details['rpc_message']}"
+                        )
+                    else:
+                        text = _format_tool_result(res)
+                        if not field(res, "is_error", "isError", default=False):
+                            return text
+                        call.tool_error = f"MCP tool {_raw_name} failed: {safe_message(text)}"
+                raise ToolException(f"{call.tool_error} | RequestId: {call.request_id}")
 
             tool = StructuredTool.from_function(
                 coroutine=_invoke,

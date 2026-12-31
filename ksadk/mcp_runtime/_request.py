@@ -1,0 +1,145 @@
+"""Per-call correlation for MCP clients. Never mutate a shared HTTP client's headers."""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+
+from ._errors import _MCPCallError, rpc_details, safe_message
+
+logger = logging.getLogger(__name__)
+REQUEST_HEADER = "X-Ksc-Request-Id"
+_IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")
+_current = ContextVar[str | None]("ksadk_mcp_request_id", default=None)
+
+
+def current_mcp_request_id() -> str | None:
+    """Return the active MCP correlation ID, if any."""
+    return _current.get()
+
+
+@contextmanager
+def mcp_request_context(request_id: str | None = None):
+    """Bind an explicit ID or allocate one for a group of related MCP calls."""
+    if request_id is None:
+        request_id = _current.get() or uuid.uuid4().hex
+    if not isinstance(request_id, str) or not _IDENTIFIER.fullmatch(request_id):
+        raise ValueError("Invalid MCP request_id")
+    token = _current.set(request_id)
+    try:
+        yield request_id
+    finally:
+        _current.reset(token)
+
+
+def configured_request_id(headers):
+    """Respect static custom headers unless a caller bound a per-request ID."""
+    if request_id := _current.get():
+        return request_id
+    for key, value in (headers or {}).items():
+        if key.lower() == REQUEST_HEADER.lower() and _IDENTIFIER.fullmatch(value):
+            return value
+    return None
+
+
+def request_headers(headers=None):
+    copied = dict(headers or {})
+    request_id = _current.get()
+    if request_id:
+        copied = {k: v for k, v in copied.items() if k.lower() != REQUEST_HEADER.lower()}
+        copied[REQUEST_HEADER] = request_id
+    return copied
+
+
+def log_provider_request_id(provider, response):
+    """Keep the mapping if a gateway assigns its own ID on the return path."""
+    request_id = _current.get()
+    headers = getattr(response, "headers", None)
+    upstream = headers.get(REQUEST_HEADER) if headers else None
+    if (
+        request_id
+        and isinstance(upstream, str)
+        and upstream != request_id
+        and _IDENTIFIER.fullmatch(upstream)
+    ):
+        logger.info(
+            "MCP provider=%s request_id=%s provider_request_id=%s",
+            provider,
+            request_id,
+            upstream,
+        )
+
+
+def _label(value):
+    # Neither server URLs nor arbitrary caller input belong in log labels.
+    return value if isinstance(value, str) and _IDENTIFIER.fullmatch(value) else "-"
+
+
+@dataclass
+class CallLog:
+    request_id: str
+    tool_error: str | None = None
+
+
+@contextmanager
+def logged_call(server, tool, *, request_id=None, request_key=None):
+    """Log the whole operation, including lookup and catalog discovery."""
+    try:
+        from langgraph.errors import GraphBubbleUp
+    except ImportError:  # API key tools can run with LangChain alone.
+        GraphBubbleUp = ()
+
+    with mcp_request_context(request_id) as rid:
+        call = CallLog(rid)
+        start = time.monotonic()
+        fields = {
+            "mcp_request_id": rid,
+            "mcp_server": _label(server),
+            "mcp_tool": _label(tool),
+            "mcp_request_key": _label(request_key),
+        }
+        labels = (
+            f"request_id={rid} server={fields['mcp_server']} tool={fields['mcp_tool']} "
+            f"request_key={fields['mcp_request_key']}"
+        )
+        logger.info("MCP started %s", labels, extra=fields)
+        status = "completed"
+        message = ""
+        try:
+            yield call
+            if call.tool_error is not None:
+                status, message = "failed", call.tool_error
+        except GraphBubbleUp:
+            status = "interrupted"
+            raise
+        except Exception as exc:
+            status = "failed"
+            if isinstance(exc, _MCPCallError):
+                exc.request_id = exc.request_id or rid
+                message = safe_message(str(exc))
+                fields.update(mcp_phase=exc.phase, mcp_rpc_code=exc.rpc_code)
+            else:
+                # Local exceptions may contain authorization headers, URLs, or inputs.
+                detail = rpc_details(exc)
+                message = detail.get("rpc_message") or type(exc).__name__
+                fields["mcp_rpc_code"] = detail.get("rpc_code")
+            raise
+        except BaseException:
+            status = "cancelled"
+            raise
+        finally:
+            elapsed = round((time.monotonic() - start) * 1000, 1)
+            logger.log(
+                logging.ERROR if status == "failed" else logging.INFO,
+                "MCP %s %s duration_ms=%.1f%s",
+                status,
+                labels,
+                elapsed,
+                f" error={message}" if message else "",
+                extra={**fields, "mcp_status": status, "mcp_duration_ms": elapsed},
+            )

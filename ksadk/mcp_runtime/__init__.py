@@ -11,6 +11,9 @@ from urllib.parse import unquote, urlparse
 
 import httpx
 
+from ._request import current_mcp_request_id as current_mcp_request_id
+from ._request import mcp_request_context as mcp_request_context
+
 if TYPE_CHECKING:
     from ksadk.compat.adk_compat import (
         CheckableMcpHttpClientFactory,
