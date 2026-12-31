@@ -554,7 +554,9 @@ async def test_boundary_probe_seeks_to_the_page_edge(pg, monkeypatch):
     for plan in plans:
         # EXISTS can discard inner ordering, then filter an unrelated timestamp index.
         assert plan["Node Type"] == "Limit"
-        scan, = plan["Plans"]
+        # Parameter-only InitPlans do not read event rows.
+        scan, = [n for n in plan["Plans"] if n.get("Parent Relationship") != "InitPlan"]
+        assert scan["Relation Name"] == "ksadk_events"
         assert "seq_id" in scan["Index Cond"]
         assert scan.get("Rows Removed by Filter", 0) == 0
 
@@ -1011,3 +1013,67 @@ async def test_model_replay_keeps_pool_checkout_timeout_and_recovers(dsn, size):
     finally:
         await service.delete_session("session")
         await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stale_statistics_keep_item_and_boundary_reads_bounded(pg):
+    """After a bulk import, the session may not exist in the planner's histogram."""
+    from contextlib import asynccontextmanager
+
+    from ksadk.sessions.base import SessionEventQuery
+
+    async with pg._connection(write=True) as conn, conn.transaction():
+        await conn.execute("""
+            CREATE TEMP TABLE ksadk_events
+            (LIKE ksadk_events INCLUDING DEFAULTS INCLUDING INDEXES) ON COMMIT DROP
+        """)
+        insert = """
+            INSERT INTO pg_temp.ksadk_events
+                (namespace, session_id, id, author, event_type, timestamp, seq_id)
+            SELECT $1, $2, $2 || '-' || n, 'assistant', 'assistant_message', n, n
+            FROM generate_series(1, $3::int) n
+        """
+        await conn.execute(insert, pg.namespace, 'prior', 4096)
+        await conn.execute("ANALYZE pg_temp.ksadk_events")
+        await conn.execute(insert, pg.namespace, 'import', 65536)
+
+        @asynccontextmanager
+        async def pinned():
+            yield conn
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(pg, "_connection", pinned)
+            original = conn.fetchval
+            scans = []
+
+            def bounded(read, limit):
+                async def check(sql, *args):
+                    raw = await original("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " + sql, *args)
+                    nodes = [json.loads(raw)[0]["Plan"]]
+                    while nodes:
+                        node = nodes.pop()
+                        if node.get('Relation Name') == 'ksadk_events':
+                            # With a one-row estimate the timestamp index can win
+                            # even though all 65,536 rows must be sorted first.
+                            assert node["Plan Rows"] > 1, node
+                            count = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+                            assert count <= limit, node
+                            scans.append(count)
+                        nodes.extend(node.get("Plans", ()))
+                    return await read(sql, *args)
+                return check
+
+            patch.setattr(conn, "fetch", bounded(conn.fetch, 50))
+            patch.setattr(conn, "fetchval", bounded(original, 1))
+            for forward in (False, True):
+                query = SessionEventQuery(
+                    session_ids=["import"], limit=50, from_start=forward, order_by_seq=True,
+                    after_seq_id=60000 if forward else None, before_seq_id=65537,
+                )
+                rows = await pg.get_history_item_manifest_window(query, byte_limit=524288)
+                first = 60001 if forward else 65487
+                assert [event.seq_id for event, _ in rows] == list(range(first, first + 50))
+                edge = ({"after_seq_id": 60050, "before_seq_id": 65537} if forward
+                        else {"before_seq_id": first})
+                assert await pg.has_events("import", **edge)
+            assert len(scans) == 4

@@ -1122,7 +1122,8 @@ class PostgresSessionService(
             raise ValueError("Invalid item window byte limit")
         await self._ensure_schema()
         direction = "ASC" if query.from_start else "DESC"
-        # Keep both bounds directly indexable even when one end is open.
+        # Scalar parameters keep a new session and its range out of stale histograms.
+        # Otherwise a one-row estimate can sort an entire timestamp index for LIMIT 50.
         # Oversize rows cost only their manifest in the page budget. Small
         # rows that do not fit this page remain eligible on the following page.
         candidates = timeline_candidates(KSADK_PG_EVENTS_TABLE) if query.history_timeline else f"""
@@ -1130,7 +1131,8 @@ class PostgresSessionService(
                 SELECT id, session_id, author, event_type, timestamp, seq_id,
                        invocation_id, content_json, metadata_json, history_body_bytes, history_tool_facts
                 FROM {KSADK_PG_EVENTS_TABLE}
-                WHERE namespace=$1 AND session_id=$2 AND seq_id>$3::bigint AND seq_id<$4::bigint
+                WHERE namespace=$1 AND session_id=(SELECT $2::text)
+                  AND seq_id>(SELECT $3::bigint) AND seq_id<(SELECT $4::bigint)
                 ORDER BY seq_id {direction} LIMIT $5
             )
         """
@@ -1443,17 +1445,16 @@ class PostgresSessionService(
     ) -> bool:
         """Probe a page boundary without transferring a potentially huge body."""
         await self._ensure_schema()
-        clauses = ["namespace=$1", "session_id=$2"]
+        clauses = ["namespace=$1", "session_id=(SELECT $2::text)"]
         _message_projection_filter(clauses)
         params: list[Any] = [self.namespace, session_id]
         if after_seq_id is not None:
             params.append(after_seq_id)
-            clauses.append(f"seq_id>${len(params)}")
+            clauses.append(f"seq_id>(SELECT ${len(params)}::bigint)")
         if before_seq_id is not None:
             params.append(before_seq_id)
-            clauses.append(f"seq_id<${len(params)}")
-        # EXISTS can discard ORDER BY and scan a timestamp index from the start
-        # of a long session. Seek one visible row from the requested sequence edge.
+            clauses.append(f"seq_id<(SELECT ${len(params)}::bigint)")
+        # Match the manifest seek even before ANALYZE sees a newly imported session.
         direction = "ASC" if after_seq_id is not None else "DESC"
         async with self._connection() as connection:
             return bool(await connection.fetchval(
