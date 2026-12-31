@@ -69,3 +69,37 @@ def test_mcp_failure_summaries_only_use_typed_evidence():
         assert code2 == "langgraph_failed" and "mcp" not in data
     denied = BrokerError("OAUTH_DISCOVERY_FAILED", tool_message="private provider detail")
     assert public_langgraph_failure(denied) == "OAUTH_DISCOVERY_FAILED"
+
+
+async def test_native_tool_error_is_safe_before_langgraph_converts_it_to_text(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    from ksadk.common.diagnostics import mcp_unknown_message
+    from ksadk.mcp_runtime.oauth import McpOAuthTools
+    from ksadk.mcp_runtime.oauth import langgraph as oauth
+    from tests.test_mcp_oauth_agent import CATALOG, ai_call
+
+    published = []
+
+    class Observer(BaseCallbackHandler):
+        def on_tool_error(self, error, **kwargs):
+            # LangGraph's native tools channel persists str(error) before RunFailed.
+            published.append(str(error))
+
+    error = MCPToolOutcomeUnknown(
+        request_id="mcp-fixture", rpc_message="provider detail", rpc_code=-32074,
+    )
+    invoke = AsyncMock(side_effect=error)
+    monkeypatch.setattr(oauth, "call_mcp_tool", invoke)
+    tools = McpOAuthTools(["cloud"], discovery_tools=False)
+    state = {
+        "messages": [ai_call("cloud__SearchApis", "search", {"query": "test"})],
+        "mcp_catalogs": {"cloud": CATALOG},
+    }
+    with pytest.raises(MCPToolOutcomeUnknown) as caught:
+        await tools.execute(state, {"callbacks": [Observer()]})
+    assert caught.value is error and error.rpc_message == "provider detail"
+    assert published == [mcp_unknown_message("mcp-fixture")]
+    invoke.assert_awaited_once()

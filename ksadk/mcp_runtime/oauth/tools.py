@@ -21,7 +21,7 @@ from ksadk.common.diagnostics import MCP_TOOL_METADATA_KEY
 
 from .._request import current_mcp_request_id
 from . import langgraph as oauth
-from .client import BrokerError
+from .client import BrokerError, MCPToolOutcomeUnknown
 
 _CATALOG_ARTIFACT = "ksadk_mcp_oauth"
 
@@ -419,6 +419,9 @@ class McpOAuthTools:
                         **call_options(name, tool["name"], *self._hooks),
                     )
                 return _reply(call, result, error=bool(result.get("isError")))
+            except MCPToolOutcomeUnknown as error:
+                error._protect_tool_event()
+                raise
             except BrokerError as error:
                 if error.code == "TOOL_APPROVAL_DENIED":
                     update["mcp_stop"] = True

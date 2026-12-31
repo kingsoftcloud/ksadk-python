@@ -60,6 +60,16 @@ class MCPToolOutcomeUnknown(_MCPCallError):
         self.replayed = replayed
         self.code = "MCP_TOOL_OUTCOME_UNKNOWN"
 
+    def _protect_tool_event(self):
+        # Native LangGraph snapshots str(error) before the runner sees the
+        # exception. Keep typed details for applications and low-level callers.
+        from ksadk.common.diagnostics import mcp_unknown_message
+
+        self._tool_event_message = mcp_unknown_message(self.request_id)
+
+    def __str__(self):
+        return getattr(self, "_tool_event_message", None) or super().__str__()
+
 
 class BrokerClient:
     """Workload tokens are reread on every call and never persisted in a graph."""
