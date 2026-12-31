@@ -37,6 +37,20 @@ def mcp_request_context(request_id: str | None = None):
         _current.reset(token)
 
 
+def _stable_request_id(request_key):
+    if not isinstance(request_key, str) or not request_key:
+        return None
+    from ksadk.events.run_authority import current_run_event_authority
+
+    from .oauth.security import digest
+
+    run_id = getattr(current_run_event_authority(), "run_id", None)
+    if isinstance(run_id, str) and run_id:
+        # Preserve the existing 32-hex format. Neither input leaves the SDK.
+        return digest(["ksadk.mcp.request/v1", run_id, request_key])[:32]
+    return None
+
+
 def configured_request_id(headers):
     """Respect static custom headers unless a caller bound a per-request ID."""
     if request_id := _current.get():
@@ -95,6 +109,8 @@ def logged_call(server, tool, *, request_id=None, request_key=None):
     except ImportError:  # API key tools can run with LangChain alone.
         GraphBubbleUp = ()
 
+    if request_id is None and _current.get() is None:
+        request_id = _stable_request_id(request_key)
     with mcp_request_context(request_id) as rid:
         call = CallLog(rid)
         start = time.monotonic()

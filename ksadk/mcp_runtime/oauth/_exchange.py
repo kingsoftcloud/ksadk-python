@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import json
-
 from .._request import log_provider_request_id
+from .._wire import prepare_request
 
 
 def _denial(response):
@@ -39,15 +38,13 @@ class Exchange:
         self._tool = tool
 
     async def request(self, request):
+        message = prepare_request(request, identify=self._tool is not None)
         if self._tool is None or request.method != "POST":
             return
-        try:
-            message = json.loads(request.content)
-        except (ValueError, RuntimeError):
-            # Some third-party transports stream bodies. Never guess their outcome.
+        if message is None:
             self._ambiguous = True
             return
-        if not isinstance(message, dict) or message.get("method") != "tools/call":
+        if message.get("method") != "tools/call":
             return
         rpc_id = message.get("id")
         params = message.get("params")

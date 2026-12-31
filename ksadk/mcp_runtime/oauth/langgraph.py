@@ -11,6 +11,7 @@ from .._request import (
     logged_call,
     request_headers,
 )
+from .._wire import invoke_tool
 from ._concurrency import timed
 from ._exchange import Exchange, session_exchange
 from .client import BrokerError, MCPToolOutcomeUnknown
@@ -449,7 +450,7 @@ async def _call_mcp_tool(config_id, tool, arguments, request_key, policy):
                         exchange.begin(tool)
                     try:
                         with timed("call_tool"):
-                            reply = await session.call_tool(tool, arguments)
+                            reply = await invoke_tool(session, tool, arguments)
                         phase = "serialize_reply"
                         result = reply.model_dump(mode="json", by_alias=True)
                         phase = "save_receipt"

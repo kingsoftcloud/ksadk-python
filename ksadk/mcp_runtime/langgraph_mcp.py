@@ -31,6 +31,7 @@ from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
 from ._errors import rpc_details, safe_message, tool_error_text
 from ._request import configured_request_id, log_provider_request_id, logged_call, request_headers
+from ._wire import invoke_tool, prepare_request
 
 _DECL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 
@@ -85,6 +86,9 @@ def _display_label(config: MCPServerConfig) -> str:
 async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.0):
     from mcp import ClientSession
 
+    async def prepare(request):
+        prepare_request(request)
+
     async def record_provider(response):
         log_provider_request_id("mcp", response)
 
@@ -95,6 +99,7 @@ async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.
         timeout=timeout,
         follow_redirects=False,
     ) as client:
+        client.event_hooks["request"].append(prepare)
         client.event_hooks["response"].append(record_provider)
         transport_cm = (
             sse_transport(config.url, headers=headers, http_client=client, timeout=timeout)
@@ -218,7 +223,7 @@ async def discover_api_key_mcp_tools(
                 ) as call:
                     try:
                         async with _open_api_key_session(_cfg, timeout=_timeout) as call_session:
-                            res = await call_session.call_tool(_raw_name, arguments)
+                            res = await invoke_tool(call_session, _raw_name, arguments)
                     except Exception as exc:
                         details = rpc_details(exc)
                         if not details:

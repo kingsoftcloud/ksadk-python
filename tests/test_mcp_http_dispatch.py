@@ -37,6 +37,7 @@ async def test_unconfirmed_changes_are_not_reported_as_success(ledger):
 async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, notification, business):
     backend = httpx_module()
     requests = []
+    ids = set()
 
     async def respond(request):
         if request.method != "POST":
@@ -44,6 +45,14 @@ async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, noti
         body = json.loads(request.content)
         method = body["method"]
         requests.append(method)
+        rid = request.headers["X-Ksc-Request-Id"]
+        ids.add(rid)
+        meta = body.get("params", {}).get("_meta", {})
+        if method == "tools/call":
+            assert meta["com.ksyun.ksadk/requestId"] == rid
+            assert body["params"]["arguments"] == {}
+        else:
+            assert "com.ksyun.ksadk/requestId" not in meta
         if method == "initialize":
             result = {
                 "protocolVersion": body["params"]["protocolVersion"],
@@ -98,6 +107,7 @@ async def test_only_business_refusal_releases_dispatch(monkeypatch, ledger, noti
         else:
             assert (await call)["content"][0]["text"] == "ok"
 
+    assert len(ids) == 1
     assert requests.count("tools/call") == (0 if preflight_denial else 2 if business == 401 else 1)
     async with ledger._connection() as conn:
         row = await conn.fetchrow("SELECT result FROM mcp_tool_dispatches")
