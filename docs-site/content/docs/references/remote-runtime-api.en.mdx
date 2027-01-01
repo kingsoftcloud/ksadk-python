@@ -724,6 +724,10 @@ directly. The server handles assistant snapshot de-duplication, reasoning
 merging, tool / approval pairing, and attachment normalization so clients do not
 need to reconstruct messages from `ListSessionEvents`.
 
+The default `Messages` view groups events by complete invocation. `Limit` caps the number of messages returned. The runtime also bounds the work needed to reconstruct them to 8,192 events or 16 MiB. A single invocation with many reasoning or tool events may return application code `422` and `HISTORY_PROJECTION_BUDGET_EXCEEDED`. Reducing `Limit` alone may still fail. Avoid retrying the same request.
+
+On runtimes with paged views, set `HistoryView` to `timeline-v1` or `items-v1` on the same endpoint. Check the returned `HistoryView` first. The first page may use `items-v1` if the timeline is unavailable. Read `Items` using the returned view. While `HasMore` is true, pass `NextItemCursor` as `ItemCursor` and keep the same `CursorSource`, `HistoryEpoch`, and `SnapshotSeqId`. Reload the first page if the history source or epoch changes.
+
 <Tabs>
 <Tab value="Request">
 

@@ -707,6 +707,10 @@ data: [DONE]
 assistant snapshot 去重、reasoning 归并、tool / approval 配对和附件规范化，避免客户端
 从 `ListSessionEvents` 自行筛消息。
 
+默认的 `Messages` 视图按完整调用聚合消息。`Limit` 限制返回的消息条数。构造消息时，运行时还会限制读取的事件数与数据量（最多 8,192 条或 16 MiB）。若单轮思考或工具事件过多，可能收到业务错误码 `422` 和 `HISTORY_PROJECTION_BUDGET_EXCEEDED`。此时仅调小 `Limit` 仍可能失败，请避免原样重试。
+
+支持分页视图的运行时可在同一接口指定 `HistoryView` 为 `timeline-v1` 或 `items-v1`。先检查响应中的 `HistoryView`，时间线不可用时首页可能返回 `items-v1`。按返回的视图读取 `Items`。当 `HasMore` 为真时，将 `NextItemCursor` 作为下一次的 `ItemCursor`，并沿用同一快照的 `CursorSource`、`HistoryEpoch` 和 `SnapshotSeqId`。若数据源或历史版本改变，请重新加载首页。
+
 <Tabs>
 <Tab value="Request">
 
