@@ -41,7 +41,7 @@ from ksadk.kernel.contract_fingerprints import (
 from ksadk.kernel.contracts import RuntimeCapabilityMatrix
 from ksadk.kernel.control import AgentKernel, default_capability_matrix
 from ksadk.kernel.errors import InvalidCommandError, StaleFenceError
-from ksadk.kernel.recovery import RecoveryCoordinator, is_checkpointed_native_wait, recover_takeover
+from ksadk.kernel.recovery import RecoveryCoordinator, active_retry_state, recover_takeover
 from ksadk.kernel.runtime_config import AgentKernelRuntimeConfig
 from ksadk.kernel.runtime_identity import runtime_identity
 from ksadk.kernel.store import AgentKernelStore, active_run_status
@@ -514,17 +514,9 @@ class AgentKernelRuntime:
             # than blindly starting it again. With no run (pre-start read
             # failure), the same claimed command can safely be tried again.
             try:
-                retry_state = getattr(self.kernel_store, "active_retry_state", None)
-                if callable(retry_state):
-                    run_id, native_wait = await retry_state(
-                        self.config.agent_instance_id, session_id
-                    )
-                else:
-                    active = await self.kernel_store.find_active_run(
-                        self.config.agent_instance_id, session_id
-                    )
-                    run_id = active.run_id if active is not None else None
-                    native_wait = is_checkpointed_native_wait(active)
+                run_id, native_wait = await active_retry_state(
+                    self.kernel_store, self.config.agent_instance_id, session_id
+                )
                 execution = self.worker.execution_for(run_id) if run_id is not None else None
                 live_owner = (
                     execution is not None and execution.stream_task is not None

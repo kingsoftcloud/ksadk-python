@@ -77,6 +77,17 @@ async def recover_takeover(
     raise RuntimeError(f"runtime recovery failed: {report.reason}")
 
 
+async def active_retry_state(
+    store: AgentKernelStore, agent_instance_id: str, session_id: str,
+) -> tuple[str | None, bool]:
+    """Read retry state in one snapshot, including stores without a projection."""
+    project = getattr(store, "active_retry_state", None)
+    if callable(project):
+        return await project(agent_instance_id, session_id)
+    run = await store.find_active_run(agent_instance_id, session_id)
+    return (run.run_id if run is not None else None), is_checkpointed_native_wait(run)
+
+
 def is_checkpointed_native_wait(run: RunRecord | None) -> bool:
     """A native wait outlives its stream. A poll timeout does not cancel it."""
     if run is None or run.state is not RunState.WAITING:
