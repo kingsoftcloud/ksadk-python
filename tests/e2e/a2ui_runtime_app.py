@@ -309,6 +309,8 @@ def create_app():
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
 
+            from ksadk._mcp_compat import field as mcp_field
+
             params = StdioServerParameters(
                 command=sys.executable,
                 args=[
@@ -327,9 +329,9 @@ def create_app():
                             "evidence": str(evidence),
                         },
                     )
-                    if result.isError:
+                    if mcp_field(result, "is_error", "isError", default=False):
                         raise RuntimeError("Local MCP business fixture rejected the request")
-                    data = result.structuredContent
+                    data = mcp_field(result, "structured_content", "structuredContent")
                     if data is None:
                         data = json.loads(
                             next(part.text for part in result.content if part.type == "text")
