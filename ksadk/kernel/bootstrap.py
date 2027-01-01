@@ -514,15 +514,24 @@ class AgentKernelRuntime:
             # than blindly starting it again. With no run (pre-start read
             # failure), the same claimed command can safely be tried again.
             try:
-                active = await self.kernel_store.find_active_run(self.config.agent_instance_id, session_id)
-                execution = self.worker.execution_for(active.run_id) if active is not None else None
+                retry_state = getattr(self.kernel_store, "active_retry_state", None)
+                if callable(retry_state):
+                    run_id, native_wait = await retry_state(
+                        self.config.agent_instance_id, session_id
+                    )
+                else:
+                    active = await self.kernel_store.find_active_run(
+                        self.config.agent_instance_id, session_id
+                    )
+                    run_id = active.run_id if active is not None else None
+                    native_wait = is_checkpointed_native_wait(active)
+                execution = self.worker.execution_for(run_id) if run_id is not None else None
                 live_owner = (
                     execution is not None and execution.stream_task is not None
                     and not execution.stream_task.done() and execution.stream_guard is not None
                     and execution.stream_guard.activation_id == lease.activation_id
                     and execution.stream_guard.fencing_token == lease.fencing_token
                 )
-                native_wait = is_checkpointed_native_wait(active)
                 took_over = native_wait and (took_over or execution is None)
                 if not native_wait and not live_owner:
                     await self.recovery.settle_interrupted(

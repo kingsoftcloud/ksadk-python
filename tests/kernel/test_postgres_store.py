@@ -1369,10 +1369,12 @@ async def test_large_start_request_avoids_poll_and_refresh(pg_store, monkeypatch
     )
 
     original = TimedDatabaseConnection.fetchrow
+    active_reads = []
 
     async def no_body_in_poll(self, sql, *args, **kwargs):
         row = await original(self, sql, *args, **kwargs)
         if "FROM kernel_runs" in sql and row is not None:
+            active_reads.append(row["run_id"] if "run_id" in row else None)
             assert len(str(dict(row))) < 4096
         return row
 
@@ -1404,6 +1406,10 @@ async def test_large_start_request_avoids_poll_and_refresh(pg_store, monkeypatch
             assert (await pg_store.find_active_run_status(AGENT)).session_id == SESSION
             assert await pg_store.find_active_run_status(AGENT, "other") is None
             assert await pg_store.find_active_authorization_run(AGENT, SESSION) is None
+            active_reads.clear()
+            assert await pg_store.active_retry_state(AGENT, SESSION) == (run.run_id, False)
+            assert active_reads == [run.run_id]
+            assert await pg_store.active_retry_state(AGENT, "other") == (None, False)
         await pg_store.save_runtime_checkpoint(
             run.run_id,
             {"cursor": 1},
@@ -1453,6 +1459,7 @@ async def test_stream_refresh_never_reuses_foreign_start_request(pg_store):
     )
     current = await pg_store.find_active_run(AGENT, SESSION)
     assert is_checkpointed_native_wait(current)
+    assert await pg_store.active_retry_state(AGENT, SESSION) == (current.run_id, True)
     assert (
         await pg_store.find_active_authorization_run(AGENT, SESSION)
     ).metadata == current.metadata

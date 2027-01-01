@@ -1028,6 +1028,23 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             return None
         return ActiveRunStatus(row["run_id"], row["session_id"], RunState(row["state"]))
 
+    async def active_retry_state(
+        self, agent_instance_id: str, session_id: str,
+    ) -> tuple[str | None, bool]:
+        """Take one snapshot for the retry decision, never for a transition."""
+        from ksadk.kernel.recovery import is_checkpointed_native_wait
+
+        row = await self._active_row(
+            agent_instance_id, session_id,
+            "run_id, agent_instance_id, session_id, state, activation_fence,"
+            " created_at, updated_at, CASE WHEN state='waiting'"
+            " THEN jsonb_build_object('handle', metadata->'handle')"
+            " ELSE '{}'::jsonb END AS metadata",
+        )
+        if row is None:
+            return None, False
+        return row["run_id"], is_checkpointed_native_wait(self._run_record(row))
+
     async def find_active_authorization_run(
         self, agent_instance_id: str, session_id: str,
     ) -> RunRecord | None:
