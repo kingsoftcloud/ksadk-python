@@ -195,3 +195,49 @@ async def test_native_parent_can_continue_after_internal_generation_timeout():
     text = [part.text for row in rows if row.event_type == "item.completed"
             for part in row.snapshot.parts if isinstance(part, TextContent)]
     assert text == ["fallback ready"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["render_a2ui", "unrelated", None])
+async def test_invalid_layout_arguments_get_safe_retry_feedback(name):
+    from langchain_core.messages import AIMessage
+
+    observations, prompts = [], []
+    private = "synthetic-invalid-argument"
+
+    class Model:
+        def bind_tools(self, _tools, *, tool_choice):
+            return self
+
+        async def ainvoke(self, messages):
+            prompts.append(messages[0].content)
+            if len(prompts) == 1:
+                invalid = [{"name": name, "args": '{"data":}', "error": private, "id": "invalid"}]
+                return AIMessage(content="", invalid_tool_calls=invalid if name else [])
+            return AIMessage(content="", tool_calls=[{
+                "name": "render_a2ui", "id": "retry",
+                "args": {
+                    "surfaceId": "retry",
+                    "components": [{"id": "root", "component": "Text", "text": "ready"}],
+                },
+            }])
+
+    envelope = await copilotkit_a2ui._generate_a2ui_envelope(
+        config={
+            "model": Model(), "guidelines": None, "default_surface_id": "retry",
+            "default_catalog_id": "https://example.test/catalog", "catalog": _custom_catalog(),
+            "recovery": {"maxAttempts": 2}, "on_a2ui_attempt": observations.append,
+        },
+        state={"ag-ui": {}}, messages=[], intent="create", target_surface_id=None, changes=None,
+    )
+    assert len(prompts) == 2 and [entry["ok"] for entry in observations] == [False, True]
+    error = observations[0]["errors"][0]
+    assert error["code"] == "empty_components" and error["path"] == "components"
+    if name == "render_a2ui":
+        assert "complete JSON" in error["message"] and "did not call" not in prompts[1]
+    else:
+        assert error["message"] == "Sub-agent did not call render_a2ui"
+    assert error["message"] in prompts[1]
+    for marker in (private, '{"data":}'):
+        assert marker not in repr((observations, prompts, envelope))
+    assert json.loads(envelope)["a2ui_operations"][0]["createSurface"]["surfaceId"] == "retry"
