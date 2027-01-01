@@ -45,7 +45,7 @@ from ksadk.kernel.mapping import (
     CapabilityProvider,
     capability_of,
 )
-from ksadk.kernel.store import AgentKernelStore, command_digest, now_utc
+from ksadk.kernel.store import AgentKernelStore, active_run_status, command_digest, now_utc
 
 
 def _unavailable(reason: str = "not_implemented") -> RuntimeCapability:
@@ -370,7 +370,7 @@ class AgentKernel:
                 inbox_depth=0,
                 capability=self._capabilities(),
             )
-        active = await self._store.find_active_run(query.agent_instance_id, query.session_id)
+        active = await active_run_status(self._store, query.agent_instance_id, query.session_id)
         lease = await self._store.current_lease(query.agent_instance_id, query.session_id)
         inbox_depth = await self._store.inbox_depth(query.agent_instance_id, query.session_id)
         claimed = getattr(self._store, "has_claimed_work", None)

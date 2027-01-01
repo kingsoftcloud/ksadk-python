@@ -48,6 +48,7 @@ from ksadk.kernel.state import (
 )
 from ksadk.kernel.store import (
     ActivationLeaseRequest,
+    ActiveRunStatus,
     InboxMessage,
     RunRecord,
     command_accepted_event,
@@ -998,30 +999,66 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                 agent_instance_id, self.tenant_id, self._events._namespace, session_id,
             ))
 
-    async def find_active_run(
-        self, agent_instance_id: str, session_id: str | None = None
-    ) -> RunRecord | None:
+    async def _active_row(
+        self, agent_instance_id: str, session_id: str | None, columns: str,
+    ) -> Any:
+        # Only static projections supplied by the methods below. Keep scope,
+        # active states, and legacy namespace handling identical for every read.
         async with self._connection() as connection:
-            row = await connection.fetchrow(
-                "SELECT * FROM kernel_runs WHERE agent_instance_id=$1 AND tenant_id=$2"
+            return await connection.fetchrow(
+                f"SELECT {columns} FROM kernel_runs WHERE agent_instance_id=$1 AND tenant_id=$2"
                 " AND (session_namespace=$3 OR session_namespace IS NULL)"
                 + (" AND session_id=$4" if session_id else "")
                 + " AND state IN ('running','paused','waiting') ORDER BY created_at LIMIT 1",
                 agent_instance_id, self.tenant_id, self._events._namespace,
                 *([session_id] if session_id else []),
             )
-        if row is not None:
-            return RunRecord(
-                    run_id=row["run_id"],
-                    agent_instance_id=row["agent_instance_id"],
-                    session_id=row["session_id"],
-                    state=row["state"],
-                    activation_fence=int(row["activation_fence"]),
-                    created_at=row["created_at"].isoformat(),
-                    updated_at=row["updated_at"].isoformat(),
-                    metadata=json.loads(row["metadata"]),
-            )
-        return None
+
+    async def find_active_run(
+        self, agent_instance_id: str, session_id: str | None = None
+    ) -> RunRecord | None:
+        row = await self._active_row(agent_instance_id, session_id, "*")
+        return self._run_record(row) if row is not None else None
+
+    async def find_active_run_status(
+        self, agent_instance_id: str, session_id: str | None = None
+    ) -> ActiveRunStatus | None:
+        row = await self._active_row(agent_instance_id, session_id, "run_id, session_id, state")
+        if row is None:
+            return None
+        return ActiveRunStatus(row["run_id"], row["session_id"], RunState(row["state"]))
+
+    async def find_active_authorization_run(
+        self, agent_instance_id: str, session_id: str,
+    ) -> RunRecord | None:
+        # An idle MCP poll need not transfer an unrelated run's attachments.
+        row = await self._active_row(
+            agent_instance_id, session_id,
+            "run_id, agent_instance_id, session_id, state, activation_fence,"
+            " created_at, updated_at,"
+            " CASE WHEN metadata ? 'mcp_authorization' THEN metadata END AS metadata",
+        )
+        return self._run_record(row) if row and row["metadata"] is not None else None
+
+    async def refresh_stream_run(self, run: RunRecord, *, expected_fence: int) -> RunRecord | None:
+        # start_request is immutable once the stream starts. Reuse it only
+        # for this exact owner; all mutable fields come from the current row.
+        if run.activation_fence != expected_fence or "start_request" not in run.metadata:
+            return await self.find_active_run(run.agent_instance_id, run.session_id)
+        row = await self._active_row(
+            run.agent_instance_id, run.session_id,
+            "run_id, agent_instance_id, session_id, state, activation_fence,"
+            " created_at, updated_at,"
+            " metadata ? 'start_request' AS has_start, metadata - 'start_request' AS metadata",
+        )
+        if not row or row["run_id"] != run.run_id:
+            return None
+        if row["activation_fence"] != expected_fence:
+            return await self.find_active_run(run.agent_instance_id, run.session_id)
+        latest = self._run_record(row)
+        if row["has_start"]:
+            latest.metadata["start_request"] = run.metadata["start_request"]
+        return latest
 
     async def can_start_enqueue(
         self, agent_instance_id: str, session_id: str, activation_id: str
@@ -1498,7 +1535,8 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                 if str(activation["activation_id"]) != guard.activation_id:
                     raise StaleFenceError("runtime checkpoint activation mismatch")
                 row = await connection.fetchrow(
-                    "SELECT * FROM kernel_runs WHERE run_id=$1 FOR UPDATE", run_id,
+                    "SELECT run_id, agent_instance_id, session_id, state FROM kernel_runs "
+                    "WHERE run_id=$1 FOR UPDATE", run_id,
                 )
                 run = (RunRecord(run_id=row["run_id"], agent_instance_id=row["agent_instance_id"],
                                  session_id=row["session_id"], state=row["state"])
@@ -1521,12 +1559,14 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                     connection, run.agent_instance_id, run.session_id, expected_fence
                 )
                 existing = await connection.fetchrow(
-                    "SELECT * FROM kernel_runs WHERE run_id=$1 FOR UPDATE", run.run_id
+                    "SELECT state, created_at, metadata->'runtime_checkpoint' AS checkpoint "
+                    "FROM kernel_runs WHERE run_id=$1 FOR UPDATE", run.run_id
                 )
                 from ksadk.kernel.runtime_checkpoint import preserve_runtime_checkpoint
 
                 run = run.model_copy(update={"metadata": preserve_runtime_checkpoint(
-                    run.metadata, json.loads(existing["metadata"]) if existing else None,
+                    run.metadata, {"runtime_checkpoint": json.loads(existing["checkpoint"])}
+                    if existing and existing["checkpoint"] is not None else None,
                 )})
                 assert_run_transition(
                     RunState(existing["state"]) if existing is not None else None, run.state

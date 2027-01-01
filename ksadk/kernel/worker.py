@@ -52,6 +52,7 @@ from ksadk.kernel.state import RunState
 from ksadk.kernel.store import (
     AgentKernelStore,
     RunRecord,
+    active_run_status,
     control_event,
 )
 from ksadk.kernel.worker_controls import WorkerControlMixin
@@ -345,7 +346,9 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
                 lease = await self._store.current_lease(agent_instance_id, message.session_id)
                 if lease is None or lease.activation_id != activation.activation_id:
                     continue
-                if enqueue and await self._store.find_active_run(agent_instance_id, message.session_id):
+                if enqueue and await active_run_status(
+                    self._store, agent_instance_id, message.session_id
+                ):
                     continue
             if await self._awaiting_recovered_waiter(message.command, activation):
                 # Recovery installs managed waiters asynchronously. Keep the
@@ -373,7 +376,7 @@ class AgentKernelWorker(WorkerInteractionMixin, WorkerControlMixin):
         interaction_id = command.payload.get("interaction_id")
         if not isinstance(interaction_id, str) or not interaction_id:
             return False
-        active = await self._store.find_active_run(command.agent_instance_id, command.session_id)
+        active = await active_run_status(self._store, command.agent_instance_id, command.session_id)
         execution = self._executions.get(active.run_id) if active is not None else None
         if not (
             execution is not None and execution.recovering

@@ -1332,3 +1332,135 @@ async def test_native_history_binding_requires_partition_and_command_scope(pg_st
         mid, request.model_dump_json(),
     )
     assert not await lookup({mid: cmd}, **scope)
+
+
+async def test_large_start_request_avoids_poll_and_refresh(pg_store, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ksadk.kernel.contracts import ActivationWriteGuard, AgentStatusQuery
+    from ksadk.kernel.control import AgentKernel
+    from ksadk.kernel.postgres_store import PostgresFencedSessionEventStore
+    from ksadk.kernel.state import RunState
+    from ksadk.kernel.store import RunRecord
+    from ksadk.kernel.worker import AgentKernelWorker
+    from ksadk.sessions.db_budget import TimedDatabaseConnection
+
+    lease = await pg_store.acquire_activation(lease_request("owner"))
+    fence = lease.fencing_token
+    guard = ActivationWriteGuard(activation_id=lease.activation_id, fencing_token=fence)
+    run = RunRecord(
+        run_id="large",
+        agent_instance_id=AGENT,
+        session_id=SESSION,
+        state=RunState.PENDING,
+        metadata={"tenant_id": "default", "command_id": "qa"},
+    )
+    await pg_store.save_run_transition(run, expected_fence=fence)
+    payload = {"input": [{"type": kind, "data": "a" * 300000} for kind in ("image", "file") * 2]}
+    run = await pg_store.save_run_transition(
+        run.model_copy(
+            update={
+                "state": RunState.RUNNING,
+                "metadata": dict(run.metadata, start_request=payload),
+            }
+        ),
+        expected_fence=fence,
+    )
+
+    original = TimedDatabaseConnection.fetchrow
+
+    async def no_body_in_poll(self, sql, *args, **kwargs):
+        row = await original(self, sql, *args, **kwargs)
+        if "FROM kernel_runs" in sql and row is not None:
+            assert len(str(dict(row))) < 4096
+        return row
+
+    async def empty_stream(handle):
+        # The response can resume a wait after the stream took its snapshot.
+        await pg_store._pool.execute(
+            """UPDATE kernel_runs SET state='running', metadata=metadata || '{"late":true}'::jsonb
+               WHERE run_id='large'"""
+        )
+        for event in ():
+            yield event
+
+    events = PostgresFencedSessionEventStore(pg_store)
+    kernel = AgentKernel(pg_store, events, SimpleNamespace(verify=AsyncMock()))
+    query = AgentStatusQuery(
+        tenant_id="default",
+        agent_instance_id=AGENT,
+        session_id=SESSION,
+        authorization_ref="fixture",
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(TimedDatabaseConnection, "fetchrow", no_body_in_poll)
+        for state in ("running", "paused", "waiting"):
+            await pg_store._pool.execute(
+                "UPDATE kernel_runs SET state=$1 WHERE run_id='large'", state
+            )
+            status = await kernel.status(query, permit=None)
+            assert (status.active_run_id, status.active_run_state) == (run.run_id, state)
+            assert (await pg_store.find_active_run_status(AGENT)).session_id == SESSION
+            assert await pg_store.find_active_run_status(AGENT, "other") is None
+            assert await pg_store.find_active_authorization_run(AGENT, SESSION) is None
+        await pg_store.save_runtime_checkpoint(
+            run.run_id,
+            {"cursor": 1},
+            agent_instance_id=AGENT,
+            session_id=SESSION,
+            guard=guard,
+        )
+        worker = AgentKernelWorker(pg_store, adapter_factory=lambda: None, session_events=events)
+        adapter = SimpleNamespace(stream=empty_stream, close=AsyncMock())
+        execution = worker.adopt_execution(
+            durable_run_id=run.run_id,
+            runtime_run_id=run.run_id,
+            adapter=adapter,
+            handle=SimpleNamespace(runtime_type="langgraph", run_id=run.run_id),
+        )
+        await worker._consume_owned_stream(
+            execution,
+            run.model_copy(update={"state": RunState.WAITING}),
+            guard,
+        )
+        adapter.close.assert_awaited_once()
+        assert (await kernel.status(query, permit=None)).active_run_id is None
+
+    saved = await pg_store.load_run(run.run_id)
+    assert saved.state is RunState.COMPLETED
+    assert saved.metadata == dict(run.metadata, late=True, runtime_checkpoint={"cursor": 1})
+    history = await pg_store.load_runs_for_history(
+        [run.run_id],
+        tenant_id="default",
+        agent_instance_id=AGENT,
+        session_id=SESSION,
+    )
+    assert history[run.run_id].metadata == saved.metadata
+
+
+async def test_stream_refresh_never_reuses_foreign_start_request(pg_store):
+    from ksadk.kernel.recovery import is_checkpointed_native_wait
+
+    await pg_store._pool.execute(
+        """INSERT INTO kernel_runs (run_id, agent_instance_id, session_id, state,
+                                    activation_fence, metadata)
+           VALUES ('current', $1, $2, 'waiting', 2,
+                   '{"start_request":{"new":true},"mcp_authorization":{"i":"w"},
+                     "handle":{"native_ref":{"native_waits":{"i":true}}}}')""",
+        AGENT,
+        SESSION,
+    )
+    current = await pg_store.find_active_run(AGENT, SESSION)
+    assert is_checkpointed_native_wait(current)
+    assert (
+        await pg_store.find_active_authorization_run(AGENT, SESSION)
+    ).metadata == current.metadata
+    stale = current.model_copy(
+        update={"metadata": {"start_request": {"old": True}}, "activation_fence": 1}
+    )
+    for fence in (1, 2):
+        refreshed = await pg_store.refresh_stream_run(stale, expected_fence=fence)
+        assert refreshed.metadata == current.metadata
+    other = current.model_copy(update={"run_id": "different"})
+    assert await pg_store.refresh_stream_run(other, expected_fence=2) is None

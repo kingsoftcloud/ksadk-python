@@ -44,7 +44,7 @@ from ksadk.kernel.errors import InvalidCommandError, StaleFenceError
 from ksadk.kernel.recovery import RecoveryCoordinator, is_checkpointed_native_wait, recover_takeover
 from ksadk.kernel.runtime_config import AgentKernelRuntimeConfig
 from ksadk.kernel.runtime_identity import runtime_identity
-from ksadk.kernel.store import AgentKernelStore
+from ksadk.kernel.store import AgentKernelStore, active_run_status
 from ksadk.kernel.worker import AgentKernelWorker
 from ksadk.runtime.adapter import RuntimeAdapter
 from ksadk.sessions.resilience import is_transient_session_backend_failure
@@ -544,8 +544,8 @@ class AgentKernelRuntime:
             if failure is not None:
                 await self._quarantine_session(session_id, failure)
                 return False
-        active = await self.kernel_store.find_active_run(
-            self.config.agent_instance_id, session_id
+        active = await active_run_status(
+            self.kernel_store, self.config.agent_instance_id, session_id
         )
         if active is None:
             await self.worker.close_retired_session_attachments(session_id)
@@ -862,8 +862,8 @@ class AgentKernelRuntime:
         open_run_sessions = {
             session_id
             for session_id in known_sessions
-            if await self.kernel_store.find_active_run(
-                self.config.agent_instance_id, session_id
+            if await active_run_status(
+                self.kernel_store, self.config.agent_instance_id, session_id
             )
             is not None
         }

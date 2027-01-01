@@ -549,9 +549,10 @@ class MCPAuthorizationExtension:
         from ksadk.kernel.contracts import ActivationWriteGuard
         from ksadk.kernel.state import RunState
 
+        find_run = getattr(self.store, "find_active_authorization_run", self.store.find_active_run)
         if not self._schema_ready:
             # Another pod may have saved this run after this worker started.
-            run = await self.store.find_active_run(activation.agent_instance_id, session_id)
+            run = await find_run(activation.agent_instance_id, session_id)
             if not run or not run.metadata.get("mcp_authorization"):
                 return False
             await self.ensure_schema()
@@ -574,7 +575,7 @@ class MCPAuthorizationExtension:
             ]
         for row in consumed:
             await self.acknowledge_consumed(worker, row, guard)
-        run = await self.store.find_active_run(activation.agent_instance_id, session_id)
+        run = await find_run(activation.agent_instance_id, session_id)
         if run is None or not run.metadata.get("mcp_authorization"):
             return False
         pending = await self.pending(run.run_id)
