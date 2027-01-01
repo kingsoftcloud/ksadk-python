@@ -5,15 +5,21 @@ import os
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
-from .._diagnostics import business_failure, remember_bearer, safe_log, tool_diagnostic
+from .._callbacks import ResponseAttempt
+from .._diagnostics import (
+    declared_failure,
+    remember_bearer,
+    remember_business_result,
+    safe_log,
+    tool_diagnostic,
+)
 from .._errors import failure_details, failure_phase
+from .._metadata import check_headers, outbound, preflight
 from .._request import (
     capture_receipt,
     current_mcp_request_id,
     logged_call,
 )
-from .._callbacks import ResponseAttempt
-from .._metadata import check_headers, outbound, preflight
 from .._wire import Exchange, invoke_tool, session_exchange
 from ._concurrency import timed
 from .client import BrokerError, MCPToolOutcomeUnknown
@@ -485,7 +491,7 @@ async def call_mcp_tool(
                 # Never reconstruct a public error from it after credential rotation.
                 call.tool_error = call.replay_message or "MCP_TOOL_FAILED"
             else:
-                call.diagnostic = tool_diagnostic(result)
+                call.diagnostic = call.diagnostic or tool_diagnostic(result)
                 call.tool_error = call.diagnostic["message"]
             if raise_on_error:
                 raise BrokerError(
@@ -496,10 +502,9 @@ async def call_mcp_tool(
                     tool_message=call.tool_error,
                     diagnostic=call.diagnostic,
                 )
-        elif not call.replayed and (call.reason == "BUSINESS_ERROR" or business_failure(
-            result.get("structuredContent", result.get("structured_content"))
-        )):
-            call.diagnostic = tool_diagnostic(result)
+        elif not call.replayed and (call.reason == "BUSINESS_ERROR" or declared_failure(result)):
+            remember_business_result(result)
+            call.diagnostic = call.diagnostic or tool_diagnostic(result, is_error=False)
             call.tool_error = call.diagnostic["message"]
             call.reason = "BUSINESS_ERROR"
         return result
@@ -656,8 +661,14 @@ async def _call_mcp_tool(
                 config_id, request_key, rejected_grant_version=credential["grant_version"]
             )
             continue
-        if seen and await seen.deliver(result):
-            call.reason = "BUSINESS_ERROR"
+        bound = exchange.take_bound_result() if exchange else None
+        marked = seen and await seen.deliver(result)
+        if not call.replayed:
+            protocol_error = result.get("isError") is True
+            if not protocol_error and (marked or declared_failure(bound)):
+                call.reason = "BUSINESS_ERROR"
+            if bound and (protocol_error or call.reason == "BUSINESS_ERROR"):
+                call.diagnostic = tool_diagnostic(bound, is_error=protocol_error)
         return result
 
 

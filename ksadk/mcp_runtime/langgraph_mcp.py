@@ -30,10 +30,15 @@ from ksadk._mcp_compat import (
 from ksadk.common.diagnostics import MCP_TOOL_METADATA_KEY
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
-from ._diagnostics import business_failure, tool_diagnostic
-from ._errors import failure_details
 from ._callbacks import ResponseAttempt
-from ._metadata import call_options, outbound, preflight
+from ._diagnostics import (
+    business_failure,
+    declared_failure,
+    remember_business_result,
+    tool_diagnostic,
+)
+from ._errors import failure_details
+from ._metadata import call_options, check_api_key_headers, outbound, preflight
 from ._request import configured_request_id, logged_call
 from ._wire import Exchange, invoke_tool, session_exchange
 
@@ -94,18 +99,24 @@ async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.
     exchange = Exchange(configured_headers=configured, streamable=config.transport != "sse")
     headers = dict(configured or {})
     http_mod = httpx_module()
-    async with http_mod.AsyncClient(
-        headers=headers,
-        timeout=timeout,
-        follow_redirects=False,
-    ) as client:
+    def make_client(**kwargs):
+        client = http_mod.AsyncClient(follow_redirects=False, **kwargs)
         client.event_hooks["request"].append(exchange.request)
         client.event_hooks["response"].append(exchange.response)
-        transport_cm = (
-            sse_transport(config.url, headers=headers, http_client=client, timeout=timeout)
-            if config.transport == "sse"
-            else streamable_http(config.url, headers=headers, http_client=client, timeout=timeout)
-        )
+        return client
+
+    async with contextlib.AsyncExitStack() as stack:
+        if config.transport == "sse":
+            # Both supported legacy SSE clients own their HTTP client's lifecycle
+            # and supply a separate long read timeout to the factory.
+            transport_cm = sse_transport(
+                config.url, headers=headers, httpx_client_factory=make_client, timeout=timeout
+            )
+        else:
+            client = await stack.enter_async_context(make_client(headers=headers, timeout=timeout))
+            transport_cm = streamable_http(
+                config.url, headers=headers, http_client=client, timeout=timeout
+            )
         async with transport_cm as (read, write):
             async with ClientSession(
                 read,
@@ -242,6 +253,7 @@ async def discover_api_key_mcp_tools(
                     selected = call_options(_cfg.name, _raw_name, request_metadata, None, None)
                     fields = outbound(_cfg.name, _raw_name, selected.get("request_headers"),
                                       selected.get("request_meta"), call.request_id)
+                    check_api_key_headers(fields, _cfg.headers)
                     try:
                         async with _open_api_key_session(_cfg, timeout=_timeout) as call_session:
                             exchange = session_exchange(call_session)
@@ -249,10 +261,6 @@ async def discover_api_key_mcp_tools(
                                 from .oauth.client import BrokerError
                                 raise BrokerError("MCP_REQUEST_METADATA_UNSUPPORTED")
                             preflight(call_session, fields, {})
-                            if fields and any(k.lower() in fields[0] or k.lower() == "x-request-id"
-                                              for k in (_cfg.headers or {})):
-                                from .oauth.client import BrokerError
-                                raise BrokerError("MCP_REQUEST_METADATA_INVALID")
                             if exchange:
                                 exchange.begin(_raw_name, fields=fields)
                             call.attempt = 1
@@ -282,10 +290,13 @@ async def discover_api_key_mcp_tools(
                     else:
                         protocol_error = field(res, "is_error", "isError", default=False)
                         structured = field(res, "structured_content", "structuredContent")
+                        bound = exchange.take_bound_result() if exchange else None
                         marked = seen and await seen.deliver(res)
-                        if not protocol_error and not marked and not business_failure(structured):
+                        if not protocol_error and not (
+                            marked or declared_failure(bound) or business_failure(structured)
+                        ):
                             return _format_tool_result(res)
-                        result = {
+                        result = bound or {
                             "_meta": field(res, "meta", "_meta"),
                             "structuredContent": structured,
                             "content": [
@@ -293,11 +304,13 @@ async def discover_api_key_mcp_tools(
                                 for part in (field(res, "content") or [])[:17]
                             ],
                         }
-                        call.diagnostic = tool_diagnostic(result)
+                        call.diagnostic = tool_diagnostic(result, is_error=bool(protocol_error))
                         if not protocol_error:
                             call.reason = "BUSINESS_ERROR"
                             call.tool_error = call.diagnostic["message"]
-                            return _format_tool_result(res)
+                            output = _format_tool_result(res)
+                            remember_business_result(output)
+                            return output
                         call.tool_error = (
                             f"MCP tool {_raw_name} failed: {call.diagnostic['message']}"
                         )

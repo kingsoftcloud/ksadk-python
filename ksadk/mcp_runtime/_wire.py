@@ -33,6 +33,16 @@ async def invoke_tool(session, name, arguments):
     return reply
 
 
+def _encode_envelope(request, message):
+    from ksadk._mcp_compat import httpx_module
+
+    encoded = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
+    # httpx and httpx2 cache .content separately from the outgoing byte stream.
+    request.stream = httpx_module().ByteStream(encoded)
+    request._content = encoded
+    request.headers["Content-Length"] = str(len(encoded))
+
+
 def prepare_request(request, *, identify=False, trace_headers=None):
     """Strip automatic trace propagation from the buffered MCP envelope only.
 
@@ -60,17 +70,11 @@ def prepare_request(request, *, identify=False, trace_headers=None):
     params = message.get("params")
     meta = params.get("_meta") if isinstance(params, dict) else None
     if isinstance(meta, dict) and _TRACE_KEYS.intersection(meta):
-        from ksadk._mcp_compat import httpx_module
-
         for key in _TRACE_KEYS:
             meta.pop(key, None)
         if not meta:
             del params["_meta"]
-        encoded = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
-        # httpx and httpx2 cache .content separately from the outgoing byte stream.
-        request.stream = httpx_module().ByteStream(encoded)
-        request._content = encoded
-        request.headers["Content-Length"] = str(len(encoded))
+        _encode_envelope(request, message)
     return message
 
 
@@ -100,6 +104,7 @@ class Exchange:
         self.status = None
         self.denial = None
         self.outbound = None
+        self.bound_result = None
         self._tool = None
         self._request = None
         self._ambiguous = False
@@ -113,6 +118,7 @@ class Exchange:
         self.denial = self.status = None
 
     def begin(self, tool, *, fields=None):
+        self.bound_result = None
         self.outbound = fields
         self.phase = "call_tool"
         self._tool = tool
@@ -147,11 +153,18 @@ class Exchange:
             meta = params.get("_meta")
             if (
                 not isinstance(meta, dict)
-                or any(k not in meta or meta[k] != v for k, v in expected.items())
+                or any(meta.get(k) != v for k, v in expected.items())
                 or "X-Request-Id" in request.headers
                 or any(k in request.headers for k in headers)
             ):
                 raise ValueError("Invalid MCP request metadata")
+            # Both MCP client generations omit top-level null metadata during
+            # model serialization. Restore only those admitted nulls, never
+            # replace conflicting values or modify the tool arguments.
+            missing = expected.keys() - meta.keys()
+            if missing:
+                meta.update(dict.fromkeys(missing))
+                _encode_envelope(request, message)
             request.headers.update(headers)
             request.headers["X-Request-Id"] = expected[REQUEST_META]
         self._request = (object(), rpc_id)
@@ -168,6 +181,14 @@ class Exchange:
             attempt.headers(response)
             await observe_unparsed(response, self._request[1], attempt)
 
+    def _bind_result(self, result):
+        self.bound_result = result
+
+    def take_bound_result(self):
+        """A validated model may have dropped provider-specific fields."""
+        result, self.bound_result = self.bound_result, None
+        return None if self._ambiguous else result
+
     def _cursor(self, url, value):
         self._resume = (url, value) if value else None
 
@@ -176,6 +197,19 @@ class Exchange:
         self.stateful |= "mcp-session-id" in response.headers
         request = response.request
         if request.method != "POST":
+            if (
+                not self.streamable
+                and request.method == "GET"
+                and response.status_code == 200
+                and response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                == "text/event-stream"
+            ):
+                from ._response import observe_reply
+
+                await observe_reply(
+                    response, None, {}, None, on_result=self._bind_result, legacy=self
+                )
+                return
             # A resumed event stream is not an independent business attempt.
             # Do not attach a background reader's events or authorization errors.
             if (
@@ -196,6 +230,7 @@ class Exchange:
                     self._evidence,
                     self.abort,
                     attempt=getattr(self, "raw_attempt", None),
+                    on_result=self._bind_result,
                     on_cursor=self._cursor,
                 )
             return
@@ -203,12 +238,15 @@ class Exchange:
             self.status = response.status_code
             self.denial = _denial(response) or self.denial
         elif self._request and request.extensions.get("ksadk.mcp.request") is self._request:
+            if not self.streamable and self.status == 200 and 200 <= response.status_code < 300:
+                # The matched GET event can precede the POST acknowledgement.
+                return
             if self.status is not None:
                 self._ambiguous = True
             self.status = response.status_code
             self.denial = _denial(response)
             attempt = getattr(self, "raw_attempt", None) if not self._ambiguous else None
-            if attempt:
+            if attempt and (self.streamable or self.status >= 300):
                 attempt.headers(response)
             if self.status >= 400 and not self._ambiguous:
                 from ._response import capture_error, observe_unparsed
@@ -228,6 +266,7 @@ class Exchange:
                     self._evidence,
                     self.abort,
                     attempt=attempt,
+                    on_result=self._bind_result,
                     on_cursor=self._cursor,
                 )
             elif attempt and 300 <= self.status < 400:

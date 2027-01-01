@@ -346,7 +346,7 @@ tools = McpOAuthTools(
 
 低层应用可在 `call_mcp_tool` 直接传入 `request_headers` 和 `request_meta`。
 高层可在 `McpOAuthTools`、`create_mcp_agent` 或平台工具加载入口传入同步的 `request_metadata`。
-白名单中的连接和工具使用原始名称。填写 `required_inputs` 时，回调的输入必须包含这些字段。
+白名单中的连接和工具使用原始名称。填写 `required_inputs` 时，已启用透传的调用必须提供这些上下文字段，即使没有配置回调也不例外。
 未启用功能或客户端缺少 `meta` 支持时，显式调用返回 `MCP_REQUEST_METADATA_UNSUPPORTED`。
 不允许的头名返回 `MCP_HEADER_NOT_ALLOWED`，无效值、重名、超限或回调失败返回
 `MCP_REQUEST_METADATA_INVALID`。这些预检在派发前完成，不会降级重发。
@@ -355,6 +355,8 @@ tools = McpOAuthTools(
 每值 1 KiB、总计 8 KiB。自定义元数据使用批准的命名空间，值为有限 JSON，
 最多 4 层。含编号共计最多 16 项、8 KiB。禁止传入认证头、Cookie、路由、协议和追踪字段。
 不要把密钥写入单次头、元数据、日志或连接声明。
+API Key 和无认证工具也受静态与动态头的合计限制。传入 `request_meta={"com.example/optional": None}`
+时，允许的字段在请求中保留为 JSON `null`。省略字段请直接移除对应的键。
 
 OAuth 连接可另设 `resource_headers` 保存非敏感固定值，例如
 `{"X-App-Client": "reports"}`。`resource_headers_env` 仅保存引用名，例如
@@ -370,11 +372,18 @@ OAuth 连接可另设 `resource_headers` 保存非敏感固定值，例如
 回执重放不会再次触发。返回 `True` 仅追加业务失败诊断。回调普通异常不会更改回执或触发重试。
 回调应快速完成，异步逻辑应配合取消。
 
+工具结果顶层或 `structuredContent` 中的布尔值 `ok=false`、`success=false` 以及
+回调返回的 `True` 仅补充业务诊断。工具执行状态仍以协议的 `isError` 为准。
+例如，工具调用完成、业务申请未通过时，应用仍能读取完整结果。
+若 HTTP 401 或 403 同时带有工具结果或归属不明的响应，SDK 保留派发记录，请先核实下游执行情况。
+
 原文可能包含对端回显的敏感数据，请仅在本进程按需处理。正文只保留有界副本。
 `on_mcp_body_chunk(request_id, attempt, chunk)` 可在同一次读取中接收字节块。
 SSE 仅交付匹配的事件，无法验证归属时不交付其他请求的内容。检查 `capture` 的
 `complete`、`partial`、`empty` 或 `unavailable` 状态，不能用再次调用补取缺失正文。
 
 托管环境通过 `X-MCP-Extensions` 分别协商 `diagnostics-v1` 与 `resource-headers-v1`。
+启用静态头或必填映射前，先完成 Gateway 和 Server 全部实例的升级，并确认目标 Runtime 支持对应能力。
+旧 Server 可能忽略新配置中的静态头。旧 SDK 继续使用不依赖扩展的连接。
 旧连接在未协商时继续走 v1。需要静态头的新连接缺少协商时会提前失败。
 回退前停用依赖新能力的映射和静态连接，待原版本的授权等待结束后再降级。

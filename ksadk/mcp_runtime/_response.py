@@ -173,6 +173,47 @@ def _bound_frame(body, rpc_id):
     )
 
 
+_TOOL_FIELDS = frozenset(
+    {"content", "isError", "is_error", "structuredContent", "structured_content", "success", "ok"}
+)
+
+
+def _wrapped_reply(body, *, denial=False):
+    """A wrapper or mislabelled SSE stream does not establish the original RPC ID."""
+    pending = [body]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if item is not body and (
+                "jsonrpc" in item
+                or ("id" in item and ("result" in item or "error" in item))
+                or (denial and "content" in item and ("isError" in item or "is_error" in item))
+                or (
+                    denial
+                    and isinstance(item.get("result"), dict)
+                    and _TOOL_FIELDS.intersection(item["result"])
+                )
+            ):
+                return True
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, str):
+            # A JSON string can itself encode a reply. Inspect structured
+            # values, never infer a result from a provider's prose.
+            if item.lstrip().startswith(("{", "[")):
+                try:
+                    pending.append(parse_json(item))
+                except (json.JSONDecodeError, RecursionError):
+                    pass
+            elif "data:" in item and any(
+                line.startswith("data:") and line[5:].lstrip().startswith(("{", "["))
+                for line in item.splitlines()
+            ):
+                return True
+    return False
+
+
 def _decode(raw, media, status, rpc_id, confirm):
     try:
         if raw is None or len(raw) > _LIMIT:
@@ -184,9 +225,16 @@ def _decode(raw, media, status, rpc_id, confirm):
             return _fallback(status, "empty")
         if text.startswith("<") or "\x00" in text:
             return _fallback(status, "unavailable")
-        body = parse_json(text) if media.endswith("json") or text.startswith(("{", "[")) else text
+        body = (
+            parse_json(text) if media.endswith("json") or text.startswith(("{", "[", '"')) else text
+        )
         # Keep the decision about releasing a dispatch independent of redaction
         # and any server-supplied business code or error string.
+        if confirm and (
+            (isinstance(body, dict) and _TOOL_FIELDS.intersection(body))
+            or _wrapped_reply(body, denial=True)
+        ):
+            return {**_fallback(status, "unavailable"), "_unbound_frame": True}
         if isinstance(body, dict) and {"jsonrpc", "id", "method", "result"} & body.keys():
             if not _bound_frame(body, rpc_id) or "result" in body:
                 return {**_fallback(status, "unavailable"), "_unbound_frame": True}
@@ -194,22 +242,7 @@ def _decode(raw, media, status, rpc_id, confirm):
                 confirm()
             err = body["error"]
             return rpc_projection(err["code"], err["message"], err.get("data"))
-        if confirm and (
-            isinstance(body, str)
-            or (
-                isinstance(body, dict)
-                and not {
-                    "content",
-                    "isError",
-                    "is_error",
-                    "structuredContent",
-                    "structured_content",
-                    "success",
-                    "ok",
-                }
-                & body.keys()
-            )
-        ):
+        if confirm and isinstance(body, (str, dict)):
             confirm()
         clean = Redactor()
         detail = clean.clean(body)
@@ -260,11 +293,12 @@ class _Events:
                     self.cursor = value or None
 
 
-def _observe_events(response, on_frame, abort, evidence, attempt, on_cursor):
+def _observe_events(response, on_frame, abort, evidence, attempt, on_cursor, legacy):
     """Inspect only text the streamable HTTP client reads. Never drain an SSE stream."""
     original = response.aiter_text
 
     async def observe(*args, **kwargs):
+        nonlocal attempt, abort
         del response.aiter_text
         events = _Events()
 
@@ -280,7 +314,7 @@ def _observe_events(response, on_frame, abort, evidence, attempt, on_cursor):
             abort()
 
         async def end_of_stream():
-            if events is None:
+            if events is None or (legacy and not legacy.abort):
                 return
             if events.size or events.pending:
                 # Never expose an unfinished event before its RPC ID is known.
@@ -301,6 +335,16 @@ def _observe_events(response, on_frame, abort, evidence, attempt, on_cursor):
             async for chunk in original(*args, **kwargs):
                 if events:
                     for raw in events.feed(chunk):
+                        if legacy:
+                            # GET opens before initialize and may carry messages for
+                            # other RPCs. Bind only during the actual business POST.
+                            if not legacy.abort or not legacy._request or legacy._ambiguous:
+                                if raw is None:
+                                    events = _Events()
+                                continue
+                            abort = legacy.abort
+                            attempt = getattr(legacy, "raw_attempt", None)
+                            legacy._evidence = evidence
                         if raw is None:
                             evidence["diagnostic"]["capture"] = "partial"
                             evidence["_unbound_frame"] = True
@@ -315,7 +359,11 @@ def _observe_events(response, on_frame, abort, evidence, attempt, on_cursor):
                             else:
                                 settled = on_frame(raw)
                             if settled:
+                                if legacy:
+                                    legacy.status = response.status_code
                                 if attempt:
+                                    if legacy:
+                                        attempt.headers(response)
                                     await attempt.entity(
                                         raw.encode(), frame=settled, binding="rpc_id"
                                     )
@@ -337,7 +385,9 @@ def _observe_events(response, on_frame, abort, evidence, attempt, on_cursor):
     response.aiter_text = observe
 
 
-async def observe_reply(response, rpc_id, evidence, abort, *, attempt=None, on_cursor=None):
+async def observe_reply(
+    response, rpc_id, evidence, abort, *, attempt=None, on_cursor=None, on_result=None, legacy=None
+):
     """Do not use a client's synthesized code as evidence of a server RPC error."""
     status = response.status_code
     media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
@@ -349,8 +399,18 @@ async def observe_reply(response, rpc_id, evidence, abort, *, attempt=None, on_c
         frame = parse_json(raw)
         if isinstance(frame, dict) and "method" in frame and not {"error", "result"} & frame.keys():
             return False  # e.g. progress notification
-        if not _bound_frame(frame, rpc_id):
+        expected = legacy._request[1] if legacy else rpc_id
+        if legacy and isinstance(frame, dict) and str(frame.get("id")) != str(expected):
+            return False
+        if not _bound_frame(frame, expected):
             raise ValueError("MCP response does not match request")
+        if on_result is not None and isinstance(frame.get("result"), dict):
+            result = frame["result"]
+            # Keep no extra large parsed tree. Explicit flags still survive
+            # normalization in MCP clients that drop extension fields.
+            if not capture or len(raw) > BODY_LIMIT:
+                result = {k: False for k in ("ok", "success") if result.get(k) is False}
+            on_result(result)
         if not capture:
             evidence["diagnostic"]["capture"] = "partial"
             evidence["_unbound_frame"] = True
@@ -362,7 +422,7 @@ async def observe_reply(response, rpc_id, evidence, abort, *, attempt=None, on_c
         return frame
 
     if media == "text/event-stream":
-        _observe_events(response, observe, abort, evidence, attempt, on_cursor)
+        _observe_events(response, observe, abort, evidence, attempt, on_cursor, legacy)
     elif media == "application/json" and status != 202:
         # Both generations already read a complete JSON reply. HTTPX caches
         # these bytes, so the original parser receives the same body once.
@@ -397,7 +457,7 @@ async def observe_reply(response, rpc_id, evidence, abort, *, attempt=None, on_c
 async def _raw_entity(response, rpc_id, attempt, data, *, partial=False):
     """Never pass an unrelated or ambiguous RPC envelope to either callback."""
     try:
-        if data.lstrip().startswith((b"{", b"[", b"\xef\xbb\xbf")):
+        if data.lstrip().startswith((b"{", b"[", b'"', b"\xef\xbb\xbf")):
             if partial:
                 await attempt.entity(b"", partial=True)
                 return
@@ -409,6 +469,13 @@ async def _raw_entity(response, rpc_id, attempt, data, *, partial=False):
                 )
             except (json.JSONDecodeError, UnicodeError):
                 value = None  # malformed JSON is still an HTTP body
+            wrapped = (
+                await asyncio.to_thread(_wrapped_reply, value)
+                if len(data) > _LIMIT
+                else _wrapped_reply(value)
+            )
+            if wrapped:
+                return
             if isinstance(value, dict) and (
                 "jsonrpc" in value or "id" in value and {"error", "result"} & value.keys()
             ):
@@ -425,10 +492,8 @@ async def _raw_entity(response, rpc_id, attempt, data, *, partial=False):
                     # uniquely binds this rejected HTTP response for inspection.
                     await attempt.entity(data, frame=value, binding="http")
                 return
-            if isinstance(value, list) and any(
-                isinstance(v, dict) and "jsonrpc" in v for v in value
-            ):
-                return
+        elif b"data:" in data and _wrapped_reply(data.decode("utf-8", errors="replace")):
+            return
         await attempt.entity(data, partial=partial)
     except Exception:
         # An optional snapshot must not change protocol handling, including

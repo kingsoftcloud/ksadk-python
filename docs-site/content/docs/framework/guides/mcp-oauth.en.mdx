@@ -383,7 +383,7 @@ tools = McpOAuthTools(
 
 Pass `request_headers` and `request_meta` directly to `call_mcp_tool`, or provide the
 synchronous `request_metadata` callback to `McpOAuthTools`, `create_mcp_agent` or a platform
-tool loader. Use original connection and tool names. The callback requires every configured
+tool loader. Use original connection and tool names. When metadata is enabled, calls with or without a callback require every configured
 `required_inputs` key. Disabled metadata or a client without `meta` support yields
 `MCP_REQUEST_METADATA_UNSUPPORTED` for an explicit request. Forbidden headers yield
 `MCP_HEADER_NOT_ALLOWED`. Invalid values, duplicates, excessive size or mapping failures
@@ -411,12 +411,23 @@ and `transport`. A saved receipt does not trigger another callback. Returning `T
 adds a failure diagnostic only. Ordinary callback errors leave the receipt and retry
 decision unchanged. Keep callbacks fast and cooperate with cancellation.
 
+A boolean `ok=false` or `success=false` at the top level of a tool result or in
+`structuredContent` adds a business diagnostic, as does returning `True` from the callback.
+The MCP receipt still uses `isError` to determine tool status. If HTTP 401 or 403 carries
+a conflicting result or an ambiguous reply, verify execution downstream before retrying.
+
+API key and anonymous tools share the combined static and dynamic header limits.
+An allowed `request_meta` entry with value `None` is sent as JSON `null`. Omit the key
+to leave the field out.
+
 Handle raw values as sensitive data in process. The body copy is bounded. Use
 `on_mcp_body_chunk(request_id, attempt, chunk)` for bytes from the same read.
 SSE exposes only the matching message. Check `capture` for `complete`, `partial`, `empty`
 or `unavailable`. Never resend a tool request to recover missing data.
 
 Hosted runtimes separately negotiate `diagnostics-v1` and `resource-headers-v1` via
-`X-MCP-Extensions`. Existing connections can use v1 without extensions. New connections
+`X-MCP-Extensions`. Upgrade every Gateway and Server instance and confirm runtime support before
+enabling static headers or required mappings. Older servers may ignore new static headers.
+Keep older SDKs on connections that work without extensions. Existing connections can use v1 without extensions. New connections
 requiring static headers fail closed without support. Before rollback, retire dependent
 mappings and static configurations and drain pending authorizations on their original version.

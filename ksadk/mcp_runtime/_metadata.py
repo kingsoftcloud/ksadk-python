@@ -48,7 +48,7 @@ def validate_headers(headers):
     """Canonicalize custom resource headers only. Never process Authorization here."""
     if not isinstance(headers, dict) or len(headers) > 16:
         raise ValueError("MCP_REQUEST_METADATA_INVALID")
-    output, size = {}, 0
+    output = {}
     for name, value in headers.items():
         if not isinstance(name, str) or not _HEADER.fullmatch(name):
             raise ValueError("MCP_HEADER_NOT_ALLOWED")
@@ -60,20 +60,29 @@ def validate_headers(headers):
             or re.search("cookie|auth|token|secret|password", normalized)
         ):
             raise ValueError("MCP_HEADER_NOT_ALLOWED")
+        if name in output:
+            raise ValueError("MCP_REQUEST_METADATA_INVALID")
+        output[name] = value
+    _header_budget(output)
+    return output
+
+
+def _header_budget(headers):
+    if len(headers) > 16:
+        raise ValueError("MCP_REQUEST_METADATA_INVALID")
+    size = 0
+    for name, value in headers.items():
         if (
-            name in output
-            or not isinstance(value, str)
+            not isinstance(value, str)
             or not 0 < len(value) <= 1024
             or value.strip() != value
             or not value.isascii()
             or not value.isprintable()
         ):
             raise ValueError("MCP_REQUEST_METADATA_INVALID")
-        size += len(name) + len(value) + 4
+        size += len(name.encode("ascii")) + len(value) + 4
         if size > 8192:
             raise ValueError("MCP_REQUEST_METADATA_INVALID")
-        output[name] = value
-    return output
 
 
 def _encode(data):
@@ -146,7 +155,7 @@ def _error(code="MCP_REQUEST_METADATA_INVALID"):
     return BrokerError(code)
 
 
-def _allowlist(connection, tool):
+def _admitted_request(connection, tool):
     raw = os.environ.get("KSADK_MCP_REQUEST_POLICY", "{}")
     policy = parse_json(raw).get(connection, {}).get(tool, {})
     if not isinstance(policy, dict) or policy.keys() - {"headers", "namespaces", "required_inputs"}:
@@ -156,7 +165,10 @@ def _allowlist(connection, tool):
         for items in policy.values()
     ):
         raise ValueError
-    return policy
+    inputs = (_CONTEXT.get() or {}).get(connection, {}).get(tool, {})
+    if any(key not in inputs for key in policy.get("required_inputs", [])):
+        raise ValueError
+    return policy, inputs
 
 
 def call_options(connection, tool, callback, on_mcp_response, on_mcp_body_chunk):
@@ -170,11 +182,8 @@ def call_options(connection, tool, callback, on_mcp_response, on_mcp_body_chunk)
         return options
     if os.getenv("KSADK_MCP_REQUEST_METADATA") != "1":
         raise _error("MCP_REQUEST_METADATA_UNSUPPORTED")
-    inputs = (_CONTEXT.get() or {}).get(connection, {}).get(tool, {})
     try:
-        required = _allowlist(connection, tool).get("required_inputs", [])
-        if any(key not in inputs for key in required):
-            raise ValueError
+        _, inputs = _admitted_request(connection, tool)
         selected = callback(connection, tool, MappingProxyType(dict(inputs)))
         if inspect.iscoroutine(selected):
             selected.close()
@@ -200,7 +209,9 @@ def outbound(connection, tool, headers, meta, request_id):
         meta = {} if meta is None else meta
         if not isinstance(meta, dict) or len(meta) > 15 or not request_id:
             raise ValueError
-        allowed = _allowlist(connection, tool) if meta or custom else {}
+        # Required context also applies to direct calls and integrations
+        # without a mapping callback. Check it before claiming a dispatch.
+        allowed, _ = _admitted_request(connection, tool)
         if any(
             re.search(r"(?:^|[-_])(?:key|signature|credential|credentials)(?:$|[-_])", name)
             or re.match(r"(?i)(?:bearer |basic |sk-|ak-|eyJ[\w-]+\.[\w-]+\.)", value)
@@ -238,6 +249,23 @@ def check_headers(fields, static):
         raise _error()
     try:
         validate_headers({**static, **custom})
+    except ValueError:
+        raise _error() from None
+
+
+def check_api_key_headers(fields, configured):
+    """Budget combined custom headers without changing legacy credential handling."""
+    if fields is None:
+        return
+    combined = dict(fields[0])
+    for name, value in (configured or {}).items():
+        name = name.lower()
+        if name == "x-request-id" or name in combined:
+            raise _error()
+        if name not in {"authorization", "traceparent", "tracestate", "baggage"}:
+            combined[name] = value
+    try:
+        _header_budget(combined)
     except ValueError:
         raise _error() from None
 

@@ -3,6 +3,7 @@
 import json
 from collections import OrderedDict
 from threading import Lock
+from time import monotonic
 from typing import Any
 
 from opentelemetry.sdk.resources import Resource
@@ -31,20 +32,40 @@ def _mcp_transport_name(name: str) -> str:
     return "mcp.transport"
 
 
-_RESULT_KEYS = ("isError", "is_error", "structuredContent", "structured_content")
 _MAX_PROJECTION_CHARS = 256 * 1024
 
-# The API key adapter returns flattened structuredContent. Only correlate
-# identical copies of a marked failure within its trace. Never retain bodies.
+# API key tools flatten their results; provider extensions and callback
+# decisions can also disappear before LangChain sees the result. Correlate
+# copies within the tool's trace. Never retain bodies.
 _flat_failures: OrderedDict[int, tuple[int, ...]] = OrderedDict()
+_pending: OrderedDict[int, tuple[float, int]] = OrderedDict()
 _flat_lock = Lock()
 
 
-def _remember_flat_failure(trace_id, content):
+def remember_tool_failure(content: str) -> None:
+    # OpenInference can start a different trace than the SDK. Allow a short,
+    # one-shot handoff only to a marked tool publishing the identical result.
+    key = hash(content)
+    now = monotonic()
+    with _flat_lock:
+        deadline, count = _pending.get(key, (0, 0))
+        _pending[key] = (now + 10, count + 1 if deadline > now else 1)
+        _pending.move_to_end(key)
+        if len(_pending) > 128:
+            _pending.popitem(last=False)
+
+
+def _bind_failure(trace_id, content, *, explicit=False):
     if not trace_id or not isinstance(content, str):
-        return
+        return False
     fingerprint = hash(content)
     with _flat_lock:
+        if not explicit:
+            deadline, count = _pending.pop(fingerprint, (0, 0))
+            if deadline <= monotonic():
+                return False
+            if count > 1:
+                _pending[fingerprint] = (deadline, count - 1)
         previous = _flat_failures.get(trace_id, ())
         if fingerprint not in previous:
             previous = (fingerprint, *previous[:15])
@@ -52,6 +73,7 @@ def _remember_flat_failure(trace_id, content):
         _flat_failures.move_to_end(trace_id)
         if len(_flat_failures) > 32:
             _flat_failures.popitem(last=False)
+    return True
 
 
 def _marked_tool(attributes) -> bool:
@@ -67,25 +89,34 @@ def _marked_tool(attributes) -> bool:
 
 
 def _failed_result(value, known, *, marked=False, trace_id=None) -> bool:
-    from ksadk.mcp_runtime._diagnostics import business_failure
+    from ksadk.mcp_runtime._diagnostics import Redactor, business_failure
 
     raw = value
     if isinstance(value, str):
-        if known and hash(value) in known:
+        if len(value) > _MAX_PROJECTION_CHARS or (known and hash(value) in known):
             return True
-        if not value.lstrip().startswith("{"):
-            return False
-        value = json.loads(value)
-    if not isinstance(value, dict):
-        return False
-    if marked and business_failure(value):
-        _remember_flat_failure(trace_id, raw)
-        return True
-    return (
-        value.get("isError") is True
-        or value.get("is_error") is True
-        or business_failure(value.get("structuredContent", value.get("structured_content")))
-    )
+        if marked and _bind_failure(trace_id, value):
+            return True
+        if value.lstrip().startswith(("{", "[")):
+            value = json.loads(value)
+    if isinstance(value, dict):
+        if marked and business_failure(value):
+            _bind_failure(trace_id, raw, explicit=True)
+            return True
+        if (
+            value.get("isError") is True
+            or value.get("is_error") is True
+            or business_failure(value.get("structuredContent", value.get("structured_content")))
+        ):
+            return True
+        if "_meta" in value and value["_meta"] is None:
+            value = {key: item for key, item in value.items() if key != "_meta"}
+
+    # Resume on another worker has no in-process marker. Inspect only tool
+    # messages for sensitive echoes; leave unrelated prompts and text intact.
+    redactor = Redactor()
+    redactor.clean(value)
+    return redactor.redacted or redactor.remaining < 0
 
 
 def _tool_message(value):
@@ -119,18 +150,24 @@ def _returned_failure(span, *, marked=False) -> bool:
             if not isinstance(raw, str):
                 continue
             direct = marked and key == "output.value"
-            if not direct and not known and not any(k in raw for k in _RESULT_KEYS):
+            if direct and ((known and hash(raw) in known) or _bind_failure(trace_id, raw)):
+                return True
+            if not direct and '"tool"' not in raw:
                 continue
             if not raw.lstrip().startswith(("{", "[")):
+                if direct and _failed_result(raw, known):
+                    return True
                 continue
             if len(raw) > _MAX_PROJECTION_CHARS:
                 return True
             value = json.loads(raw)
             if direct and isinstance(value, dict):
-                value = _tool_message(value)
-                if value.get("status") == "error" or _failed_result(value, known, marked=True):
+                message = _tool_message(value)
+                if message.get("status") == "error":
                     return True
-                if _failed_result(value.get("content"), known, marked=True, trace_id=trace_id):
+                if value.get("type") == "tool" or "tool_call_id" in message:
+                    message = message.get("content")
+                if _failed_result(message, known, marked=True, trace_id=trace_id):
                     return True
             if _has_failed_message(value, known):
                 return True
@@ -139,10 +176,9 @@ def _returned_failure(span, *, marked=False) -> bool:
         for key, role in attributes.items():
             if role == "tool" and key.endswith(".message.role"):
                 content = attributes.get(key.removesuffix("role") + "content")
-                if isinstance(content, str) and (known or any(k in content for k in _RESULT_KEYS)):
-                    if len(content) > _MAX_PROJECTION_CHARS or _failed_result(content, known):
-                        return True
-    except (ValueError, RecursionError):
+                if isinstance(content, str) and _failed_result(content, known):
+                    return True
+    except (ValueError, RecursionError, OverflowError):
         # Fail closed for truncated or malformed MCP projections.
         return True
     return False

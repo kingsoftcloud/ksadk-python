@@ -230,14 +230,36 @@ def _reason(value):
     return None
 
 
-def business_failure(structured):
+def business_failure(value):
     """Observe explicit business flags without changing protocol or tool results."""
-    return isinstance(structured, dict) and (
-        structured.get("success") is False or structured.get("ok") is False
+    return isinstance(value, dict) and (value.get("success") is False or value.get("ok") is False)
+
+
+def declared_failure(result):
+    """Only the envelope and structuredContent can declare a business failure."""
+    return business_failure(result) or (
+        isinstance(result, dict)
+        and business_failure(result.get("structuredContent", result.get("structured_content")))
     )
 
 
-def tool_diagnostic(result):
+def remember_business_result(value):
+    """Correlate the unchanged ToolMessage with a failure only the application saw."""
+    try:
+        from opentelemetry import trace
+
+        context = trace.get_current_span().get_span_context()
+        if context.is_valid:
+            from ksadk.tracing._span_projection import remember_tool_failure
+
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            remember_tool_failure(text)
+    except Exception:
+        # Optional tracing must not change the receipt or the tool result.
+        pass
+
+
+def tool_diagnostic(result, *, is_error=None):
     """Project text blocks and structured errors. Do not copy arbitrary tool metadata."""
     try:
         redactor = Redactor()
@@ -253,6 +275,28 @@ def tool_diagnostic(result):
         detail = {"content": texts}
         if structured is not None:
             detail["structuredContent"] = structured
+        # Unknown provider fields belong to the raw callback, not the log.
+        root = redactor.clean(
+            {
+                key: result[key]
+                for key in (
+                    "ok",
+                    "success",
+                    "error",
+                    "code",
+                    "errorCode",
+                    "error_code",
+                    "message",
+                    "detail",
+                    "reason",
+                    "description",
+                    "title",
+                )
+                if key in result
+            }
+        )
+        if root:
+            detail["result"] = root
         candidates = {}
         metadata = result.get("_meta")
         meta_error = None
@@ -266,6 +310,7 @@ def tool_diagnostic(result):
                 meta_error = redactor.clean(fields)
         for source, data in [
             ("structured", structured),
+            ("result", root),
             ("meta", meta_error),
             *(("text_json", t) for t in texts),
         ]:
@@ -280,13 +325,19 @@ def tool_diagnostic(result):
         if len(candidates) == 1:
             code, source = candidates.popitem()
             extra.update(tool_error_code=code, tool_error_source=source)
-        message = _reason(structured) or next((m for t in texts if (m := _reason(t))), None)
+        message = (
+            _reason(structured)
+            or _reason(root)
+            or next((m for t in texts if (m := _reason(t))), None)
+        )
         if message is None and meta_error:
             message = _reason(meta_error)
         if message is None and structured:
             message = compact(structured)
+        if is_error is None:
+            is_error = result.get("isError", result.get("is_error")) is True
         return redactor.diagnostic(
-            "tool", message or "MCP_TOOL_FAILED", detail, is_error=True, **extra
+            "tool", message or "MCP_TOOL_FAILED", detail, is_error=is_error, **extra
         )
     except Exception:
         return unavailable("tool")
