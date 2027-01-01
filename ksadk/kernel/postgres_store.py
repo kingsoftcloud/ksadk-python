@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ksadk.kernel._postgres_active_runs import PostgresActiveRunMixin
 from ksadk.kernel._postgres_event_log import PostgresEventLogMixin
 from ksadk.kernel.contracts import (
     ActivationLease,
@@ -235,7 +236,9 @@ class PostgresNonceStore:
 from ksadk.kernel.interactions_postgres import PostgresInteractionStoreMixin
 
 
-class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionGrantMixin):
+class PostgresAgentKernelStore(
+    PostgresInteractionStoreMixin, PostgresExecutionGrantMixin, PostgresActiveRunMixin,
+):
     def __init__(
         self,
         pool: Any,
@@ -582,6 +585,29 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
             row["id"]: (row["part"][:limit], offset + limit if len(row["part"]) > limit else None)
             for row in rows if row["part"] is not None
         }
+
+    async def history_native_message_ids(
+        self, accepted: dict[str, str], *, tenant_id: str, agent_instance_id: str, session_id: str,
+    ) -> set[str]:
+        """Verify native user bindings without transferring the admitted input body."""
+        verified = set()
+        ids = list(accepted)
+        for start in range(0, len(ids), 100):
+            batch = ids[start:start + 100]
+            async with self._connection() as connection:
+                rows = await connection.fetch("""
+                    SELECT message_id::text AS id FROM kernel_inbox
+                    JOIN unnest($1::uuid[], $2::text[]) AS accepted(id, cmd)
+                      ON message_id=accepted.id
+                    WHERE tenant_id=$3 AND agent_instance_id=$4 AND session_id=$5
+                      AND payload @> jsonb_build_object(
+                          'command_type', 'enqueue', 'command_id', accepted.cmd,
+                          'tenant_id', $6::text, 'agent_instance_id', $4::text,
+                          'session_id', $5::text)
+                """, batch, [accepted[mid] for mid in batch], self.tenant_id,
+                    agent_instance_id, session_id, tenant_id)
+            verified.update(row["id"] for row in rows)
+        return verified
 
     async def load_messages_for_history(
         self, message_ids: list[str], *, tenant_id: str, agent_instance_id: str,
@@ -974,31 +1000,6 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                 " AND session_id=$4 AND status='claimed')",
                 agent_instance_id, self.tenant_id, self._events._namespace, session_id,
             ))
-
-    async def find_active_run(
-        self, agent_instance_id: str, session_id: str | None = None
-    ) -> RunRecord | None:
-        async with self._connection() as connection:
-            row = await connection.fetchrow(
-                "SELECT * FROM kernel_runs WHERE agent_instance_id=$1 AND tenant_id=$2"
-                " AND (session_namespace=$3 OR session_namespace IS NULL)"
-                + (" AND session_id=$4" if session_id else "")
-                + " AND state IN ('running','paused','waiting') ORDER BY created_at LIMIT 1",
-                agent_instance_id, self.tenant_id, self._events._namespace,
-                *([session_id] if session_id else []),
-            )
-        if row is not None:
-            return RunRecord(
-                    run_id=row["run_id"],
-                    agent_instance_id=row["agent_instance_id"],
-                    session_id=row["session_id"],
-                    state=row["state"],
-                    activation_fence=int(row["activation_fence"]),
-                    created_at=row["created_at"].isoformat(),
-                    updated_at=row["updated_at"].isoformat(),
-                    metadata=json.loads(row["metadata"]),
-            )
-        return None
 
     async def can_start_enqueue(
         self, agent_instance_id: str, session_id: str, activation_id: str
@@ -1475,7 +1476,8 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                 if str(activation["activation_id"]) != guard.activation_id:
                     raise StaleFenceError("runtime checkpoint activation mismatch")
                 row = await connection.fetchrow(
-                    "SELECT * FROM kernel_runs WHERE run_id=$1 FOR UPDATE", run_id,
+                    "SELECT run_id, agent_instance_id, session_id, state FROM kernel_runs "
+                    "WHERE run_id=$1 FOR UPDATE", run_id,
                 )
                 run = (RunRecord(run_id=row["run_id"], agent_instance_id=row["agent_instance_id"],
                                  session_id=row["session_id"], state=row["state"])
@@ -1498,12 +1500,14 @@ class PostgresAgentKernelStore(PostgresInteractionStoreMixin, PostgresExecutionG
                     connection, run.agent_instance_id, run.session_id, expected_fence
                 )
                 existing = await connection.fetchrow(
-                    "SELECT * FROM kernel_runs WHERE run_id=$1 FOR UPDATE", run.run_id
+                    "SELECT state, created_at, metadata->'runtime_checkpoint' AS checkpoint "
+                    "FROM kernel_runs WHERE run_id=$1 FOR UPDATE", run.run_id
                 )
                 from ksadk.kernel.runtime_checkpoint import preserve_runtime_checkpoint
 
                 run = run.model_copy(update={"metadata": preserve_runtime_checkpoint(
-                    run.metadata, json.loads(existing["metadata"]) if existing else None,
+                    run.metadata, {"runtime_checkpoint": json.loads(existing["checkpoint"])}
+                    if existing and existing["checkpoint"] is not None else None,
                 )})
                 assert_run_transition(
                     RunState(existing["state"]) if existing is not None else None, run.state

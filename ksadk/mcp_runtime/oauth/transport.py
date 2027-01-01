@@ -97,7 +97,12 @@ class MCPTransport(httpx.AsyncHTTPTransport):
         with timed("mcp_http_headers"):
             response = await super().handle_async_request(request)
         if 300 <= response.status_code < 400:
-            await response.aclose()
+            try:
+                observer = request.extensions.get("ksadk.mcp.redirect_observer")
+                if observer:
+                    await observer(response)
+            finally:
+                await response.aclose()
             raise httpx.ConnectError("MCP_REDIRECT_NOT_ALLOWED")
         # MCP owns streaming read limits; never buffer the long-lived SSE body.
         return response
@@ -114,7 +119,9 @@ def http_client_factory(credential):
         # loads of the same system trust store, never a client or an auth header.
         trust = (os.getenv("SSL_CERT_FILE"), os.getenv("SSL_CERT_DIR"))
         with timed("tls_context"):
-            tls = await _tls_reads.read(trust, lambda: asyncio.to_thread(ssl.create_default_context))
+            tls = await _tls_reads.read(
+                trust, lambda: asyncio.to_thread(ssl.create_default_context)
+            )
         transport = MCPTransport(resource, allow_loopback=allow_loopback, _tls=tls)
         async with httpx.AsyncClient(
             headers=headers,

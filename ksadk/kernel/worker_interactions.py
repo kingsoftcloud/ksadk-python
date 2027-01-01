@@ -463,7 +463,11 @@ class WorkerInteractionMixin(NativeConfirmationMixin):
         # otherwise a Codex approval continuation finishes successfully but
         # remains permanently WAITING because this task still sees its stale
         # pre-response snapshot.
-        latest_run = await self._store.find_active_run(run.agent_instance_id, run.session_id)
+        refresh = getattr(self._store, "refresh_stream_run", None)
+        if callable(refresh):
+            latest_run = await refresh(current_run, expected_fence=guard.fencing_token)
+        else:
+            latest_run = await self._store.find_active_run(run.agent_instance_id, run.session_id)
         if latest_run is not None and latest_run.run_id == current_run.run_id:
             current_run = latest_run
 

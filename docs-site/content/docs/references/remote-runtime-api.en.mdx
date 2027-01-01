@@ -700,12 +700,19 @@ Pagination fields:
 | `Total` | Total after all filters and before `Offset` / `Limit` |
 | `Offset` | Current offset (defaults to `0`) |
 | `Limit` | Requested page size (defaults to `10` when omitted) |
-| `AfterSeqId` / `BeforeSeqId` | Echoed seq cursors; they move in opposite directions and should not be mixed |
+| `AfterSeqId` / `BeforeSeqId` | Exclusive lower and upper sequence bounds echoed from the request |
 
 Values within a filter array are ORed. The two filter fields and seq cursor conditions are ANDed;
 an empty array disables that filter. The response echoes the normalized scalar `SessionId`,
 `CheckpointIds`, and `EventTypes`. Filtering and `Total` calculation happen before selecting the
-latest window; events within the returned page remain in ascending chronological order.
+latest window. Event timestamps can differ from the order in which events were stored.
+Use one paging method for the entire read.
+
+- When using `Offset`, advance by the number of events returned on that page. Do not count events fetched separately to restore a tool call.
+- To read a single Runtime session by sequence, set `EventOrder="session_seq"` and `AfterSeqId=0`, omit `Offset`, and use the returned `NextCursor` as the next `AfterSeqId`.
+- To read backwards from a Runtime snapshot, start with `BeforeSeqId=SnapshotSeqId+1`. Use the lowest sequence number on each sequence-ordered page as the next exclusive bound. A timestamp-ordered page can have gaps, so its lowest sequence number is unsafe as a cursor.
+
+Keep the same filters, `HistoryEpoch`, `SnapshotSeqId`, and `CursorSource` when present. Stop when `HasMore` is false. Restart the read if the snapshot changes. If an older endpoint only supports offsets, keep using offsets.
 
 </Tab>
 </Tabs>
@@ -716,6 +723,10 @@ Project the raw event log into chat messages that the Web UI can render
 directly. The server handles assistant snapshot de-duplication, reasoning
 merging, tool / approval pairing, and attachment normalization so clients do not
 need to reconstruct messages from `ListSessionEvents`.
+
+The default `Messages` view groups events by complete invocation. `Limit` caps the number of messages returned. The runtime also bounds the work needed to reconstruct them to 8,192 events or 16 MiB. A single invocation with many reasoning or tool events may return application code `422` and `HISTORY_PROJECTION_BUDGET_EXCEEDED`. Reducing `Limit` alone may still fail. Avoid retrying the same request.
+
+On runtimes with paged views, set `HistoryView` to `timeline-v1` or `items-v1` on the same endpoint. Check the returned `HistoryView` first. The first page may use `items-v1` if the timeline is unavailable. Read `Items` using the returned view. While `HasMore` is true, pass `NextItemCursor` as `ItemCursor` and keep the same `CursorSource`, `HistoryEpoch`, and `SnapshotSeqId`. Reload the first page if the history source or epoch changes.
 
 <Tabs>
 <Tab value="Request">

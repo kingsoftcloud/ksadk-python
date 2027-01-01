@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import TYPE_CHECKING, Optional
 
 from ksadk.runners.base_runner import BaseRunner
@@ -26,6 +27,7 @@ from ksadk.runtime.adapter import (
 from ksadk.runtime.preprocessing import prepare_runtime_start
 from ksadk.runtime.runner_adapter import RunnerRuntimeAdapter, _ActiveRun
 from ksadk.runtime_context import TRUSTED_IDENTITY_METADATA_KEY, session_invocation_context
+from ksadk.sessions.errors import CheckpointReadUnavailable
 
 if TYPE_CHECKING:
     from ksadk.kernel.store import RunRecord
@@ -161,6 +163,17 @@ class LangGraphRuntimeAdapter(NativeLangGraphInteractionMixin, RunnerRuntimeAdap
         from ksadk.tunnel.runtime import bind_runner
 
         bind_runner(self._runner, binding)
+
+    async def attach(self, handle: RunHandle) -> RunHandle:
+        try:
+            return await super().attach(handle)
+        except CheckpointReadUnavailable:
+            # A cold, per-run adapter has no owner to release its pool on a
+            # failed attach. Never close an app-owned or already active runner.
+            if not self._runner_owned_by_app and not self._known_runs and not self._active_runs:
+                with suppress(Exception):
+                    await self.close(handle)
+            raise
 
     async def durable_restore(self, handle: RunHandle) -> RunHandle:
         # Recovery's adapter factory creates a cold runner, independently of

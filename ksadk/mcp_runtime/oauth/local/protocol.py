@@ -12,13 +12,43 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
+from ..._diagnostics import safe_log
+from .._extensions import oauth_error
+from ..._request import current_mcp_request_id, diagnostic_request_id
+
 logger = logging.getLogger(__name__)
 
 
 class OAuthError(Exception):
-    def __init__(self, code: str, status: int = 409):
+    def __init__(
+        self, code: str, status: int = 409, *, phase=None, reason=None,
+        http_status=None, oauth_error=None,
+    ):
         self.code, self.status = code, status
+        self.oauth_error = oauth_error
+        self.phase, self.reason, self.http_status = phase, reason, http_status
         super().__init__(code)
+
+    @property
+    def diagnostic(self):
+        # The legacy status is the local action status, not a provider HTTP response.
+        return {"phase": self.phase, "reason": self.reason, "http_status": self.http_status,
+                **({"oauth_error": self.oauth_error} if self.oauth_error else {})}
+
+
+def _failure(code, phase, error, response=None):
+    if isinstance(error, httpx.TimeoutException):
+        reason = "TIMEOUT"
+    elif isinstance(error, httpx.TransportError):
+        reason = "TRANSPORT_ERROR"
+    else:
+        reason = "INVALID_JSON"
+    return OAuthError(
+        code,
+        phase=phase,
+        reason=reason,
+        http_status=response.status_code if response is not None else None,
+    )
 
 
 MAX_REFRESH_LEAD = 30
@@ -210,6 +240,7 @@ class OAuthProtocol:
         self.http = http
 
     async def discover_resource(self, config, *, check_authority=True):
+        metadata = None
         try:
             response = await self.http.get(config.resource)
             challenge = response.headers.get("WWW-Authenticate", "")
@@ -243,10 +274,15 @@ class OAuthProtocol:
                     not in data.get("authorization_servers", [])
                 )
             ):
-                raise OAuthError("OAUTH_RESOURCE_MISMATCH")
+                raise OAuthError(
+                    "OAUTH_RESOURCE_MISMATCH",
+                    phase="discovery_resource",
+                    reason="HTTP_STATUS" if metadata.status_code != 200 else "RESOURCE_MISMATCH",
+                    http_status=metadata.status_code,
+                )
             return data
-        except (httpx.TransportError, ValueError, KeyError, TypeError):
-            raise OAuthError("OAUTH_DISCOVERY_FAILED") from None
+        except (httpx.TransportError, ValueError, KeyError, TypeError) as exc:
+            raise _failure("OAUTH_DISCOVERY_FAILED", "discovery_resource", exc, metadata) from None
 
     async def metadata(self, config: MCPConnection) -> dict:
         await self.discover_resource(config)
@@ -256,14 +292,26 @@ class OAuthProtocol:
             config.authorization_server or config.issuer
         )
         config.validate_url(url, issuer_only=True)
+        response = None
         try:
             response = await self.http.get(url)
             data = response.json()
-        except (httpx.TransportError, ValueError):
-            raise OAuthError("OAUTH_DISCOVERY_FAILED") from None
+        except (httpx.TransportError, ValueError) as exc:
+            raise _failure("OAUTH_DISCOVERY_FAILED", "discovery_metadata", exc, response) from None
         if response.status_code != 200:
-            raise OAuthError("OAUTH_DISCOVERY_FAILED")
-        return self.validate_metadata(config, data)
+            raise OAuthError(
+                "OAUTH_DISCOVERY_FAILED",
+                phase="discovery_metadata",
+                reason="HTTP_STATUS",
+                http_status=response.status_code,
+            )
+        try:
+            return self.validate_metadata(config, data)
+        except OAuthError as exc:
+            exc.phase = "discovery_metadata"
+            exc.reason = "INVALID_METADATA"
+            exc.http_status = response.status_code
+            raise
 
     @staticmethod
     def validate_metadata(config, data):
@@ -353,7 +401,10 @@ class OAuthProtocol:
                 "token_endpoint_auth_method": config.token_endpoint_auth_method,
             }
         if not metadata.get("registration_endpoint"):
-            raise OAuthError("OAUTH_CLIENT_INCOMPATIBLE")
+            raise OAuthError(
+                "OAUTH_CLIENT_INCOMPATIBLE", phase="register_client", reason="INVALID_METADATA"
+            )
+        response = None
         try:
             response = await self.http.post(
                 metadata["registration_endpoint"],
@@ -367,10 +418,16 @@ class OAuthProtocol:
                 },
             )
             client = response.json()
-        except (httpx.TransportError, ValueError):
-            raise OAuthError("OAUTH_CLIENT_INCOMPATIBLE") from None
+        except (httpx.TransportError, ValueError) as exc:
+            raise _failure("OAUTH_CLIENT_INCOMPATIBLE", "register_client", exc, response) from None
         if response.status_code not in {200, 201}:
-            raise OAuthError("OAUTH_CLIENT_INCOMPATIBLE")
+            raise OAuthError(
+                "OAUTH_CLIENT_INCOMPATIBLE",
+                phase="register_client",
+                oauth_error=oauth_error(response),
+                reason="HTTP_STATUS",
+                http_status=response.status_code,
+            )
         return self.validate_client(config, client)
 
     @staticmethod
@@ -418,57 +475,43 @@ class OAuthProtocol:
             kwargs["auth"] = httpx.BasicAuth(client["client_id"], client["client_secret"])
         elif config.token_endpoint_auth_method == "client_secret_post":
             data["client_secret"] = client["client_secret"]
-        logger.debug(
-            "ksadk token request endpoint=%s client=%s resource=%s redirect=%s grant=%s code_len=%s verifier_len=%s",
-            metadata.get("token_endpoint"),
-            client.get("client_id"),
-            config.resource,
-            data.get("redirect_uri"),
-            data.get("grant_type"),
-            len(str(data.get("code") or "")),
-            len(str(data.get("code_verifier") or "")),
-        )
+        phase = "refresh" if data.get("grant_type") == "refresh_token" else "token_exchange"
         try:
             response = await self.http.post(metadata["token_endpoint"], data=data, **kwargs)
-        except httpx.TransportError:
-            raise OAuthError("TOKEN_EXCHANGE_OUTCOME_UNKNOWN") from None
+        except httpx.TransportError as exc:
+            raise _failure("TOKEN_EXCHANGE_OUTCOME_UNKNOWN", phase, exc) from None
         if response.status_code != 200:
-            error = {}
-            try:
-                body = response.json()
-                if isinstance(body, dict):
-                    error = {
-                        "error": body.get("error"),
-                        "description": _redact_error_description(body.get("error_description")),
-                    }
-            except ValueError:
-                error = {}
-            logger.warning(
-                "ksadk token response status=%s error=%s description=%s",
+            safe_log(
+                logger,
+                logging.WARNING,
+                "OAuth phase=%s http_status=%s request_id=%s response=[REDACTED]",
+                phase,
                 response.status_code,
-                _redact_error_description(error.get("error")),
-                error.get("description"),
+                diagnostic_request_id(current_mcp_request_id()),
             )
-            raise OAuthError("TOKEN_EXCHANGE_FAILED")
+            raise OAuthError(
+                "TOKEN_EXCHANGE_FAILED",
+                phase=phase,
+                oauth_error=oauth_error(response),
+                reason="HTTP_STATUS",
+                http_status=response.status_code,
+            )
         try:
             token = response.json()
-        except ValueError:
-            raise OAuthError("TOKEN_EXCHANGE_FAILED") from None
+        except ValueError as exc:
+            raise _failure("TOKEN_EXCHANGE_FAILED", phase, exc, response) from None
         if not isinstance(token, dict):
-            logger.warning(
-                "ksadk token response status=%s non_object_body=%s",
-                response.status_code,
-                type(token).__name__,
+            raise OAuthError(
+                "TOKEN_EXCHANGE_FAILED",
+                phase=phase,
+                reason="INVALID_RESPONSE",
+                http_status=response.status_code,
             )
-            raise OAuthError("TOKEN_EXCHANGE_FAILED")
-        logger.debug(
-            "ksadk token response status=%s token_type=%s scope=%s expires_in=%s",
-            response.status_code,
-            token.get("token_type"),
-            token.get("scope"),
-            token.get("expires_in"),
-        )
-        return self.validate_token(config, token)
+        try:
+            return self.validate_token(config, token)
+        except OAuthError as exc:
+            exc.phase, exc.reason, exc.http_status = phase, "INVALID_RESPONSE", response.status_code
+            raise
 
     @staticmethod
     def validate_token(config, token):
@@ -514,6 +557,12 @@ class OAuthProtocol:
                     metadata["revocation_endpoint"], data=data, **kwargs
                 )
                 if response.status_code != 200:
-                    raise OAuthError("REVOCATION_FAILED")
-            except httpx.TransportError:
-                raise OAuthError("REVOCATION_OUTCOME_UNKNOWN") from None
+                    raise OAuthError(
+                        "REVOCATION_FAILED",
+                        phase="revoke",
+                        oauth_error=oauth_error(response),
+                        reason="HTTP_STATUS",
+                        http_status=response.status_code,
+                    )
+            except httpx.TransportError as exc:
+                raise _failure("REVOCATION_OUTCOME_UNKNOWN", "revoke", exc) from None

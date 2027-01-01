@@ -40,6 +40,13 @@ class LocalAuthorizationExtension(MCPAuthorizationExtension):
         # LocalVault owns the project lock; this adapter stores its waits in SQLite.
         async with self.pool.acquire() as conn:
             await conn.execute(SQL)
+            # SQLite has no ADD COLUMN IF NOT EXISTS. The kernel write lock
+            # and BEGIN IMMEDIATE cover inspection and migration together.
+            columns = {row[1] for row in await conn.fetch("PRAGMA table_info(mcp_tool_dispatches)")}
+            if "request_id" not in columns:
+                await conn.execute("ALTER TABLE mcp_tool_dispatches ADD COLUMN request_id TEXT")
+            if "error_detail" not in columns:
+                await conn.execute("ALTER TABLE mcp_tool_dispatches ADD COLUMN error_detail JSONB")
             if self.store.kernel._session_schema == "main":
                 from ksadk.kernel.sqlite_session_cleanup import install_wait_delete_trigger
 
@@ -218,6 +225,9 @@ class LocalOAuthRuntime:
 
     async def claim_dispatch(self, *args):
         return await (await self.activate()).claim_dispatch(*args)
+
+    async def record_dispatch_error(self, *args):
+        return await (await self.activate()).record_dispatch_error(*args)
 
     async def release_declined_dispatch(self, *args):
         return await (await self.activate()).release_declined_dispatch(*args)

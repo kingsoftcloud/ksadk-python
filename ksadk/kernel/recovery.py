@@ -35,6 +35,7 @@ from ksadk.kernel.contracts import (
 from ksadk.kernel.errors import InvalidCommandError, StaleFenceError
 from ksadk.kernel.state import RunState, is_terminal_run
 from ksadk.kernel.store import AgentKernelStore, RunRecord, control_event
+from ksadk.sessions.errors import CheckpointReadUnavailable
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle guard
     from ksadk.runtime.executor import RuntimeExecutor
@@ -56,6 +57,35 @@ class RecoveryReport:
     reason: str | None = None
     last_seq: int | None = None
     written_events: list[RuntimeEvent] = field(default_factory=list)
+    retry_checkpoint_read: bool = False
+
+
+async def recover_takeover(
+    coordinator: RecoveryCoordinator,
+    agent_instance_id: str,
+    lease: ActivationLease,
+    *,
+    session_id: str | None,
+) -> CheckpointReadUnavailable | None:
+    """Return a temporary read failure for backoff, raise only to trigger settlement."""
+    report = await coordinator.recover(agent_instance_id, lease, session_id=session_id)
+    if getattr(report, "outcome", None) != "failed":
+        return None
+    if getattr(report, "retry_checkpoint_read", False) is True:
+        # Settling now would discard an approval whose checkpoint is still valid.
+        return CheckpointReadUnavailable("LangGraph checkpoint read unavailable")
+    raise RuntimeError(f"runtime recovery failed: {report.reason}")
+
+
+async def active_retry_state(
+    store: AgentKernelStore, agent_instance_id: str, session_id: str,
+) -> tuple[str | None, bool]:
+    """Read retry state in one snapshot, including stores without a projection."""
+    project = getattr(store, "active_retry_state", None)
+    if callable(project):
+        return await project(agent_instance_id, session_id)
+    run = await store.find_active_run(agent_instance_id, session_id)
+    return (run.run_id if run is not None else None), is_checkpointed_native_wait(run)
 
 
 def is_checkpointed_native_wait(run: RunRecord | None) -> bool:
@@ -203,7 +233,7 @@ class RecoveryCoordinator:
                 def stream():  # type: ignore[no-untyped-def]
                     return stream_owner.stream(handle)
             except Exception as error:
-                return await self._decide(
+                report = await self._decide(
                     agent_instance_id,
                     activation,
                     run,
@@ -211,6 +241,14 @@ class RecoveryCoordinator:
                     reason=f"attach_failed:{type(error).__name__}",
                     guard=guard,
                 )
+                # Only a native wait can safely retry attachment without
+                # replaying an execution. Keep the fenced failure audit above.
+                report.retry_checkpoint_read = (
+                    isinstance(error, CheckpointReadUnavailable)
+                    and handle_dump.get("runtime_type") == "langgraph"
+                    and is_checkpointed_native_wait(run)
+                )
+                return report
             scoped_stream_requirement = getattr(adapter, "requires_recovery_stream", None)
             requires_stream = (
                 scoped_stream_requirement(handle)

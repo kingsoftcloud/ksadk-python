@@ -11,8 +11,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 from ksadk.sessions.db_budget import budgeted_pool_connection, session_db_budget
 
+from .._diagnostics import receipt_summary, tool_diagnostic
+from .._request import current_mcp_request_id, note_receipt
 from ._concurrency import ConcurrentReads, timed
-from .client import BrokerError, MCPToolOutcomeUnknown
+from ._extensions import diagnostic_fields
+from .client import BrokerClient, BrokerError, MCPToolOutcomeUnknown
 from .langgraph import MARKER, prepare_connection, require_wait_checkpoint
 from .security import digest, verify
 
@@ -21,6 +24,7 @@ _SCHEMA_MIGRATION_LOCK = 0x4B5341444B4D4350  # "KSADKMCP", distinct from the bas
 SQL = """
 CREATE TABLE IF NOT EXISTS mcp_tool_dispatches (
  run_id TEXT NOT NULL, request_key TEXT NOT NULL, call_digest TEXT NOT NULL, result JSONB,
+ request_id TEXT, error_detail JSONB,
  PRIMARY KEY(run_id,request_key)
 );
 CREATE TABLE IF NOT EXISTS mcp_authorization_waits (
@@ -139,17 +143,18 @@ class MCPAuthorizationExtension:
         """Only the inserter may send. A crash after sending cannot elect a second sender."""
         async with self._connection(write=True) as conn, conn.transaction():
             claimed = await conn.fetchrow(
-                "INSERT INTO mcp_tool_dispatches (run_id, request_key, call_digest) "
-                "VALUES ($1,$2,$3) "
+                "INSERT INTO mcp_tool_dispatches (run_id, request_key, call_digest, request_id) "
+                "VALUES ($1,$2,$3,$4) "
                 "ON CONFLICT DO NOTHING RETURNING run_id",
                 run_id,
                 request_key,
                 call_digest,
+                current_mcp_request_id(),
             )
             if claimed:
                 return None
             row = await conn.fetchrow(
-                "SELECT call_digest,result FROM mcp_tool_dispatches "
+                "SELECT call_digest,result,request_id,error_detail FROM mcp_tool_dispatches "
                 "WHERE run_id=$1 AND request_key=$2",
                 run_id,
                 request_key,
@@ -157,32 +162,83 @@ class MCPAuthorizationExtension:
             if row["call_digest"] != call_digest:
                 raise BrokerError("MCP_TOOL_REPLAY_MISMATCH")
             if row["result"] is None:
+                # A diagnostic never proves that an operation can be sent again.
+                # Old rows have neither a request ID nor an error summary.
+                detail = receipt_summary(row["error_detail"])
                 raise MCPToolOutcomeUnknown(
                     "MCP_TOOL_OUTCOME_UNKNOWN: the dispatched operation "
-                    "cannot be automatically repeated"
+                    "cannot be automatically repeated",
+                    request_id=row["request_id"],
+                    replayed=True,
+                    phase=detail.get("phase") or "claim_dispatch",
+                    reason=detail.get("reason"),
+                    http_status=detail.get("http_status"),
+                    rpc_code=detail.get("rpc_code"),
+                    rpc_message=detail.get("rpc_message"),
+                    tool_message=detail.get("http_message"),
                 )
+            detail = receipt_summary(row["error_detail"])
+            note_receipt(row["request_id"], detail.get("tool_message"))
             return json.loads(row["result"]) if isinstance(row["result"], str) else row["result"]
+
+    async def record_dispatch_error(self, run_id, request_key, call_digest, error):
+        # Only the original sender can annotate a still-unconfirmed dispatch.
+        # Never store provider data, tool arguments, credentials or tracebacks here.
+        detail = {
+            "phase": error.phase,
+            "reason": error.reason,
+            "http_status": error.http_status,
+            "rpc_code": error.rpc_code,
+            "rpc_message": error.rpc_message,
+            "http_message": (error.diagnostic or {}).get("message")
+            if error.rpc_code is None
+            else None,
+        }
+        async with self._connection(write=True) as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE mcp_tool_dispatches SET error_detail=$5::jsonb "
+                "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 AND request_id=$4 "
+                "AND result IS NULL AND error_detail IS NULL",
+                run_id,
+                request_key,
+                call_digest,
+                error.request_id,
+                json.dumps(receipt_summary(detail)),
+            )
 
     async def release_declined_dispatch(self, run_id, request_key, call_digest):
         async with self._connection(write=True) as conn, conn.transaction():
-            await conn.execute(
+            row = await conn.fetchrow(
                 "DELETE FROM mcp_tool_dispatches WHERE run_id=$1 AND request_key=$2 "
-                "AND call_digest=$3 AND result IS NULL",
+                "AND call_digest=$3 AND result IS NULL RETURNING run_id",
                 run_id,
                 request_key,
                 call_digest,
             )
+            if row is None:
+                raise MCPToolOutcomeUnknown(
+                    phase="release_declined_dispatch", reason="RELEASE_UNCONFIRMED"
+                )
 
     async def finish_dispatch(self, run_id, request_key, call_digest, result):
+        # A later grant cannot mask echoes of the original bearer. Persist the
+        # safe message atomically with the unchanged result while it is in scope.
+        summary = None
+        if isinstance(result, dict) and result.get("isError"):
+            summary = json.dumps({"tool_message": tool_diagnostic(result)["message"]})
         async with self._connection(write=True) as conn, conn.transaction():
-            await conn.execute(
-                "UPDATE mcp_tool_dispatches SET result=$4::jsonb "
-                "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 AND result IS NULL",
+            row = await conn.fetchrow(
+                "UPDATE mcp_tool_dispatches SET result=$4::jsonb, error_detail=$5::jsonb "
+                "WHERE run_id=$1 AND request_key=$2 AND call_digest=$3 "
+                "AND result IS NULL RETURNING run_id",
                 run_id,
                 request_key,
                 call_digest,
                 json.dumps(result),
+                summary,
             )
+            if row is None:
+                raise MCPToolOutcomeUnknown(phase="save_receipt", reason="RECEIPT_UNCONFIRMED")
 
     async def ensure_schema(self):
         async with self._connection(write=True) as conn:
@@ -190,6 +246,18 @@ class MCPAuthorizationExtension:
                 # IF NOT EXISTS alone races on PostgreSQL catalog creation across Pods.
                 await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", _SCHEMA_MIGRATION_LOCK)
                 await conn.execute(SQL)
+                # Avoid taking an exclusive table lock on every cold start.
+                columns = await conn.fetchval(
+                    "SELECT count(*) FROM pg_attribute "
+                    "WHERE attrelid='mcp_tool_dispatches'::regclass AND NOT attisdropped "
+                    "AND attname IN ('request_id', 'error_detail')"
+                )
+                if columns != 2:
+                    await conn.execute(
+                        "ALTER TABLE mcp_tool_dispatches "
+                        "ADD COLUMN IF NOT EXISTS request_id TEXT, "
+                        "ADD COLUMN IF NOT EXISTS error_detail JSONB"
+                    )
         self._schema_ready = True
 
     async def row(self, wait_id):
@@ -481,9 +549,10 @@ class MCPAuthorizationExtension:
         from ksadk.kernel.contracts import ActivationWriteGuard
         from ksadk.kernel.state import RunState
 
+        find_run = getattr(self.store, "find_active_authorization_run", self.store.find_active_run)
         if not self._schema_ready:
             # Another pod may have saved this run after this worker started.
-            run = await self.store.find_active_run(activation.agent_instance_id, session_id)
+            run = await find_run(activation.agent_instance_id, session_id)
             if not run or not run.metadata.get("mcp_authorization"):
                 return False
             await self.ensure_schema()
@@ -506,7 +575,7 @@ class MCPAuthorizationExtension:
             ]
         for row in consumed:
             await self.acknowledge_consumed(worker, row, guard)
-        run = await self.store.find_active_run(activation.agent_instance_id, session_id)
+        run = await find_run(activation.agent_instance_id, session_id)
         if run is None or not run.metadata.get("mcp_authorization"):
             return False
         pending = await self.pending(run.run_id)
@@ -593,6 +662,8 @@ class MCPAuthorizationExtension:
                     ),
                     error=exc.code,
                     rejected_grant_version=exc.rejected_grant_version,
+                    **({"diagnostic": diagnostic_fields(vars(exc))}
+                       if isinstance(self.client, BrokerClient) else {}),
                 )
                 if failed["status"] in {"credential_ready", "connecting"}:
                     # A refresh won the race. Retry this same completion before native resume.

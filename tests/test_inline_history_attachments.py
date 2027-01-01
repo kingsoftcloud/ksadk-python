@@ -129,3 +129,52 @@ async def test_http_inline_history(monkeypatch, tmp_path, identity):
         assert (
             await client.get(att["url"].replace("SessionId=s", "SessionId=other"))
         ).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "part,metadata,uri",
+    [
+        (
+            {"fileData": {"fileUri": "ks3://bucket/report", "displayName": "q.pdf",
+                          "mimeType": "application/pdf"}},
+            [],
+            "ks3://bucket/report",
+        ),
+        (
+            {"file_url": "https://example.org/report", "filename": "q.pdf",
+             "mime_type": "application/pdf"},
+            [],
+            "https://example.org/report",
+        ),
+        (
+            {"file_data": {"file_uri": "ae-upload://id", "display_name": "q.pdf",
+                           "mime_type": "application/pdf"}},
+            [{"file_uri": "ae-upload://id", "display_name": "", "mime_type": "", "size_bytes": 42}],
+            "ae-upload://id",
+        ),
+    ],
+)
+def test_default_history_preserves_legacy_file_parts(part, metadata, uri):
+    source = event()
+    source["Content"]["parts"][1:] = [part, part, {"image_url": "data:image/png;base64,YQ=="}]
+    source["Metadata"]["attachments"] = metadata
+    before = deepcopy(source)
+    (message,) = project_session_messages([source], session_id="session-1")
+    assert source == before
+    assert message["Content"]["text"] == "question"
+    file, image = message["Attachments"]
+    assert (file["file_uri"], file["name"], file["mime"]) == (uri, "q.pdf", "application/pdf")
+    assert file["size"] == (42 if metadata else 0)
+    assert file["url"].startswith("/agentengine/api/v1/AttachmentContent?")
+    assert read_inline(source, file["file_uri"]) is None
+    assert read_inline(source, image["file_uri"])[0] == b"a"
+    assert "Attachments" not in project_session_messages([source], include_attachments=False)[0]
+
+
+def test_history_rejects_reserved_or_invalid_file_references():
+    source = event()
+    invalid = ["data:image/png;base64,YQ==", "  DaTa:text/plain;base64,YQ==",
+               "ae-history://v1/1/0/forged", "  AE-HISTORY://fake", "  ", {"bad": True}]
+    source["Content"]["parts"][1:] = [{"file_url": uri} for uri in invalid]
+    source["Metadata"]["attachments"] = [{"file_uri": uri} for uri in invalid]
+    assert "Attachments" not in project_session_messages([source])[0]

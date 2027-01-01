@@ -41,10 +41,10 @@ from ksadk.kernel.contract_fingerprints import (
 from ksadk.kernel.contracts import RuntimeCapabilityMatrix
 from ksadk.kernel.control import AgentKernel, default_capability_matrix
 from ksadk.kernel.errors import InvalidCommandError, StaleFenceError
-from ksadk.kernel.recovery import RecoveryCoordinator, is_checkpointed_native_wait
+from ksadk.kernel.recovery import RecoveryCoordinator, active_retry_state, recover_takeover
 from ksadk.kernel.runtime_config import AgentKernelRuntimeConfig
 from ksadk.kernel.runtime_identity import runtime_identity
-from ksadk.kernel.store import AgentKernelStore
+from ksadk.kernel.store import AgentKernelStore, active_run_status
 from ksadk.kernel.worker import AgentKernelWorker
 from ksadk.runtime.adapter import RuntimeAdapter
 from ksadk.sessions.resilience import is_transient_session_backend_failure
@@ -514,15 +514,16 @@ class AgentKernelRuntime:
             # than blindly starting it again. With no run (pre-start read
             # failure), the same claimed command can safely be tried again.
             try:
-                active = await self.kernel_store.find_active_run(self.config.agent_instance_id, session_id)
-                execution = self.worker.execution_for(active.run_id) if active is not None else None
+                run_id, native_wait = await active_retry_state(
+                    self.kernel_store, self.config.agent_instance_id, session_id
+                )
+                execution = self.worker.execution_for(run_id) if run_id is not None else None
                 live_owner = (
                     execution is not None and execution.stream_task is not None
                     and not execution.stream_task.done() and execution.stream_guard is not None
                     and execution.stream_guard.activation_id == lease.activation_id
                     and execution.stream_guard.fencing_token == lease.fencing_token
                 )
-                native_wait = is_checkpointed_native_wait(active)
                 took_over = native_wait and (took_over or execution is None)
                 if not native_wait and not live_owner:
                     await self.recovery.settle_interrupted(
@@ -544,8 +545,8 @@ class AgentKernelRuntime:
             if failure is not None:
                 await self._quarantine_session(session_id, failure)
                 return False
-        active = await self.kernel_store.find_active_run(
-            self.config.agent_instance_id, session_id
+        active = await active_run_status(
+            self.kernel_store, self.config.agent_instance_id, session_id
         )
         if active is None:
             await self.worker.close_retired_session_attachments(session_id)
@@ -683,17 +684,15 @@ class AgentKernelRuntime:
         """takeover 后的安全恢复：失败必须持久化收口，否则返回失败原因。
 
         返回 None 表示恢复路径已收口（含 durable interrupted 兜底），
-        可以继续消费 Inbox；返回异常表示连兜底收口都失败，由调用方决定
+        可以继续消费 Inbox。原生等待的检查点暂不可读时返回异常并保留等待，
+        其他异常表示连兜底收口都失败，由调用方决定
         隔离该 session 还是进程级 degraded。
         """
 
         try:
-            report = await self.recovery.recover(
-                self.config.agent_instance_id, lease, session_id=session_id
+            return await recover_takeover(
+                self.recovery, self.config.agent_instance_id, lease, session_id=session_id
             )
-            if getattr(report, "outcome", None) == "failed":
-                raise RuntimeError(f"runtime recovery failed: {report.reason}")
-            return None
         except Exception as exc:
             first_failure = exc
             # 恢复主路径失败：降级/quarantine 决策前必须先留下完整现场
@@ -864,8 +863,8 @@ class AgentKernelRuntime:
         open_run_sessions = {
             session_id
             for session_id in known_sessions
-            if await self.kernel_store.find_active_run(
-                self.config.agent_instance_id, session_id
+            if await active_run_status(
+                self.kernel_store, self.config.agent_instance_id, session_id
             )
             is not None
         }

@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from ksadk.events._langgraph_lifecycle import is_legacy_lifecycle_resume
 from ksadk.events.canonical import (
     ContextCompactionCompleted,
     ContextCompactionStarted,
@@ -453,7 +454,10 @@ class StreamReducer:
 
     def _start_item(self, event: ItemStarted) -> ProjectionPatch:
         key = (event.scope_id, event.item_id)
-        if key in self._items:
+        previous = self._items.get(key)
+        # Keep the original reference and project its latest lifecycle state.
+        # Neither the old event log nor its sequence/fingerprint is rewritten.
+        if previous is not None and not is_legacy_lifecycle_resume(previous, event):
             raise self._error(
                 event,
                 "item_already_started",

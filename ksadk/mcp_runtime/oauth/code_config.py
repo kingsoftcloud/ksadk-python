@@ -8,7 +8,10 @@ from collections.abc import Mapping
 from .declarations import normalize_mcp_servers
 
 _CLIENT_FIELDS = {"scopes", "client_id", "token_endpoint_auth_method", "client_secret_env", "client_ref"}
-_FIELDS = {"url", "description", "tool_filter", "tool_policies", *_CLIENT_FIELDS}
+_FIELDS = {
+    "url", "description", "tool_filter", "tool_policies",
+    "resource_headers", "resource_headers_env", *_CLIENT_FIELDS,
+}
 
 
 def _validated(declaration):

@@ -114,13 +114,16 @@ def _generation_timeout_seconds() -> float:
 
 
 def _tool_call_args(response: Any) -> dict[str, Any] | None:
+    name = _RENDER_A2UI_TOOL_DEF["function"]["name"]
     for call in getattr(response, "tool_calls", None) or []:
-        if not isinstance(call, dict):
-            continue
-        if call.get("name") != _RENDER_A2UI_TOOL_DEF["function"]["name"]:
+        if not isinstance(call, dict) or call.get("name") != name:
             continue
         args = call.get("args")
         return args if isinstance(args, dict) else {}
+    # Keep raw arguments and provider errors out of the retry prompt and callback.
+    for call in getattr(response, "invalid_tool_calls", None) or []:
+        if isinstance(call, dict) and call.get("name") == name:
+            return {}
     return None
 
 
@@ -278,13 +281,15 @@ async def _generate_a2ui_envelope(
             record = {
                 "attempt": attempt,
                 "ok": False,
-                "errors": [
-                    {
-                        "code": "empty_components",
-                        "path": "components",
-                        "message": "Sub-agent did not call render_a2ui",
-                    }
-                ],
+                "errors": [{
+                    "code": "empty_components",
+                    "path": "components",
+                    "message": (
+                        "Sub-agent did not call render_a2ui" if args is None else
+                        "Call render_a2ui with a complete JSON object. Supply nonempty components "
+                        "and a value for every key. Initialize bound fields in the data object."
+                    ),
+                }],
             }
         else:
             components = args.get("components")

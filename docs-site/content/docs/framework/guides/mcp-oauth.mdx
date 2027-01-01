@@ -204,11 +204,99 @@ client_options = {
 4. 重启后恢复原等待与 checkpoint。若业务调用已发出但结果未被持久化确认，状态为 `unknown`，
    需要核对外部结果；不要通过重发调用推断是否成功。
 
+当本次 LangGraph 运行因工具回执未确认而失败时，AG-UI 的 `RUN_ERROR.code` 和
+Responses 的 `response.failed.error.code` 均为 `MCP_TOOL_OUTCOME_UNKNOWN`。
+界面应提示先核对执行记录。不要将此状态当成成功或可重试的拒绝。运行事件仅提供固定提示
+和通过校验的请求编号。下游协议详情保留在应用回调和脱敏诊断中。普通授权等待和恢复状态
+不会触发此判定。
+
 本地授权状态保存在项目 `.agentengine/mcp-oauth/`，使用加密 vault、文件权限和项目锁；
 同一操作系统用户的同一项目可跨会话复用授权，换目录视为另一项目。这不是多用户身份服务，
 也不防御已控制同一操作系统账号的进程。不要提交、复制到制品或共享本地 vault、密钥和会话文件。
 托管凭据继续由平台按可信身份、Agent、配置版本及任务绑定隔离，本地授权不能替代托管授权。
 
+
+## 关联 MCP 请求与错误
+
+`call_mcp_tool` 和 `list_mcp_tools` 先使用显式 `request_id`，再使用
+`mcp_request_context` 绑定的编号。OAuth 默认根据运行和 `request_key` 生成稳定的
+`mcp-` 加 32 位十六进制编号，跨 Worker 恢复仍可关联。缺少运行或请求键时使用随机编号。
+显式编号限 1 到 128 个 ASCII 字符，首字符是字母、数字或下划线，后续还允许点、冒号和连字符。
+不要使用令牌、用户标识或会话内容。只有通过格式和敏感信息检查的下游编号才会记为
+`provider_request_id`。
+SDK 会将识别出含敏感信息的请求编号在诊断日志和追踪中替换为 `[REDACTED]`，
+并从模型错误消息和公开回执中省略。原始调用上下文、下游请求和派发去重规则保持不变。
+可信应用仍可读取原始异常的 `request_id`，请勿将它直接提供给用户。
+
+默认仅在应用内部关联。开启下方的单次请求功能后，SDK 仅为业务 `tools/call` POST 加入
+`X-Request-Id` 和同值的 `params._meta["com.ksyun.ksadk/requestId"]`。
+初始化、通知、目录和授权端不会收到这些动态字段。原工具参数和 JSON-RPC ID 保持不变。
+
+```python
+from ksadk.mcp_runtime.oauth import call_mcp_tool
+
+async def query_catalog(tool_call_id, correlation_id=None):
+    return await call_mcp_tool(
+        "catalog", "Search", {"query": "examples"},
+        request_key=tool_call_id, request_id=correlation_id,
+    )
+```
+
+在应用日志中启用 `ksadk.mcp_runtime` 的 INFO 级别，可按 `request_id` 搜索开始、完成和失败记录。
+`request_key` 仍用于执行去重，恢复同一次工具调用时应复用原值。
+`raise_on_error=False` 保留工具的 `isError` 结果。协议异常仍会抛出，捕获
+`BrokerError` 或 `MCPToolOutcomeUnknown` 后可读取 `request_id`、`rpc_code`、`rpc_message`
+和经过脱敏、限长的 `rpc_data`。当结果尚未确认，先核对业务执行状态。
+重放时可用首次分发的 ID 和错误摘要排查。OAuth 工具返回 `isError=true` 时会随回执保存
+首次脱敏的错误摘要。若旧回执没有安全摘要，重放时默认只报告 `MCP_TOOL_FAILED`，
+避免凭据轮换后再次从旧结果提取错误。显式使用 `raise_on_error=False` 仍会得到原始工具结果。
+
+通过 LangGraph 的 API Key 工具直接调用 `ainvoke()` 时，协议和传输错误仍抛出原异常。
+可通过 `getattr(exc, "mcp_diagnostic", None)` 获取脱敏消息、`request_id` 及可用的 HTTP
+状态或 RPC 错误码。展示错误时请使用这些字段，原异常及子异常可能包含敏感信息。
+
+异常还可提供 `phase`、`reason` 和 `http_status`。例如，`discovery_resource`
+表示资源元数据发现，`discovery_metadata` 表示授权服务器元数据发现。
+部分客户端会把 HTTP 503 转换成通用 RPC 错误，排查时请结合收到的 HTTP 状态及服务端消息。
+初始化通知的拒绝不会触发业务重发。只有确认本次工具请求被拒绝后，SDK 才会释放未完成的派发记录。
+如果 HTTP 401 或 403 同时带回成功结果、JSON-RPC 编号不匹配，或拒绝响应无法核实，
+SDK 会保留派发记录并报告 `MCP_TOOL_OUTCOME_UNKNOWN`。请先到下游核对执行记录。
+使用同一运行和 `request_key` 恢复不会再次派发，换一个键会被视为另一笔操作。
+
+`McpOAuthTools` 将协议失败交给模型时，默认只提供 `error` 错误码。
+通过 `mcp_request_context()` 显式绑定安全编号后，模型还可读取 `error_info.request_id`。
+工具返回的业务结果仍按原样交给应用。若 `structuredContent.success` 或
+`structuredContent.ok` 明确为布尔值 `false`，SDK 会记录业务失败诊断，保持
+`isError`、工具消息状态和回执不变。仅在缺少正文说明时，才从 `_meta.error.message`
+提取脱敏摘要。
+
+Streamable HTTP 的 SSE 单条事件超过 1 MiB 后不再采集正文诊断，仍校验响应编号。
+SDK 的单条事件校验上限为 16 MiB，超过后按结果未确认处理。MCP 客户端自身可能有更低的限制。
+
+启用 SDK 追踪后，可通过 `mcp.tool.call` 和 `mcp.request_id` 查找工具调用。
+API Key 连接会保留显式配置的 `traceparent`、`tracestate` 和 `baggage` 请求头，
+请仅配置允许发送给该服务的值。SDK 仍会过滤自动注入的追踪上下文。
+日志中的 `request_key` 是本进程的 HMAC 摘要，实际去重键保持不变，跨进程排查请使用 `request_id`。
+SDK 在自身导出前清理底层 MCP Span 的错误原文，也会从失败的 MCP 工具及传播该异常的
+LangChain Span 中移除原始堆栈和状态描述。
+应用单独注册的导出器需自行配置过滤。
+
+### 查看脱敏错误详情
+
+按 `mcp.downstream_error` 和请求编号查询下游错误。日志与失败工具观测的
+`langfuse.observation.output` 使用同一份脱敏 JSON，状态消息使用其中的 `message`。
+`tool_error_code` 表示下游业务码，`rpc_code` 表示协议错误码。重放回执不会再次生成下游失败记录。
+
+摘要最多 512 个 UTF-8 字节，整条诊断最多 8 KiB。`redacted` 表示发生遮蔽，
+`truncated` 表示展示内容被裁剪。对于匹配当前工具调用的 HTTP 错误，SDK 最多采集 64 KiB
+未压缩文本或 JSON，额外读取最多等待 250 毫秒。跳过 SSE 流、HTML 和二进制正文。
+`capture` 分别用 `complete`、`empty`、`partial`、`unavailable` 表示完整、空、部分和不可用。
+缺少诊断正文不代表可以重发工具请求。
+
+SDK 遮蔽常见凭据、邮箱、手机号、身份证号及可识别的敏感参数回显，无法识别所有私有业务值。
+请避免在服务端错误中包含敏感业务信息。读取旧错误摘要时会再次脱敏。原有工具结果仍按原约定
+返回和保存，包括交给模型或写入检查点的 `isError` 结果。请为各 HTTP 导出目标分别配置凭据。
+CloudMonitor 与动态路由不会继承通用 OTLP 凭据，SDK 管理的 OTLP HTTP 会话禁止重定向。
 
 ## 本地与托管环境变量
 
@@ -225,3 +313,80 @@ API Key MCP 可与这些工具对象接入同一个应用，但验证 OAuth 与 
 不要把 OAuth 授权成功当作 A2A 已注册、已授权或已完成远端任务。
 
 MCP 服务仅在企业内网可达时，参见[工具隧道接入指南](/cn/docs/framework/guides/tool-tunnel/)。
+
+## 按连接和工具传递单次请求信息
+
+下面的示例假定托管入口已为 `cloud/lookup` 单独准入非敏感的 `scene` 和 `channel`。
+入口和 Worker 必须先支持这两个来源。客户端不能直接传入内部上下文。应用回调只读取本次运行
+为该工具选取的字符串副本。恢复时读取原运行快照，回调可能重新执行，应保持无副作用。
+单次字段只能用于关联或展示，不应用于授权、计费、身份识别或选择写入目标。
+
+```bash
+export KSADK_MCP_REQUEST_METADATA=1
+export KSADK_MCP_REQUEST_POLICY='{"cloud":{"lookup":{"headers":["X-App-Scene"],"namespaces":["com.example"],"required_inputs":["scene","channel"]}}}'
+```
+
+```python
+from ksadk.mcp_runtime.oauth import McpOAuthTools
+
+def forward_context(connection, tool, inputs):
+    if (connection, tool) != ("cloud", "lookup"):
+        return {}
+    return {
+        "request_headers": {"X-App-Scene": inputs["scene"]},
+        "request_meta": {"com.example/channel": inputs["channel"]},
+    }
+
+def observe(response):
+    if response.source == "tool" and response.result is not None:
+        return response.result.get("accepted") is False
+    return None
+
+tools = McpOAuthTools(
+    ["cloud"], request_metadata=forward_context, on_mcp_response=observe
+)
+```
+
+低层应用可在 `call_mcp_tool` 直接传入 `request_headers` 和 `request_meta`。
+高层可在 `McpOAuthTools`、`create_mcp_agent` 或平台工具加载入口传入同步的 `request_metadata`。
+白名单中的连接和工具使用原始名称。填写 `required_inputs` 时，已启用透传的调用必须提供这些上下文字段，即使没有配置回调也不例外。
+未启用功能或客户端缺少 `meta` 支持时，显式调用返回 `MCP_REQUEST_METADATA_UNSUPPORTED`。
+不允许的头名返回 `MCP_HEADER_NOT_ALLOWED`，无效值、重名、超限或回调失败返回
+`MCP_REQUEST_METADATA_INVALID`。这些预检在派发前完成，不会降级重发。
+
+自定义头使用非保留 ASCII 名称和可打印的非空 ASCII 值，静态与动态合计最多 16 项、
+每值 1 KiB、总计 8 KiB。自定义元数据使用批准的命名空间，值为有限 JSON，
+最多 4 层。含编号共计最多 16 项、8 KiB。禁止传入认证头、Cookie、路由、协议和追踪字段。
+不要把密钥写入单次头、元数据、日志或连接声明。
+API Key 和无认证工具也受静态与动态头的合计限制。传入 `request_meta={"com.example/optional": None}`
+时，允许的字段在请求中保留为 JSON `null`。省略字段请直接移除对应的键。
+
+OAuth 连接可另设 `resource_headers` 保存非敏感固定值，例如
+`{"X-App-Client": "reports"}`。`resource_headers_env` 仅保存引用名，例如
+`{"X-App-Service-Key": "REPORTS_MCP_SERVICE_KEY"}`，运行环境须独立允许该资源、头名和变量的组合。
+缺少授权或变量时建连失败。只在可信资源不会回显密钥时使用。静态头随资源初始化、目录和业务请求发送，
+不进入令牌交换。变更静态配置会产生新连接版本，可能要求重新授权。
+
+## 在应用内读取原始响应
+
+`on_mcp_response` 每次真实业务尝试收到一份只读的 `McpResponse`，包含
+`request_id`、`attempt`、`source`、`http_status`、`media_type`、`capture`、`binding`
+和适用的 `result`、`rpc_error`、`body`。来源可能是 `tool`、`rpc`、`http` 或 `transport`。
+回执重放不会再次触发。返回 `True` 仅追加业务失败诊断。回调普通异常不会更改回执或触发重试。
+回调应快速完成，异步逻辑应配合取消。
+
+工具结果顶层或 `structuredContent` 中的布尔值 `ok=false`、`success=false` 以及
+回调返回的 `True` 仅补充业务诊断。工具执行状态仍以协议的 `isError` 为准。
+例如，工具调用完成、业务申请未通过时，应用仍能读取完整结果。
+若 HTTP 401 或 403 同时带有工具结果或归属不明的响应，SDK 保留派发记录，请先核实下游执行情况。
+
+原文可能包含对端回显的敏感数据，请仅在本进程按需处理。正文只保留有界副本。
+`on_mcp_body_chunk(request_id, attempt, chunk)` 可在同一次读取中接收字节块。
+SSE 仅交付匹配的事件，无法验证归属时不交付其他请求的内容。检查 `capture` 的
+`complete`、`partial`、`empty` 或 `unavailable` 状态，不能用再次调用补取缺失正文。
+
+托管环境通过 `X-MCP-Extensions` 分别协商 `diagnostics-v1` 与 `resource-headers-v1`。
+启用静态头或必填映射前，先完成 Gateway 和 Server 全部实例的升级，并确认目标 Runtime 支持对应能力。
+旧 Server 可能忽略新配置中的静态头。旧 SDK 继续使用不依赖扩展的连接。
+旧连接在未协商时继续走 v1。需要静态头的新连接缺少协商时会提前失败。
+回退前停用依赖新能力的映射和静态连接，待原版本的授权等待结束后再降级。

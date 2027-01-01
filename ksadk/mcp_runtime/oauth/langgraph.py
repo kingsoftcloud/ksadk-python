@@ -5,6 +5,23 @@ import os
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
+from .._callbacks import ResponseAttempt
+from .._diagnostics import (
+    declared_failure,
+    remember_bearer,
+    remember_business_result,
+    safe_log,
+    tool_diagnostic,
+)
+from .._errors import failure_details, failure_phase
+from .._metadata import check_headers, outbound, preflight
+from .._request import (
+    capture_receipt,
+    current_mcp_request_id,
+    diagnostic_request_id,
+    logged_call,
+)
+from .._wire import Exchange, invoke_tool, session_exchange
 from ._concurrency import timed
 from .client import BrokerError, MCPToolOutcomeUnknown
 
@@ -29,6 +46,9 @@ def create_mcp_agent(
     max_tool_calls=12,
     checkpointer=None,
     include_env_mcp=None,
+    request_metadata=None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ):
     """Build an opt-in LangGraph agent using named or platform-injected MCP connections.
 
@@ -57,6 +77,9 @@ def create_mcp_agent(
         tools=tools,
         max_tool_calls=max_tool_calls,
         checkpointer=checkpointer,
+        request_metadata=request_metadata,
+        on_mcp_response=on_mcp_response,
+        on_mcp_body_chunk=on_mcp_body_chunk,
         include_env_mcp=(mcp_servers is None) if include_env_mcp is None else bool(include_env_mcp),
     )
 
@@ -128,43 +151,36 @@ async def connect(credential):
     from ksadk._mcp_compat import streamable_http
     from .transport import http_client_factory
 
-    authorization_error = None
-    stateful = False
+    from .resource_headers import resolve_resource_headers
 
-    async def remember_authorization_error(response):
-        nonlocal authorization_error, stateful
-        if "mcp-session-id" in response.headers:
-            stateful = True
-        # MCP 2 replaces non-JSON-RPC HTTP errors with a generic MCPError.
-        # Retain only the safe authorization category, never the token/body/URL.
-        # A background GET/DELETE denial is not proof a business POST declined.
-        if response.request.method != "POST":
-            return
-        if response.status_code == 401:
-            authorization_error = "REAUTHORIZATION_REQUIRED"
-        elif response.status_code == 403:
-            authorization_error = (
-                "INSUFFICIENT_SCOPE"
-                if "insufficient_scope" in response.headers.get("WWW-Authenticate", "")
-                else "BUSINESS_PERMISSION_DENIED"
-            )
-
+    static = resolve_resource_headers(credential)
+    for value in static.values():
+        remember_bearer(value)
+    remember_bearer(credential.get("access_token"))
+    exchange = Exchange()
     async with http_client_factory(credential)(
-        headers={"Authorization": "Bearer " + credential["access_token"]}, timeout=30,
+        headers={**static, "Authorization": "Bearer " + credential["access_token"]},
+        timeout=30,
     ) as http_client:
-        http_client.event_hooks["response"].append(remember_authorization_error)
+        http_client.event_hooks["request"].append(exchange.request)
+        http_client.event_hooks["response"].append(exchange.response)
         try:
             async with streamable_http(
                 credential["resource"], http_client=http_client,
             ) as (read, write):
                 async with ClientSession(read, write) as session:
+                    session._ksadk_exchange = exchange
+                    exchange.resource_headers = static
                     with timed("initialize"):
                         hello = await session.initialize()
+                    exchange.phase = "catalog"
+                    exchange.status = None
                     # Only stateless servers with fixed listings can share
                     # concurrent discovery. Preserve per-session MCP validation.
                     tools = getattr(getattr(hello, "capabilities", None), "tools", None)
                     if (
-                        not stateful
+                        not static
+                        and not exchange.stateful
                         and tools is not None
                         and not getattr(tools, "list_changed", getattr(tools, "listChanged", False))
                         and callable(getattr(session, "_absorb_tool_listing", None))
@@ -173,9 +189,20 @@ async def connect(credential):
                             hello, "protocol_version", None
                         ) or getattr(hello, "protocolVersion", None)
                     yield session
-        except Exception:
-            if authorization_error is not None:
-                raise BrokerError(authorization_error) from None
+        except Exception as exc:
+            exchange.check_failure(exc)
+            if exchange.phase in {"initialize", "catalog"}:
+                if exchange.denial:
+                    raise BrokerError(
+                        exchange.denial,
+                        phase=exchange.phase,
+                        reason="HTTP_STATUS",
+                        http_status=exchange.status,
+                    ) from None
+                if exchange.phase == "initialize" and not isinstance(exc, BrokerError):
+                    details = failure_details(exc, exchange.status)
+                    code = "MCP_TOOL_FAILED" if "rpc_code" in details else classify_mcp_error(exc)
+                    raise BrokerError(code, phase=exchange.phase, **details) from None
             raise
 
 
@@ -189,10 +216,18 @@ async def prepare_connection(client, wait_id):
     except Exception as exc:
         code = classify_mcp_error(exc)
         if code in {"REAUTHORIZATION_REQUIRED", "INSUFFICIENT_SCOPE"}:
-            raise BrokerError(code, rejected_grant_version=credential["grant_version"]) from None
+            if isinstance(exc, BrokerError):
+                exc.rejected_grant_version = credential["grant_version"]
+                raise
+            raise BrokerError(
+                code,
+                rejected_grant_version=credential["grant_version"],
+                phase="prepare_connection",
+                **failure_details(exc),
+            ) from None
         if isinstance(exc, BrokerError):
             raise
-        raise BrokerError(code) from None
+        raise BrokerError(code, phase="prepare_connection", **failure_details(exc)) from None
 
 
 def require_wait_checkpoint(*, hosted: bool):
@@ -227,14 +262,19 @@ async def _authorized_credential(
         raise BrokerError("MCP_OAUTH_RUNTIME_UNSUPPORTED: use an SDK Runtime with the MCP OAuth extension")
     lookup = getattr(extension, "lookup_credential", None)
     if lookup is not None and not force_wait:
-        status = await lookup(
-            authority.run_id, config_id, request_key, rejected_grant_version=rejected_grant_version
-        )
+        with failure_phase("lookup_credential"):
+            status = await lookup(
+                authority.run_id,
+                config_id,
+                request_key,
+                rejected_grant_version=rejected_grant_version,
+            )
         if status.get("status") == "authorized":
             return {**status["credential"], "_direct": True}
-    wait = await extension.ensure_authorization(authority.run_id, config_id, request_key)
+    with failure_phase("ensure_authorization"):
+        wait = await extension.ensure_authorization(authority.run_id, config_id, request_key)
     if wait["status"] in {"cancelled", "expired", "failed"}:
-        raise BrokerError(wait.get("error") or "WAIT_NOT_ACTIONABLE")
+        raise BrokerError(wait.get("error") or "WAIT_NOT_ACTIONABLE", phase="ensure_authorization")
     answer = interrupt(
         {
             "kind": "external_authorization",
@@ -287,6 +327,8 @@ async def _catalog(session, credential):
     if (
         reads is not None
         and isinstance(protocol, str)
+        and not credential.get("resource_headers")
+        and not credential.get("resource_headers_env")
         and credential.get("_direct")
         and credential.get("access_token")
         and credential.get("grant_version") is not None
@@ -327,11 +369,15 @@ async def _tool_session(config_id, request_key, credential):
     while True:
         handed_off = False
         completed = False
+        exchange = None
         try:
             async with connect(credential) as session:
+                exchange = session_exchange(session)
                 catalog = await _catalog(session, credential)
                 if not catalog:
                     raise BrokerError("TOOLS_EMPTY")
+                if exchange:
+                    exchange.ready()
                 handed_off = True
                 yield session, catalog, credential
                 completed = True
@@ -352,10 +398,30 @@ async def _tool_session(config_id, request_key, credential):
                 raise
             if completed:
                 # Session teardown cannot invalidate an already recorded reply.
+                safe_log(
+                    logger,
+                    logging.WARNING,
+                    "MCP phase=teardown request_id=%s",
+                    diagnostic_request_id(current_mcp_request_id()),
+                )
                 return
-            reason = exc.code if isinstance(exc, BrokerError) else classify_mcp_error(exc)
-            if handed_off or not credential.get("_direct"):
-                raise BrokerError(reason) from None
+            while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+                exc = exc.exceptions[0]
+            if isinstance(exc, BrokerError):
+                failure = exc
+            else:
+                details = failure_details(
+                    exc,
+                    exchange.status if exchange else None,
+                    exchange.evidence if exchange else None,
+                )
+                code = "MCP_TOOL_FAILED" if "rpc_code" in details else classify_mcp_error(exc)
+                failure = BrokerError(code, **details)
+            reason = failure.code
+            if not handed_off and failure.phase is None:
+                failure.phase = "catalog" if exchange else "connect"
+            if handed_off or not credential.get("_direct") or failure.rpc_code is not None:
+                raise failure from None
         if reason in {"REAUTHORIZATION_REQUIRED", "INSUFFICIENT_SCOPE"}:
             credential = await _authorized_credential(
                 config_id, request_key, rejected_grant_version=credential["grant_version"]
@@ -364,10 +430,10 @@ async def _tool_session(config_id, request_key, credential):
             # Keep the grant. Retry connection on the original task.
             credential = await _authorized_credential(config_id, request_key, force_wait=True)
         else:
-            raise BrokerError(reason)
+            raise failure from None
 
 
-async def list_mcp_tools(config_id: str, *, request_key: str):
+async def list_mcp_tools(config_id: str, *, request_key: str, request_id: str | None = None):
     """Authorize on demand and return MCP tool names, descriptions and schemas.
 
     Call from a separate graph node before invoking the model. The returned
@@ -375,16 +441,17 @@ async def list_mcp_tools(config_id: str, *, request_key: str):
     Convert each inputSchema to a model tool's parameters when binding tools.
     request_key must remain stable when this node resumes after authorization.
     """
-    credential = await _authorized_credential(config_id, request_key)
-    async with _tool_session(config_id, request_key, credential) as (_, tools, _):
-        return [
-            {
-                "name": tool.name,
-                "description": tool.description or "",
-                "inputSchema": tool_input_schema(tool),
-            }
-            for tool in tools.values()
-        ]
+    with logged_call(config_id, "tools.list", request_id=request_id, request_key=request_key):
+        credential = await _authorized_credential(config_id, request_key)
+        async with _tool_session(config_id, request_key, credential) as (_, tools, _):
+            return [
+                {
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "inputSchema": tool_input_schema(tool),
+                }
+                for tool in tools.values()
+            ]
 
 
 async def call_mcp_tool(
@@ -395,6 +462,11 @@ async def call_mcp_tool(
     request_key: str,
     policy=None,
     raise_on_error: bool = True,
+    request_id: str | None = None,
+    request_headers: dict[str, str] | None = None,
+    request_meta: dict | None = None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ):
     """Execute a model-selected call in its own checkpointed graph node.
 
@@ -402,8 +474,47 @@ async def call_mcp_tool(
     on replay. Execution approval is added only by an explicit policy. Optional
     Broker tool_policies constrain arguments; input validation also uses the
     provider's current inputSchema. raise_on_error=False lets an agent feed
-    MCP tool errors back to the model for correction.
+    MCP tool errors back to the model for correction. request_id is optional
+    HTTP/log correlation only. It never replaces the durable request_key.
     """
+    with logged_call(
+        config_id, tool, request_id=request_id, request_key=request_key, arguments=arguments
+    ) as call:
+        fields = outbound(config_id, tool, request_headers, request_meta, call.request_id)
+        opts = {}
+        if fields or on_mcp_response is not None or on_mcp_body_chunk is not None:
+            opts = {"fields": fields, "on_mcp_response": on_mcp_response,
+                    "on_mcp_body_chunk": on_mcp_body_chunk}
+        result = await _call_mcp_tool(config_id, tool, arguments, request_key, policy, call, **opts)
+        if result.get("isError"):
+            if call.replayed:
+                # Old/custom ledgers may only have the original, unfiltered body.
+                # Never reconstruct a public error from it after credential rotation.
+                call.tool_error = call.replay_message or "MCP_TOOL_FAILED"
+            else:
+                call.diagnostic = call.diagnostic or tool_diagnostic(result)
+                call.tool_error = call.diagnostic["message"]
+            if raise_on_error:
+                raise BrokerError(
+                    "MCP_TOOL_FAILED",
+                    request_id=call.original_request_id,
+                    phase="call_tool",
+                    reason="TOOL_ERROR",
+                    tool_message=call.tool_error,
+                    diagnostic=call.diagnostic,
+                )
+        elif not call.replayed and (call.reason == "BUSINESS_ERROR" or declared_failure(result)):
+            remember_business_result(result)
+            call.diagnostic = call.diagnostic or tool_diagnostic(result, is_error=False)
+            call.tool_error = call.diagnostic["message"]
+            call.reason = "BUSINESS_ERROR"
+        return result
+
+
+async def _call_mcp_tool(
+    config_id, tool, arguments, request_key, policy, call, *,
+    fields=None, on_mcp_response=None, on_mcp_body_chunk=None,
+):
     from ksadk.events.run_authority import current_run_event_authority
 
     from .security import digest
@@ -411,62 +522,154 @@ async def call_mcp_tool(
     credential = await _authorized_credential(config_id, request_key)
     run_id = current_run_event_authority().run_id
     extension = _extension.get()
-    validate_tool_arguments(credential, tool, arguments)
-    require_tool_approval(tool, arguments, policy)
+    with failure_phase("validate"):
+        validate_tool_arguments(credential, tool, arguments)
+        require_tool_approval(tool, arguments, policy)
     # A resumed node obtains a fresh credential above; no open MCP connection
     # survives the approval interrupt.
     while True:
+        if fields and (
+            credential.get("resource_headers") or credential.get("resource_headers_env")
+        ):
+            from .resource_headers import resolve_resource_headers
+
+            check_headers(fields, resolve_resource_headers(credential))
         dispatched = False
+        seen = None
+        exchange = None
+        phase = "connect"
         result = None
         try:
             async with _tool_session(config_id, request_key, credential) as (
                 session, catalog, credential,
             ):
+                phase = "validate"
                 if tool not in catalog:
                     raise BrokerError("MCP_TOOL_UNAVAILABLE")
                 validate_input_schema(tool_input_schema(catalog[tool]), arguments)
+                exchange = session_exchange(session)
+                if fields is not None and exchange is None:
+                    raise BrokerError("MCP_REQUEST_METADATA_UNSUPPORTED")
+                preflight(session, fields, getattr(exchange, "resource_headers", {}))
                 call_digest = digest([credential["config_ref"], tool, arguments])
-                with timed("claim_dispatch"):
+                phase = "claim_dispatch"
+                with timed("claim_dispatch"), capture_receipt(call):
                     result = await extension.claim_dispatch(run_id, request_key, call_digest)
+                call.replayed = result is not None
                 if result is None:
                     dispatched = True
+                    call.attempt += 1
                     phase = "call_tool"
+                    if exchange:
+                        exchange.begin(tool, fields=fields)
+                    if on_mcp_response is not None or on_mcp_body_chunk is not None:
+                        seen = ResponseAttempt(
+                            exchange, request_id=call.request_id, attempt=call.attempt,
+                            on_mcp_response=on_mcp_response, on_mcp_body_chunk=on_mcp_body_chunk,
+                        )
                     try:
                         with timed("call_tool"):
-                            reply = await session.call_tool(tool, arguments)
+                            reply = await invoke_tool(session, tool, arguments)
+                            call.http_status = exchange.status if exchange else None
                         phase = "serialize_reply"
                         result = reply.model_dump(mode="json", by_alias=True)
                         phase = "save_receipt"
                         with timed("finish_dispatch"):
-                            await extension.finish_dispatch(run_id, request_key, call_digest, result)
+                            await extension.finish_dispatch(
+                                run_id, request_key, call_digest, result
+                            )
                     except Exception as error:
-                        # The exception text, payload, arguments and remote URL
-                        # may all contain credentials. Keep only protocol codes.
-                        code = getattr(getattr(error, "error", None), "code", None)
-                        logger.warning(
-                            "OAuth MCP dispatch failed phase=%s rpc=%s", phase,
+                        # Leave the sanitized provider message to the outer call log.
+                        status = exchange.status if exchange else None
+                        if status and exchange.evidence is not None:
+                            code = failure_details(error, status, exchange.evidence).get("rpc_code")
+                        else:
+                            code = getattr(getattr(error, "error", None), "code", None)
+                        safe_log(
+                            logger,
+                            logging.WARNING,
+                            "OAuth MCP dispatch failed phase=%s rpc=%s request_id=%s",
+                            phase,
                             code if type(code) is int and -32768 <= code <= -32000 else "unknown",
+                            diagnostic_request_id(current_mcp_request_id()),
                         )
                         raise
+        except MCPToolOutcomeUnknown:
+            # A concurrent ledger transition may remove the slot before the
+            # final UPDATE. This attempt still received a real response.
+            if seen:
+                await seen.deliver(result)
+            raise
         except BrokerError as exc:
             if not dispatched:
+                exc.phase = exc.phase or phase
                 raise
             # Streamable HTTP can report a lost reply when exiting its task group.
             # Cover both the call and teardown, including a failed durable receipt.
-            if result is not None or exc.code not in {
-                "REAUTHORIZATION_REQUIRED", "INSUFFICIENT_SCOPE", "BUSINESS_PERMISSION_DENIED",
-            }:
-                raise MCPToolOutcomeUnknown("MCP_TOOL_OUTCOME_UNKNOWN") from None
-            await extension.release_declined_dispatch(run_id, request_key, call_digest)
-            if exc.code == "BUSINESS_PERMISSION_DENIED" or not credential.get("_direct"):
-                raise
+            # Never release on a code from a previous POST, teardown or local exception.
+            rejection = exchange.rejected_call if exchange and phase == "call_tool" else None
+            if not rejection or result is not None:
+                failure = MCPToolOutcomeUnknown(
+                    request_id=current_mcp_request_id(),
+                    phase=phase,
+                    reason={
+                        "save_receipt": "RECEIPT_UNCONFIRMED",
+                        "serialize_reply": "SERIALIZATION_FAILED",
+                    }.get(phase, exc.reason or "UNKNOWN"),
+                    http_status=exc.http_status,
+                    rpc_code=exc.rpc_code,
+                    rpc_message=exc.rpc_message,
+                    rpc_data=exc.rpc_data,
+                    diagnostic=exc.diagnostic,
+                )
+                record = getattr(extension, "record_dispatch_error", None)
+                if phase == "call_tool" and callable(record):
+                    try:
+                        await record(run_id, request_key, call_digest, failure)
+                    except Exception as storage_error:
+                        # Never mask the provider failure or release its claim.
+                        safe_log(
+                            logger,
+                            logging.WARNING,
+                            "MCP error summary unavailable request_id=%s error=%s",
+                            diagnostic_request_id(failure.request_id),
+                            type(storage_error).__name__,
+                        )
+                if seen:
+                    await seen.deliver(result)
+                raise failure from None
+            try:
+                await extension.release_declined_dispatch(run_id, request_key, call_digest)
+            except Exception:
+                raise MCPToolOutcomeUnknown(
+                    phase="release_declined_dispatch", reason="RELEASE_UNCONFIRMED"
+                ) from None
+            finally:
+                if seen:
+                    await seen.deliver()
+            if rejection == "BUSINESS_PERMISSION_DENIED" or not credential.get("_direct"):
+                raise BrokerError(
+                    rejection,
+                    phase="call_tool",
+                    reason="HTTP_STATUS",
+                    http_status=exchange.status,
+                    **(exchange.evidence or {}),
+                ) from None
+            if exchange.evidence:
+                call.report_rejection(config_id, tool, rejection, exchange)
             # The provider explicitly declined this grant. No business call ran.
             credential = await _authorized_credential(
                 config_id, request_key, rejected_grant_version=credential["grant_version"]
             )
             continue
-        if result.get("isError") and raise_on_error:
-            raise BrokerError("MCP_TOOL_FAILED")
+        bound = exchange.take_bound_result() if exchange else None
+        marked = seen and await seen.deliver(result)
+        if not call.replayed:
+            protocol_error = result.get("isError") is True
+            if not protocol_error and (marked or declared_failure(bound)):
+                call.reason = "BUSINESS_ERROR"
+            if bound and (protocol_error or call.reason == "BUSINESS_ERROR"):
+                call.diagnostic = tool_diagnostic(bound, is_error=protocol_error)
         return result
 
 

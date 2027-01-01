@@ -41,6 +41,8 @@ from ksadk.runtime.timing import extract_timing
 from ksadk.sessions import resolve_persistence_topology
 from ksadk.sessions.continuity import LangGraphSessionAdapter
 from ksadk.sessions.db_budget import session_db_budget
+from ksadk.sessions.errors import CheckpointReadUnavailable
+from ksadk.sessions.resilience import is_transient_session_backend_failure
 
 
 class LangGraphRunner(
@@ -284,6 +286,7 @@ class LangGraphRunner(
                 thread_id=thread_id,
                 checkpoint_id=checkpoint_id,
                 checkpoint_ns=checkpoint_ns,
+                native_wait=bool(native_ref.get("native_waits")),
             )
 
         with_graph = getattr(self, "_with_graph", None)
@@ -296,6 +299,7 @@ class LangGraphRunner(
                 thread_id=thread_id,
                 checkpoint_id=checkpoint_id,
                 checkpoint_ns=checkpoint_ns,
+                native_wait=bool(native_ref.get("native_waits")),
             )
 
         return bool(await with_graph(validate_lazy_graph))
@@ -307,11 +311,16 @@ class LangGraphRunner(
         thread_id: str,
         checkpoint_id: str,
         checkpoint_ns: str,
+        native_wait: bool = False,
     ) -> bool:
         """Confirm one exact persisted checkpoint through the active graph."""
 
-        state, _error = await self._read_graph_state(config)
+        state, error = await self._read_graph_state(config)
         if state is None:
+            # A failed read is not evidence that the checkpoint disappeared.
+            # Keep the failure typed without exposing the database error.
+            if native_wait and error is not None and is_transient_session_backend_failure(error):
+                raise CheckpointReadUnavailable("LangGraph checkpoint read unavailable") from None
             return False
         state_created_at = (
             state.get("created_at")

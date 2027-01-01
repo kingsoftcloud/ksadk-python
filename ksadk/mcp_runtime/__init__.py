@@ -11,11 +11,14 @@ from urllib.parse import unquote, urlparse
 
 import httpx
 
+from ._request import current_mcp_request_id as current_mcp_request_id
+from ._request import mcp_request_context as mcp_request_context
+
 if TYPE_CHECKING:
     from ksadk.compat.adk_compat import (
         CheckableMcpHttpClientFactory,
         McpToolset,
-        StreamableHTTPConnectionParams,
+        StreamableHTTPConnectionParams as StreamableHTTPConnectionParams,
     )
 
 MCP_TOOLSET_KEY_ATTR = "_ksadk_mcp_toolset_key"
@@ -37,11 +40,21 @@ class MCPServerConfig:
     server_id: str | None = None
     declaration_name: str | None = None
     description: str | None = None
+    resource_headers: dict[str, str] = field(default_factory=dict, repr=False)
+    resource_headers_env: dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
         normalized_transport = _normalize_transport(self.transport)
         if normalized_transport != self.transport:
             object.__setattr__(self, "transport", normalized_transport)
+        if self.resource_headers != {} or self.resource_headers_env != {}:
+            from .oauth.resource_headers import canonical_headers
+
+            if self.auth_mode != "oauth":
+                raise ValueError("Resource headers require OAuth")
+            fields = canonical_headers(self.resource_headers, self.resource_headers_env)
+            for key in ("resource_headers", "resource_headers_env"):
+                object.__setattr__(self, key, fields.get(key, {}))
         if self.auth_mode == "oauth":
             if self.api_key or not (self.oauth_config_id or self.oauth):
                 raise ValueError("OAuth requires a declaration or oauth_config_id, without api_key")
@@ -259,6 +272,8 @@ def _parse_server_config(item: Any, index: int) -> MCPServerConfig:
         server_id=_optional_string(item.get("id")),
         declaration_name=_optional_string(item.get("declaration_name")),
         description=_optional_string(item.get("description")),
+        resource_headers=item.get("resource_headers", {}),
+        resource_headers_env=item.get("resource_headers_env", {}),
     )
 
 

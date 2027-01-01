@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+# Both exclusive endpoints have the same (namespace, session) prefix. Only
+# sequences in that exact scope can lie between them. Seek the composite key
+# even when stale per-column stats estimate one row for a new import.
+_ITEM_KEY_RANGE = """
+    (namespace, session_id, seq_id) > ((SELECT $1::text), $2::text, $3::bigint)
+    AND (namespace, session_id, seq_id) < ((SELECT $1::text), $2::text, $4::bigint)
+"""
+
 
 def _message_projection_filter(clauses: list[str], prefix: str = "") -> None:
     from ksadk.sessions.history_budget import CURRENT_MESSAGE_PROJECTION

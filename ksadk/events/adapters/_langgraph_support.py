@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -11,6 +10,7 @@ from typing import Any, Literal, NoReturn, cast
 from langchain_core.messages import AIMessage
 from pydantic import JsonValue
 
+from ksadk.events._langgraph_lifecycle import namespace_identity as _namespace_identity
 from ksadk.events.canonical import (
     ItemCompleted,
     ItemStarted,
@@ -786,18 +786,6 @@ def _namespace(value: Any) -> tuple[str, ...]:
             "LangGraph namespace must be an ordered string sequence",
         )
     return tuple(_required_string(component, "namespace component") for component in value)
-
-
-def _namespace_identity(namespace: tuple[str, ...]) -> str:
-    return json.dumps(
-        {
-            "length": len(namespace),
-            "components": [{"type": "string", "value": component} for component in namespace],
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
 
 
 def _part_id(item_id: str, *components: str | int) -> str:

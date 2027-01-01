@@ -14,6 +14,7 @@ import httpx
 from ..client import BrokerError
 from ..contract import CAPABILITY
 from ..security import digest, sign
+from ..resource_headers import canonical_headers
 from .protocol import MCPConnection, OAuthError, OAuthProtocol, refresh_due
 from .transport import PublicOAuthTransport
 
@@ -159,20 +160,35 @@ class LocalBroker:
                 raise BrokerError("MCP_CONFIGURATION_NOT_FOUND")
             if declaration["oauth"].get("client_ref"):
                 raise BrokerError("LOCAL_OAUTH_PLATFORM_CLIENT_REF_UNSUPPORTED")
-            version = digest(declaration)
+            try:
+                fields = canonical_headers(
+                    declaration.get("resource_headers", {}),
+                    declaration.get("resource_headers_env", {}),
+                )
+            except ValueError:
+                raise BrokerError("MCP_CONFIGURATION_INVALID") from None
+            protocol_data = {
+                key: value for key, value in declaration.items()
+                if key not in {"resource_headers", "resource_headers_env"}
+            }
+            version = digest({**protocol_data, **fields})
             config_id = digest([name, version, self.base_url])
             if config_id not in self.data["configs"]:
                 try:
                     config = await self.protocol.resolve_connection(
                         config_id,
-                        declaration,
+                        protocol_data,
                         self.base_url + "/agentengine/oauth/mcp/callback",
                         version=version,
                         allow_loopback=True,
                     )
                 except OAuthError as exc:
-                    raise BrokerError(exc.code) from None
+                    raise BrokerError(exc.code, **exc.diagnostic) from None
                 self.data["configs"][config_id] = asdict(config)
+                if fields:
+                    # Keep old MCPConnection payloads readable; waits and grants
+                    # resolve the descriptor by immutable configuration ID only.
+                    self.data.setdefault("resource_headers", {})[config_id] = fields
             config = MCPConnection(**self.data["configs"][config_id])
             await self.refresh(config_id, config)
             grant = self.data["grants"].get(config_id, {})
@@ -300,7 +316,7 @@ class LocalBroker:
                 except OAuthError as exc:
                     self.change(wait, "authorization_failed", exc.code)
                     self.vault.save()
-                    raise BrokerError(exc.code) from None
+                    raise BrokerError(exc.code, **exc.diagnostic) from None
                 if tx and tx["status"] == "pending" and tx.get("auth") != auth:
                     tx["status"] = "cancelled"
                 if not tx or tx["status"] != "pending":
@@ -313,7 +329,7 @@ class LocalBroker:
                     except OAuthError as exc:
                         self.change(wait, "authorization_failed", exc.code)
                         self.vault.save()
-                        raise BrokerError(exc.code) from None
+                        raise BrokerError(exc.code, **exc.diagnostic) from None
                     tx = {"wait_id": wait_id, "status": "pending", "verifier": verifier,
                           "url": url, "auth": auth}
                     self.data["transactions"][state_hash] = tx
@@ -468,8 +484,7 @@ class LocalBroker:
                 raise BrokerError("REAUTHORIZATION_REQUIRED")
             return self._credential(grant, config)
 
-    @staticmethod
-    def _credential(grant, config):
+    def _credential(self, grant, config):
         return dict(
             access_token=grant["tokens"]["access_token"],
             resource=config.resource,
@@ -479,6 +494,10 @@ class LocalBroker:
             allowed_tools=list(config.allowed_tools),
             tool_policies=config.tool_policies,
             allow_loopback=config.allow_loopback,
+            **{
+                name: values.copy()
+                for name, values in self.data.get("resource_headers", {}).get(config.id, {}).items()
+            },
         )
 
     async def call(self, operation, **body):

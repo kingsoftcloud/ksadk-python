@@ -23,6 +23,9 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from ksadk.tracing._otlp_session import OtlpSession
+from ksadk.tracing._span_projection import clone_span as _clone_span
+from ksadk.tracing._span_projection import project_mcp_span
 from ksadk.tracing.exporters.inmemory_exporter import InMemoryExporter
 from ksadk.tracing.identity import USER_ATTRIBUTES, current_trace_identity
 
@@ -277,28 +280,6 @@ def _clone_cloud_monitor_resource(resource: Resource | None) -> Resource | None:
         return resource
     attributes["service.name"] = agent_id
     return Resource(attributes, schema_url=resource.schema_url)
-
-
-def _clone_span(
-    span: ReadableSpan,
-    *,
-    attributes: dict[str, Any],
-    resource: Resource | None,
-) -> ReadableSpan:
-    return ReadableSpan(
-        name=span.name,
-        context=span.context,
-        parent=span.parent,
-        resource=resource,
-        attributes=attributes,
-        events=span.events,
-        links=span.links,
-        kind=span.kind,
-        status=span.status,
-        start_time=span.start_time,
-        end_time=span.end_time,
-        instrumentation_scope=getattr(span, "instrumentation_scope", None),
-    )
 
 
 def _prepare_cloud_monitor_spans(
@@ -614,6 +595,9 @@ class _SessionIdentitySpanProcessor(SpanProcessor):
         identity = current_trace_identity()
         parent = trace.get_current_span(parent_context)
         parent_attributes = getattr(parent, "attributes", None) or {}
+        scope = getattr(getattr(span, "instrumentation_scope", None), "name", "")
+        if scope == "mcp-python-sdk" and parent_attributes.get("mcp.request_id"):
+            span.set_attribute("mcp.request_id", parent_attributes["mcp.request_id"])
         attributes = span.attributes or {}
         session_id = (
             (identity.session_id if identity else "")
@@ -640,6 +624,8 @@ class _SessionIdentitySpanProcessor(SpanProcessor):
         self._processor.on_start(span, parent_context=parent_context)
 
     def on_end(self, span):
+        # Shared by local, static OTLP, CloudMonitor and per-request routed exporters.
+        span = project_mcp_span(span)
         attributes = span.attributes or {}
         session_id = attributes.get("ksadk.session_id")
         user_id = attributes.get("ksadk.user_id")
@@ -765,6 +751,9 @@ def setup_tracing(
             raw_otlp_exporter = HttpOTLPSpanExporter(
                 endpoint=generic_otlp_config["endpoint"],
                 headers=generic_otlp_config["headers"],
+                session=OtlpSession(
+                    generic_otlp_config["endpoint"], generic_otlp_config["headers"], primary=True
+                ),
             )
             otlp_exporter = _LoggingSpanExporter(
                 raw_otlp_exporter,
@@ -799,6 +788,7 @@ def setup_tracing(
             raw_cloud_monitor_exporter = HttpOTLPSpanExporter(
                 endpoint=cloud_monitor_config.endpoint,
                 headers=cloud_monitor_config.headers,
+                session=OtlpSession(cloud_monitor_config.endpoint, cloud_monitor_config.headers),
             )
             cloud_monitor_exporter = _LoggingSpanExporter(
                 raw_cloud_monitor_exporter,

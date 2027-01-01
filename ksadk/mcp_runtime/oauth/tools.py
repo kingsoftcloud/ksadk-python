@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from typing import Annotated
+from typing import Annotated, Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -17,8 +17,11 @@ from langgraph.graph import MessagesState
 from langgraph.types import Command
 from pydantic import PrivateAttr
 
+from ksadk.common.diagnostics import MCP_TOOL_METADATA_KEY
+
+from .._request import current_mcp_request_id
 from . import langgraph as oauth
-from .client import BrokerError
+from .client import BrokerError, MCPToolOutcomeUnknown
 
 _CATALOG_ARTIFACT = "ksadk_mcp_oauth"
 
@@ -135,8 +138,12 @@ class McpOAuthTools:
     """
 
     def __init__(
-        self, servers, *, read_only_tools=None, execution_policies=None, discovery_tools=True
+        self, servers, *, read_only_tools=None, execution_policies=None, discovery_tools=True,
+        request_metadata=None,
+        on_mcp_response=None,
+        on_mcp_body_chunk=None,
     ):
+        self._hooks = request_metadata, on_mcp_response, on_mcp_body_chunk
         if isinstance(servers, Mapping):
             from .code_config import tool_server_declarations
 
@@ -200,6 +207,9 @@ class McpOAuthTools:
         execution_policies: Mapping[str, Mapping[str, Any]] | None = None,
         discovery_tools: bool = True,
         timeout: float = 30.0,
+        request_metadata=None,
+        on_mcp_response=None,
+        on_mcp_body_chunk=None,
     ):
         """Load platform-injected KSADK_MCP_SERVERS (API Key HTTP/SSE + OAuth) as PlatformMcpTools."""
         from ksadk.mcp_runtime.langgraph_mcp import PlatformMcpTools
@@ -211,6 +221,9 @@ class McpOAuthTools:
             execution_policies=execution_policies,
             discovery_tools=discovery_tools,
             timeout=timeout,
+            request_metadata=request_metadata,
+            on_mcp_response=on_mcp_response,
+            on_mcp_body_chunk=on_mcp_body_chunk,
         )
 
     @staticmethod
@@ -394,6 +407,8 @@ class McpOAuthTools:
                     policy = self.execution_policies.get(name, {}).get(tool["name"])
                     if policy is None and tool["name"] in self.read_only.get(name, ()):
                         policy = ToolPolicy()
+                    from .._metadata import call_options
+
                     result = await oauth.call_mcp_tool(
                         name,
                         tool["name"],
@@ -401,12 +416,21 @@ class McpOAuthTools:
                         request_key=call["id"],
                         policy=policy,
                         raise_on_error=False,
+                        **call_options(name, tool["name"], *self._hooks),
                     )
                 return _reply(call, result, error=bool(result.get("isError")))
+            except MCPToolOutcomeUnknown as error:
+                error._protect_tool_event()
+                raise
             except BrokerError as error:
                 if error.code == "TOOL_APPROVAL_DENIED":
                     update["mcp_stop"] = True
-                return _reply(call, {"error": error.code}, error=True)
+                # Only a caller-bound ID opts in. The per-call generated ID
+                # has already left its context and stays in operations telemetry.
+                public = error.public_error(
+                    include_request_id=current_mcp_request_id() == error.request_id
+                )
+                return _reply(call, public, error=True)
             # Never catch GraphInterrupt: Kernel persists and resumes this node.
 
         schema = (
@@ -419,6 +443,7 @@ class McpOAuthTools:
             name=call["name"],
             description="Configured OAuth MCP operation",
             args_schema=schema,
+            metadata={MCP_TOOL_METADATA_KEY: True},
         )
         name = connection if connection is not None else binding[0]
         declaration = next((d for d in self.declarations if d["name"] == name), None)

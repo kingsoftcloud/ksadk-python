@@ -81,6 +81,8 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | --- | --- | --- | --- | --- | --- |
 | `KSADK_ENABLE_MCP_TOOLS` | 否 | 无 | 否 | 开发者 / 平台 | 默认 `1`，设为 `0/false/no/off` 禁用自动注入。 |
 | `KSADK_MCP_KEY` | 否 | 无 | 是 | 开发者 / 平台 Secret | MCP 服务 API key；ksyun web search provider 未配 `KSADK_WEB_SEARCH_API_KEY` 时也回退到此。 |
+| `KSADK_MCP_REQUEST_METADATA` | 否 | `0` | 否 | 开发者 / 平台 | 设为 `1` 后允许逐次传递工具请求头和元数据。只作用于工具调用，不控制静态资源头。 |
+| `KSADK_MCP_REQUEST_POLICY` | 否 | 无 | 是 | 开发者 / 平台 | 按连接名和工具名配置允许传递的请求头、元数据命名空间和必填上下文字段。 |
 | `KSADK_MCP_SERVERS` | 条件必传 | 无 | 是 | 开发者 / 平台 Secret | JSON 数组，配置 MCP server url、api_key、tool_filter、tool_name_prefix。可能包含 token。 |
 
 ### 2.4 Skill Runtime 本地模式
@@ -311,6 +313,8 @@ mem0 插件配置同样只使用 `X-KSC-CUSTOM-SOURCE` 表示预发路由，升�
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `KSADK_ENABLE_MCP_TOOLS` | ADK Runner | 否 | `1` | 无 | 否 | 开发者 / 平台 | 否 | 控制远端 MCP tools 自动注入。 |
 | `KSADK_MCP_KEY` | MCP runtime | 否 | 未设置 | 无 | 是 | 开发者 / 平台 Secret | 否 | MCP 服务 API key；ksyun web search provider 未配 `KSADK_WEB_SEARCH_API_KEY` 时也回退到此。 |
+| `KSADK_MCP_REQUEST_METADATA` | MCP runtime | 否 | `0` | 无 | 否 | 开发者 / 平台 | 否 | 设为 `1` 后在工具调用中携带请求 ID，允许按策略传递单次请求元数据。默认关闭，显式要求传递时若未开启则拒绝调用。 |
+| `KSADK_MCP_REQUEST_POLICY` | MCP runtime | 否 | 未设置 | 无 | 是 | 开发者 / 平台 | 否 | JSON 白名单，例如 `{"cloud":{"lookup":{"headers":["X-App-Scene"],"namespaces":["com.example"],"required_inputs":["scene"]}}}`。仅允许非敏感业务字段，未配置时不可自定义头或元数据。 |
 | `KSADK_MCP_SERVERS` | MCP runtime | 条件必传 | 未设置 | 无 | 是 | 开发者 / 平台 Secret | 否 | JSON 数组。可能包含 MCP server api_key。 |
 | `KSADK_TUNNEL_PEER_SECRET` | ADK / LangGraph Runtime | 否 | 从 tunnel token 与 Runtime ID 自动派生 | 无 | 是 | 部署平台（可选覆盖） | 否 | 覆盖自动派生的 Pod 间 HMAC 密钥，至少 32 字节；同一 Runtime 各副本必须一致。 |
 | `KSADK_TUNNEL_PEER_SERVICE` | ADK / LangGraph Runtime | 否 | Runtime ID 加 -headless | 无 | 否 | 部署平台 | 否 | 集群内发现副本的 headless Service 名称。 |

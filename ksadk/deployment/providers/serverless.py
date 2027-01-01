@@ -195,6 +195,7 @@ class ServerlessProvider(BaseDeployProvider):
         # The control plane owns this field. Sending it in an environment
         # patch rejects the entire update, including the new artifact digest.
         env_vars.pop("KSADK_UPDATED_AT", None)
+        env_vars.pop("KSADK_MCP_RESOURCE_HEADER_BINDINGS", None)
         env_vars.setdefault("TZ", DEFAULT_RUNTIME_TIMEZONE)
         env_vars.setdefault("KSADK_DEPLOYMENT_MODE", "ksadk_managed_cloud")
         return env_vars, env_file.exists(), project_env_count

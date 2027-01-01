@@ -219,6 +219,13 @@ arbitrary fixed callback registration compatible.
    was not durably confirmed, its outcome is `unknown`. Reconcile the external result instead of resending
    the call to guess whether it succeeded.
 
+When a LangGraph run fails because a tool receipt is unconfirmed, AG-UI
+`RUN_ERROR.code` and Responses `response.failed.error.code` use
+`MCP_TOOL_OUTCOME_UNKNOWN`. Check execution records before taking further action.
+The terminal message includes only a fixed warning and an optional validated request ID.
+Use application callbacks or sanitized diagnostics for protocol details. A pending or
+uncertain authorization alone does not imply that the tool ran.
+
 Local authorization state lives in the project's `.agentengine/mcp-oauth/`, protected by an encrypted vault,
 file permissions, and a project lock. One operating-system user can reuse authorization across sessions
 of the same project; a different directory is a separate project. This is a single-user facility and does
@@ -226,6 +233,104 @@ not defend against a process controlling that same operating-system account. Kee
 session files out of source control, artifacts, and shared copies. Hosted credentials remain isolated by
 trusted identity, Agent, configuration version, and task binding; local authorization cannot replace them.
 
+
+## Correlate MCP requests and errors
+
+An explicit `request_id` on `call_mcp_tool` or `list_mcp_tools` takes precedence over
+`mcp_request_context`. OAuth uses `mcp-` followed by 32 hexadecimal digits derived from
+the run and `request_key` across worker restarts. Without both inputs the ID is random.
+Custom IDs accept 1 to 128 ASCII letters, digits and underscores, plus dots, colons and
+hyphens after the first character. Avoid credentials and personal data. Downstream IDs
+appear as `provider_request_id` only after format and sensitive-value checks.
+The SDK replaces request IDs flagged as sensitive with `[REDACTED]` in diagnostics
+and traces and omits them from model errors and public receipts. This preserves
+the original call context, outbound request and dispatch deduplication rules.
+Trusted applications can still read the raw exception's `request_id`. Keep it private.
+
+Correlation stays local by default. With per-call metadata enabled, only the business
+`tools/call` POST receives `X-Request-Id` and the matching
+`params._meta["com.ksyun.ksadk/requestId"]`. Initialization, notifications, discovery
+and authorization receive no dynamic fields. Tool arguments and JSON-RPC IDs stay unchanged.
+
+```python
+from ksadk.mcp_runtime.oauth import call_mcp_tool
+
+async def query_catalog(tool_call_id, correlation_id=None):
+    return await call_mcp_tool(
+        "catalog", "Search", {"query": "examples"},
+        request_key=tool_call_id, request_id=correlation_id,
+    )
+```
+
+Enable INFO logging for `ksadk.mcp_runtime` and search for `request_id` to find calls
+and outcomes. Keep the same `request_key` when resuming a tool call for deduplication.
+`raise_on_error=False` preserves `isError` tool results. Protocol failures still raise.
+Inspect `request_id`, `rpc_code`, `rpc_message` and the bounded, redacted `rpc_data` on
+`BrokerError` or `MCPToolOutcomeUnknown`. Verify the external effect before retrying
+an unconfirmed operation. A replay can include the original request ID and error
+summary. An OAuth `isError=true` receipt stores the first redacted summary. If an
+older receipt lacks a safe summary, replay reports `MCP_TOOL_FAILED` by default
+to avoid reconstructing errors with a rotated credential. Explicitly setting
+`raise_on_error=False` still returns the original tool result.
+
+Direct `ainvoke()` calls on LangGraph API key tools continue to raise the original
+protocol and transport exceptions. Use `getattr(exc, "mcp_diagnostic", None)` to
+read the sanitized message, `request_id` and any HTTP status or RPC code. Display
+these fields only. Original exceptions and their children can contain sensitive data.
+
+Inspect `phase`, `reason` and `http_status` where available. For example,
+`discovery_resource` and `discovery_metadata` identify different discovery steps.
+A provider HTTP 503 can produce a synthetic RPC error in the client library.
+Use the recorded HTTP status and the original provider message when available.
+A rejection during initialization cannot authorize resending a business call.
+Only a confirmed rejection of that tool request can release its pending dispatch.
+If HTTP 401 or 403 carries a success result, the JSON-RPC ID differs, or the refusal
+cannot be verified, the SDK keeps the dispatch and reports `MCP_TOOL_OUTCOME_UNKNOWN`.
+Check the provider's records before taking further action. Resuming the same run
+with the same `request_key` prevents a second dispatch. A new key starts a separate operation.
+
+For protocol failures, `McpOAuthTools` sends the model only the `error` code by default.
+Binding a safe correlation ID via `mcp_request_context()` also includes `error_info.request_id`.
+The application still receives the original tool result. An explicit boolean `false`
+in `structuredContent.success` or `structuredContent.ok` adds a business failure
+diagnostic without changing `isError`, the tool message status or the receipt.
+If the result lacks a reason, the SDK can use a sanitized `_meta.error.message` as a fallback.
+
+For Streamable HTTP, SSE events above 1 MiB skip diagnostic text capture but still undergo ID checks.
+The SDK treats events above its 16 MiB validation limit as unconfirmed. The MCP client may impose a lower limit.
+
+When SDK tracing is enabled, look for `mcp.tool.call` and `mcp.request_id`.
+API key connections preserve explicitly configured `traceparent`, `tracestate` and
+`baggage` headers. Only configure values intended for that server. The SDK still
+filters automatically injected trace context. The logged `request_key` is a
+process-local HMAC digest. Deduplication uses the original key. Use `request_id`
+for cross-worker correlation.
+SDK exporters redact the underlying MCP transport spans and remove raw stacks
+and status descriptions from failed MCP tools and LangChain spans propagating
+the same exception. Independently registered exporters require their own filters.
+
+### Safe error details
+
+For a downstream error, search for `mcp.downstream_error` and the request ID.
+The log line and the failed tool's `langfuse.observation.output` carry the same
+sanitized JSON. The status message uses its `message` field. When present,
+`tool_error_code` identifies the provider's business error and `rpc_code` identifies
+a protocol error. A replay does not generate a second downstream failure.
+
+The SDK limits the summary to 512 UTF-8 bytes and the JSON event to 8 KiB.
+`redacted` indicates masking and `truncated` indicates display limits. For a matched
+HTTP error the SDK inspects at most 64 KiB of uncompressed text or JSON. Additional
+reads are limited to 250 ms. It skips SSE streams, HTML and binary bodies.
+`capture` distinguishes complete, empty, partial and unavailable previews.
+A missing preview never authorizes another execution.
+
+The SDK masks common credentials, email addresses, phone numbers, identity numbers
+and recognized sensitive arguments, including echoes. This cannot identify every
+private business value. Keep sensitive details out of provider messages. Existing
+error summaries are filtered again when read. Original tool results, including
+`isError` responses returned to a model or stored in a checkpoint, remain unchanged.
+Configure HTTP exporter credentials separately for each target. CloudMonitor and
+routed exporters do not inherit generic OTLP credentials or follow redirects.
 
 ## Local and hosted environment variables
 
@@ -245,3 +350,88 @@ sets and fresh sessions. Successful OAuth consent does not prove A2A registratio
 or remote task completion.
 
 For private MCP servers reachable only from the enterprise network, see the [tool tunnel guide](/en/docs/framework/guides/tool-tunnel/).
+
+## Supply per-call metadata for a specific connection and tool
+
+This example assumes hosted ingress has explicitly admitted two public labels, `scene`
+and `channel`, for `cloud/lookup`. Upgrade ingress and workers first. The callback receives
+a read-only copy of the original admitted strings, even after recovery. Keep it deterministic
+and free of side effects. Use labels only for correlation or presentation. Never use them
+for authorization, billing, identity or selecting a write target.
+
+```bash
+export KSADK_MCP_REQUEST_METADATA=1
+export KSADK_MCP_REQUEST_POLICY='{"cloud":{"lookup":{"headers":["X-App-Scene"],"namespaces":["com.example"],"required_inputs":["scene","channel"]}}}'
+```
+
+```python
+from ksadk.mcp_runtime.oauth import McpOAuthTools
+
+def forward_context(connection, tool, inputs):
+    if (connection, tool) != ("cloud", "lookup"):
+        return {}
+    return {
+        "request_headers": {"X-App-Scene": inputs["scene"]},
+        "request_meta": {"com.example/channel": inputs["channel"]},
+    }
+
+def observe(response):
+    if response.source == "tool" and response.result is not None:
+        return response.result.get("accepted") is False
+    return None
+
+tools = McpOAuthTools(
+    ["cloud"], request_metadata=forward_context, on_mcp_response=observe
+)
+```
+
+Pass `request_headers` and `request_meta` directly to `call_mcp_tool`, or provide the
+synchronous `request_metadata` callback to `McpOAuthTools`, `create_mcp_agent` or a platform
+tool loader. Use original connection and tool names. When metadata is enabled, calls with or without a callback require every configured
+`required_inputs` key. Disabled metadata or a client without `meta` support yields
+`MCP_REQUEST_METADATA_UNSUPPORTED` for an explicit request. Forbidden headers yield
+`MCP_HEADER_NOT_ALLOWED`. Invalid values, duplicates, excessive size or mapping failures
+yield `MCP_REQUEST_METADATA_INVALID`. Preflight failures prevent dispatch.
+
+Use non-reserved ASCII header names and printable values without surrounding whitespace.
+Static and per-call headers share limits of 16 entries, 1 KiB per value and 8 KiB overall.
+Use finite JSON up to four levels deep within an approved namespace. Including the ID,
+metadata permits 16 keys and 8 KiB. Keep credentials, cookies, routing and tracing fields out.
+
+OAuth connections accept public static `resource_headers` such as
+`{"X-App-Client": "reports"}`. Use `resource_headers_env` for references only, e.g.
+`{"X-App-Service-Key": "REPORTS_MCP_SERVICE_KEY"}`. The runtime independently approves the
+resource, header and variable. Missing bindings or values fail before connecting. Use only
+with trusted endpoints that do not echo secrets. Static fields go to resource initialization,
+discovery and calls, never to token exchange. Changes create a new connection version and may
+require authorization again.
+
+## Inspect a raw response inside your application
+
+`on_mcp_response` receives a read-only `McpResponse` once per actual attempt. Inspect
+`request_id`, `attempt`, `source`, `http_status`, `media_type`, `capture`, `binding` and
+where available `result`, `rpc_error` and `body`. Sources include `tool`, `rpc`, `http`
+and `transport`. A saved receipt does not trigger another callback. Returning `True`
+adds a failure diagnostic only. Ordinary callback errors leave the receipt and retry
+decision unchanged. Keep callbacks fast and cooperate with cancellation.
+
+A boolean `ok=false` or `success=false` at the top level of a tool result or in
+`structuredContent` adds a business diagnostic, as does returning `True` from the callback.
+The MCP receipt still uses `isError` to determine tool status. If HTTP 401 or 403 carries
+a conflicting result or an ambiguous reply, verify execution downstream before retrying.
+
+API key and anonymous tools share the combined static and dynamic header limits.
+An allowed `request_meta` entry with value `None` is sent as JSON `null`. Omit the key
+to leave the field out.
+
+Handle raw values as sensitive data in process. The body copy is bounded. Use
+`on_mcp_body_chunk(request_id, attempt, chunk)` for bytes from the same read.
+SSE exposes only the matching message. Check `capture` for `complete`, `partial`, `empty`
+or `unavailable`. Never resend a tool request to recover missing data.
+
+Hosted runtimes separately negotiate `diagnostics-v1` and `resource-headers-v1` via
+`X-MCP-Extensions`. Upgrade every Gateway and Server instance and confirm runtime support before
+enabling static headers or required mappings. Older servers may ignore new static headers.
+Keep older SDKs on connections that work without extensions. Existing connections can use v1 without extensions. New connections
+requiring static headers fail closed without support. Before rollback, retire dependent
+mappings and static configurations and drain pending authorizations on their original version.

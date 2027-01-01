@@ -124,6 +124,25 @@ class InboxMessage:
         self.command = command
 
 
+@dataclass(frozen=True)
+class ActiveRunStatus:
+    """Read-only identity and state. Never use this projection for a transition."""
+
+    run_id: str
+    session_id: str
+    state: RunState
+
+
+async def active_run_status(
+    store: AgentKernelStore, agent_instance_id: str, session_id: str | None,
+) -> ActiveRunStatus | None:
+    project = getattr(store, "find_active_run_status", None)
+    if callable(project):
+        return await project(agent_instance_id, session_id)
+    run = await store.find_active_run(agent_instance_id, session_id)
+    return ActiveRunStatus(run.run_id, run.session_id, run.state) if run is not None else None
+
+
 class RunRecord:
     """一个 Run 的 durable 状态行。"""
 

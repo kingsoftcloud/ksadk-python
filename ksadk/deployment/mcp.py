@@ -80,7 +80,9 @@ def redact_mcp_secrets(value):
 def exclude_mcp_client_secrets(env_vars, declarations):
     """The publisher must not also forward a client secret into runtime env."""
     secrets = []
+    private_keys = {"KSADK_MCP_RESOURCE_HEADER_BINDINGS"}
     for declaration in declarations or []:
+        private_keys.update((declaration.get("resource_headers_env") or {}).values())
         value = (declaration.get("oauth") or {}).get("client_secret")
         if value is not None:
             value = value.get_secret_value() if hasattr(value, "get_secret_value") else str(value)
@@ -89,5 +91,5 @@ def exclude_mcp_client_secrets(env_vars, declarations):
     return {
         key: value
         for key, value in env_vars.items()
-        if not any(secret in str(value) for secret in secrets)
+        if key not in private_keys and not any(secret in str(value) for secret in secrets)
     }

@@ -5,6 +5,9 @@ import logging
 import time
 from contextlib import contextmanager
 
+from .._diagnostics import safe_log
+from .._request import current_mcp_request_id, diagnostic_request_id
+
 logger = logging.getLogger(__name__)
 
 
@@ -16,11 +19,13 @@ def timed(phase):
     finally:
         elapsed = (time.monotonic() - start) * 1000
         # Phase names are constants. Never include URLs, arguments or credentials.
-        logger.log(
+        safe_log(
+            logger,
             logging.INFO if elapsed >= 1000 else logging.DEBUG,
-            "OAuth MCP phase=%s elapsed_ms=%.1f",
+            "OAuth MCP phase=%s elapsed_ms=%.1f request_id=%s",
             phase,
             elapsed,
+            diagnostic_request_id(current_mcp_request_id()),
         )
 
 

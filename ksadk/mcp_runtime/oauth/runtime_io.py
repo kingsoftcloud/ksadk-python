@@ -22,8 +22,12 @@ class RuntimeOAuthExecutor:
         if config.allow_loopback and self.transport is None:
             from .client import BrokerError
             raise BrokerError("OAUTH_UNTRUSTED_ENDPOINT")
-        async with httpx.AsyncClient(transport=self.transport or PublicOAuthTransport(),
-                timeout=15, follow_redirects=False, trust_env=False) as http:
+        async with httpx.AsyncClient(
+            transport=self.transport or PublicOAuthTransport(),
+            timeout=15,
+            follow_redirects=False,
+            trust_env=False,
+        ) as http:
             protocol = OAuthProtocol(http)
             if operation["kind"] == "prepare":
                 resource = await protocol.discover_resource(config, check_authority=False)

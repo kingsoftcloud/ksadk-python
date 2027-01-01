@@ -8,7 +8,7 @@ from typing import Any, AsyncIterator, Dict
 
 from langgraph.types import Command
 
-from ksadk.common.diagnostics import public_langgraph_failure
+from ksadk.common.diagnostics import langgraph_failure_details
 from ksadk.events.runtime_event import RuntimeEvent
 from ksadk.runners._langgraph_tools_transformer import _CanonicalToolsTransformer
 from ksadk.runners.usage_accumulator import accumulate_usage
@@ -456,12 +456,14 @@ class _LangGraphCanonicalStreamMixin:
             final_state = await run_stream.output()
             final_result_fields = skill_eval_response_fields(final_state)
         except Exception as exc:
+            error_code, error_message, error_metadata = langgraph_failure_details(
+                exc, exc.code if isinstance(exc, LangGraphMappingError) else "langgraph_failed",
+            )
             error_source = SourceRef(
                 framework="langgraph",
                 native_run_id=native_run_id,
-                metadata={"error_type": type(exc).__name__},
+                metadata=error_metadata,
             )
-            error_code = exc.code if isinstance(exc, LangGraphMappingError) else "langgraph_failed"
             yield RunFailed(
                 schema_version=2,
                 event_id=stable_event_id(
@@ -481,7 +483,7 @@ class _LangGraphCanonicalStreamMixin:
                 status="failed",
                 error=ErrorInfo(
                     code=error_code,
-                    message=public_langgraph_failure(exc),
+                    message=error_message,
                     source="langgraph",
                     scope_id=run_scope_id,
                 ),

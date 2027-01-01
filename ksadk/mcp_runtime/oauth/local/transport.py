@@ -9,6 +9,8 @@ import anyio
 import httpcore
 import httpx
 
+from ..._request import REQUEST_HEADER, current_mcp_request_id
+
 
 class PublicNetworkBackend(httpcore.AsyncNetworkBackend):
     def __init__(self, delegate=None, *, address_allowed=None, absolute_dns=False):
@@ -64,6 +66,8 @@ class PublicOAuthTransport(httpx.AsyncHTTPTransport):
     async def handle_async_request(self, request):
         if request.url.scheme != "https" or request.url.userinfo:
             raise httpx.ConnectError("OAUTH_UNTRUSTED_ENDPOINT")
+        if request_id := current_mcp_request_id():
+            request.headers[REQUEST_HEADER] = request_id
         response = await super().handle_async_request(request)
         try:
             if 300 <= response.status_code < 400:

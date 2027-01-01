@@ -12,7 +12,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import logging
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -28,9 +27,20 @@ from ksadk._mcp_compat import (
     streamable_http,
     tool_input_schema,
 )
+from ksadk.common.diagnostics import MCP_TOOL_METADATA_KEY
 from ksadk.mcp_runtime import MCPServerConfig, load_mcp_server_configs
 
-logger = logging.getLogger(__name__)
+from ._callbacks import ResponseAttempt
+from ._diagnostics import (
+    business_failure,
+    declared_failure,
+    remember_business_result,
+    tool_diagnostic,
+)
+from ._errors import failure_details
+from ._metadata import call_options, check_api_key_headers, outbound, preflight
+from ._request import configured_request_id, logged_call
+from ._wire import Exchange, invoke_tool, session_exchange
 
 _DECL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 
@@ -85,25 +95,37 @@ def _display_label(config: MCPServerConfig) -> str:
 async def _open_api_key_session(config: MCPServerConfig, *, timeout: float = 30.0):
     from mcp import ClientSession
 
-    headers = config.headers or {}
+    configured = config.headers
+    exchange = Exchange(configured_headers=configured, streamable=config.transport != "sse")
+    headers = dict(configured or {})
     http_mod = httpx_module()
-    async with http_mod.AsyncClient(
-        headers=headers,
-        timeout=timeout,
-        follow_redirects=False,
-    ) as client:
-        transport_cm = (
-            sse_transport(config.url, headers=headers, http_client=client, timeout=timeout)
-            if config.transport == "sse"
-            else streamable_http(config.url, headers=headers, http_client=client, timeout=timeout)
-        )
+    def make_client(**kwargs):
+        client = http_mod.AsyncClient(follow_redirects=False, **kwargs)
+        client.event_hooks["request"].append(exchange.request)
+        client.event_hooks["response"].append(exchange.response)
+        return client
+
+    async with contextlib.AsyncExitStack() as stack:
+        if config.transport == "sse":
+            # Both supported legacy SSE clients own their HTTP client's lifecycle
+            # and supply a separate long read timeout to the factory.
+            transport_cm = sse_transport(
+                config.url, headers=headers, httpx_client_factory=make_client, timeout=timeout
+            )
+        else:
+            client = await stack.enter_async_context(make_client(headers=headers, timeout=timeout))
+            transport_cm = streamable_http(
+                config.url, headers=headers, http_client=client, timeout=timeout
+            )
         async with transport_cm as (read, write):
             async with ClientSession(
                 read,
                 write,
                 read_timeout_seconds=read_timeout_seconds(timeout),
             ) as session:
+                session._ksadk_exchange = exchange
                 await session.initialize()
+                exchange.ready()
                 yield session
 
 
@@ -147,6 +169,9 @@ async def discover_api_key_mcp_tools(
     *,
     seen_names: set[str] | None = None,
     timeout: float = 30.0,
+    request_metadata=None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ) -> tuple[list[BaseTool], list[dict[str, Any]], list[str]]:
     """Discover tools from API Key / no-auth MCP servers (HTTP & SSE).
 
@@ -164,13 +189,23 @@ async def discover_api_key_mcp_tools(
             continue
         label = _display_label(cfg)
         server_key = cfg.server_id or cfg.name or cfg.url
+        call = None
         try:
-            async with _open_api_key_session(cfg, timeout=timeout) as session:
-                specs = await _list_all_tools(session)
-        except Exception as exc:
-            msg = f"MCP {label} 当前不可用：{str(exc)[:240]}"
-            logger.warning("Failed to discover API key MCP server %s: %s", label, exc)
-            warnings.append(msg)
+            with logged_call(
+                cfg.name,
+                "tools.list",
+                request_id=configured_request_id(cfg.headers),
+                headers=cfg.headers,
+            ) as call:
+                async with _open_api_key_session(cfg, timeout=timeout) as session:
+                    specs = await _list_all_tools(session)
+        except Exception:
+            # This warning also enters the model's system prompt. Only reuse the
+            # projection made while the configured header values were protected.
+            diagnostic = call.diagnostic if call else None
+            message = diagnostic["message"] if diagnostic else "MCP discovery failed"
+            suffix = f" | RequestId: {call.request_id}" if call else ""
+            warnings.append(f"MCP {label} 当前不可用：{message[:240]}{suffix}")
             summary.append(
                 {
                     "id": cfg.server_id or cfg.name,
@@ -204,14 +239,84 @@ async def discover_api_key_mcp_tools(
                 _cfg: MCPServerConfig = cfg,
                 _raw_name: str = raw_name,
                 _timeout: float = timeout,
+                /,  # Provider arguments must never override the bound connection or tool.
                 **arguments: Any,
             ) -> str:
-                async with _open_api_key_session(_cfg, timeout=_timeout) as call_session:
-                    res = await call_session.call_tool(_raw_name, arguments)
-                text = _format_tool_result(res)
-                if field(res, "is_error", "isError", default=False):
-                    raise ToolException(f"MCP tool {_raw_name} failed: {text[:400]}")
-                return text
+                with logged_call(
+                    _cfg.name,
+                    _raw_name,
+                    request_id=configured_request_id(_cfg.headers),
+                    arguments=arguments,
+                    headers=_cfg.headers,
+                ) as call:
+                    exchange = seen = None
+                    selected = call_options(_cfg.name, _raw_name, request_metadata, None, None)
+                    fields = outbound(_cfg.name, _raw_name, selected.get("request_headers"),
+                                      selected.get("request_meta"), call.request_id)
+                    check_api_key_headers(fields, _cfg.headers)
+                    try:
+                        async with _open_api_key_session(_cfg, timeout=_timeout) as call_session:
+                            exchange = session_exchange(call_session)
+                            if fields is not None and exchange is None:
+                                from .oauth.client import BrokerError
+                                raise BrokerError("MCP_REQUEST_METADATA_UNSUPPORTED")
+                            preflight(call_session, fields, {})
+                            if exchange:
+                                exchange.begin(_raw_name, fields=fields)
+                            call.attempt = 1
+                            if on_mcp_response is not None or on_mcp_body_chunk is not None:
+                                seen = ResponseAttempt(
+                                    exchange, request_id=call.request_id, attempt=1,
+                                    on_mcp_response=on_mcp_response,
+                                    on_mcp_body_chunk=on_mcp_body_chunk,
+                                )
+                            res = await invoke_tool(call_session, _raw_name, arguments)
+                            call.http_status = exchange.status if exchange else None
+                    except Exception as exc:
+                        details = failure_details(
+                            exc,
+                            exchange.status if exchange else None,
+                            exchange.evidence if exchange else None,
+                        )
+                        call.diagnostic = details.get("diagnostic")
+                        call.http_status = details.get("http_status")
+                        call.rpc_code = details.get("rpc_code")
+                        call.reason = details["reason"]
+                        if seen:
+                            await seen.deliver()
+                        # handle_tool_error=True consumes ToolException. Preserve
+                        # protocol/transport errors and their original except* tree.
+                        raise
+                    else:
+                        protocol_error = field(res, "is_error", "isError", default=False)
+                        structured = field(res, "structured_content", "structuredContent")
+                        bound = exchange.take_bound_result() if exchange else None
+                        marked = seen and await seen.deliver(res)
+                        if not protocol_error and not (
+                            marked or declared_failure(bound) or business_failure(structured)
+                        ):
+                            return _format_tool_result(res)
+                        result = bound or {
+                            "_meta": field(res, "meta", "_meta"),
+                            "structuredContent": structured,
+                            "content": [
+                                {"text": field(part, "text")} if not isinstance(part, str) else part
+                                for part in (field(res, "content") or [])[:17]
+                            ],
+                        }
+                        call.diagnostic = tool_diagnostic(result, is_error=bool(protocol_error))
+                        if not protocol_error:
+                            call.reason = "BUSINESS_ERROR"
+                            call.tool_error = call.diagnostic["message"]
+                            output = _format_tool_result(res)
+                            remember_business_result(output)
+                            return output
+                        call.tool_error = (
+                            f"MCP tool {_raw_name} failed: {call.diagnostic['message']}"
+                        )
+                        if code := call.diagnostic.get("tool_error_code"):
+                            call.tool_error += f" | ToolErrorCode: {code}"
+                raise ToolException(f"{call.tool_error} | RequestId: {call.request_id}")
 
             tool = StructuredTool.from_function(
                 coroutine=_invoke,
@@ -219,6 +324,7 @@ async def discover_api_key_mcp_tools(
                 description=description,
                 args_schema=schema,
                 handle_tool_error=True,
+                metadata={MCP_TOOL_METADATA_KEY: True},
             )
             tools.append(tool)
 
@@ -255,6 +361,9 @@ def _oauth_server_options(cfg: MCPServerConfig) -> tuple[str, dict[str, Any]]:
         opts["client_ref"] = str(oauth_cfg["client_ref"])
     if cfg.tool_filter:
         opts["tool_filter"] = list(cfg.tool_filter)
+    for key in ("resource_headers", "resource_headers_env"):
+        if value := getattr(cfg, key, None):
+            opts[key] = dict(value)
     if cfg.tool_policies:
         opts["tool_policies"] = dict(cfg.tool_policies)
     return decl_name, opts
@@ -273,15 +382,22 @@ class PlatformMcpTools:
         execution_policies: Mapping[str, Mapping[str, Any]] | None = None,
         discovery_tools: bool = True,
         timeout: float = 30.0,
+        request_metadata=None,
+        on_mcp_response=None,
+        on_mcp_body_chunk=None,
     ):
         from ksadk.mcp_runtime.oauth.tools import McpOAuthTools
 
         self.api_key_configs = tuple(api_key_configs)
         self.oauth_display_names = dict(oauth_display_names or {})
         self.timeout = float(timeout)
+        self._hooks = {k: v for k, v in {
+            "request_metadata": request_metadata, "on_mcp_response": on_mcp_response,
+            "on_mcp_body_chunk": on_mcp_body_chunk}.items() if v is not None}
         self.oauth = (
             McpOAuthTools(
                 oauth_servers,
+                **self._hooks,
                 read_only_tools=read_only_tools,
                 execution_policies=execution_policies,
                 discovery_tools=discovery_tools,
@@ -304,6 +420,9 @@ class PlatformMcpTools:
         execution_policies: Mapping[str, Mapping[str, Any]] | None = None,
         discovery_tools: bool = True,
         timeout: float = 30.0,
+        request_metadata=None,
+        on_mcp_response=None,
+        on_mcp_body_chunk=None,
     ) -> PlatformMcpTools:
         configs = load_mcp_server_configs(raw_value)
         api_key_configs = [cfg for cfg in configs if cfg.auth_mode != "oauth"]
@@ -326,6 +445,9 @@ class PlatformMcpTools:
                 oauth_display.setdefault(name, name)
 
         return cls(
+            request_metadata=request_metadata,
+            on_mcp_response=on_mcp_response,
+            on_mcp_body_chunk=on_mcp_body_chunk,
             api_key_configs=api_key_configs,
             oauth_servers=merged_oauth or None,
             oauth_display_names=oauth_display,
@@ -366,6 +488,7 @@ class PlatformMcpTools:
             self.api_key_configs,
             seen_names=reserved,
             timeout=self.timeout,
+            **self._hooks,
         )
         # Only lock in process-wide cache when all configured servers succeeded;
         # partial failures stay retryable on the next turn so transient outages self-heal.
@@ -459,10 +582,16 @@ def load_langgraph_mcp_tools_from_env(
     execution_policies: Mapping[str, Mapping[str, Any]] | None = None,
     discovery_tools: bool = True,
     timeout: float = 30.0,
+    request_metadata=None,
+    on_mcp_response=None,
+    on_mcp_body_chunk=None,
 ) -> PlatformMcpTools:
     """Load platform-injected ``KSADK_MCP_SERVERS`` for LangGraph."""
     return PlatformMcpTools.from_env(
         raw_value,
+        request_metadata=request_metadata,
+        on_mcp_response=on_mcp_response,
+        on_mcp_body_chunk=on_mcp_body_chunk,
         extra_oauth_servers=extra_oauth_servers,
         read_only_tools=read_only_tools,
         execution_policies=execution_policies,

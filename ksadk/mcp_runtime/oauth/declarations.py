@@ -12,6 +12,7 @@ from pydantic import (
     SecretStr,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -52,6 +53,26 @@ class McpServerDeclaration(BaseModel):
     oauth: OAuthOptions
     tool_filter: list[str] = Field(default_factory=list, max_length=256)
     tool_policies: dict[str, dict] = Field(default_factory=dict)
+
+    resource_headers: dict[str, str] = Field(default_factory=dict, repr=False)
+    resource_headers_env: dict[str, str] = Field(default_factory=dict, repr=False)
+
+    @model_validator(mode="after")
+    def validate_resource_headers(self):
+        from .resource_headers import canonical_headers
+
+        fields = canonical_headers(self.resource_headers, self.resource_headers_env)
+        self.resource_headers = fields.get("resource_headers", {})
+        self.resource_headers_env = fields.get("resource_headers_env", {})
+        return self
+
+    @model_serializer(mode="wrap")
+    def omit_empty_resource_headers(self, handler):
+        data = handler(self)
+        for key in ("resource_headers", "resource_headers_env"):
+            if not data.get(key):
+                data.pop(key, None)
+        return data
 
     @field_validator("url")
     @classmethod

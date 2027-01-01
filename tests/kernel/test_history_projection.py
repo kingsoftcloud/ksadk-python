@@ -255,3 +255,22 @@ async def test_langgraph_follow_up_recovers_completed_kernel_input_once(monkeypa
     stored = await service.get_events("session-1")
     assert len(stored) == len(rows) + 1
     assert stored[0].event_type == "control.command_accepted"
+
+
+@pytest.mark.asyncio
+async def test_native_history_keeps_fallback_for_non_postgres_and_unmatched_commands():
+    from ksadk.sessions.history_budget import CURRENT_MESSAGE_PROJECTION
+
+    runtime, _, events = fixture()
+    events.insert(1, {"EventId": "native", "SessionId": "session-1", "SeqId": 2,
+                      "InvocationId": "run-1", "EventType": "user_message",
+                      "Content": {"text": "original question"}})
+    token = CURRENT_MESSAGE_PROJECTION.set(True)
+    try:
+        projected = await project_inbox_inputs(events, runtime=runtime, session_id="session-1")
+        assert projected[0]["InvocationId"] == "run-1"
+        runtime.kernel_store.load_message.assert_awaited_once_with("message-1")
+        runtime.kernel_store.load_message.return_value.command.command_id = "another-command"
+        assert await project_inbox_inputs(events, runtime=runtime, session_id="session-1") == events
+    finally:
+        CURRENT_MESSAGE_PROJECTION.reset(token)
