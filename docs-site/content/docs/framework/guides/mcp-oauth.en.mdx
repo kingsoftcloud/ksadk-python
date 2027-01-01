@@ -242,6 +242,10 @@ the run and `request_key` across worker restarts. Without both inputs the ID is 
 Custom IDs accept 1 to 128 ASCII letters, digits and underscores, plus dots, colons and
 hyphens after the first character. Avoid credentials and personal data. Downstream IDs
 appear as `provider_request_id` only after format and sensitive-value checks.
+The SDK replaces request IDs flagged as sensitive with `[REDACTED]` in diagnostics
+and traces and omits them from model errors and public receipts. This preserves
+the original call context, outbound request and dispatch deduplication rules.
+Trusted applications can still read the raw exception's `request_id`. Keep it private.
 
 Correlation stays local by default. With per-call metadata enabled, only the business
 `tools/call` POST receives `X-Request-Id` and the matching
@@ -286,7 +290,7 @@ Check the provider's records before taking further action. Resuming the same run
 with the same `request_key` prevents a second dispatch. A new key starts a separate operation.
 
 For protocol failures, `McpOAuthTools` sends the model only the `error` code by default.
-Binding a correlation ID via `mcp_request_context()` also includes `error_info.request_id`.
+Binding a safe correlation ID via `mcp_request_context()` also includes `error_info.request_id`.
 The application still receives the original tool result. An explicit boolean `false`
 in `structuredContent.success` or `structuredContent.ok` adds a business failure
 diagnostic without changing `isError`, the tool message status or the receipt.

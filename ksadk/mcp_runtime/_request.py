@@ -12,9 +12,9 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from ksadk.common.diagnostics import MCP_FAILURE_NOTE
+from ksadk.common.diagnostics import MCP_FAILURE_NOTE, mcp_public_request_id
 
-from ._diagnostics import protect_inputs, render_event, safe_log, safe_message
+from ._diagnostics import MASK, protect_inputs, render_event, safe_log, safe_message
 from ._errors import _MCPCallError, failure_details
 
 logger = logging.getLogger(__name__)
@@ -37,6 +37,11 @@ def _key_label(request_key):
 def current_mcp_request_id() -> str | None:
     """Return the active MCP correlation ID, if any."""
     return _current.get()
+
+
+def diagnostic_request_id(value: str | None) -> str:
+    """Project IDs for log and trace sinks only. Keep the wire and receipt keys intact."""
+    return mcp_public_request_id(value) or MASK
 
 
 @contextmanager
@@ -88,6 +93,7 @@ def log_provider_request_id(provider, response):
         and _IDENTIFIER.fullmatch(upstream)
         and safe_message(upstream) == upstream
     ):
+        request_id = diagnostic_request_id(request_id)
         safe_log(
             logger,
             logging.INFO,
@@ -123,7 +129,7 @@ class CallLog:
         fields = dict(
             mcp_server=_label(server),
             mcp_tool=_label(tool),
-            mcp_request_id=self.request_id,
+            mcp_request_id=diagnostic_request_id(self.request_id),
             mcp_attempt=self.attempt,
             mcp_error_code=code,
             mcp_http_status=exchange.status,
@@ -257,14 +263,14 @@ def _annotate_failure(error, call, fields):
     try:
         diagnostic = call.diagnostic or {}
         message = diagnostic.get("message") or fields.get("mcp_reason") or "MCP_TOOL_FAILED"
-        info = {"request_id": call.request_id, "message": message}
+        info = {"request_id": fields["mcp_request_id"], "message": message}
         for key in ("http_status", "rpc_code", "reason"):
             if (value := fields.get("mcp_" + key)) is not None:
                 info[key] = value
         error.mcp_diagnostic = info
         if getattr(error, "request_id", None) is None:
             error.request_id = call.request_id
-        error.add_note(f"{MCP_FAILURE_NOTE} RequestId: {call.request_id} | MCP: {message}")
+        error.add_note(f"{MCP_FAILURE_NOTE} RequestId: {fields['mcp_request_id']} | MCP: {message}")
     except Exception:
         # Custom third-party exceptions may reject additional attributes.
         pass
@@ -283,15 +289,16 @@ def logged_call(server, tool, *, request_id=None, request_key=None, arguments=No
     with mcp_request_context(request_id) as rid, ExitStack() as stack:
         stack.enter_context(protect_inputs(arguments, headers))
         call = CallLog(rid)
+        display_id = diagnostic_request_id(rid)
         start = time.monotonic()
         fields = {
-            "mcp_request_id": rid,
+            "mcp_request_id": display_id,
             "mcp_server": _label(server),
             "mcp_tool": _label(tool),
             "mcp_request_key": _key_label(request_key),
         }
         labels = (
-            f"request_id={rid} server={fields['mcp_server']} tool={fields['mcp_tool']} "
+            f"request_id={display_id} server={fields['mcp_server']} tool={fields['mcp_tool']} "
             f"request_key={fields['mcp_request_key']}"
         )
         stack.enter_context(_span(fields, call))
@@ -319,7 +326,7 @@ def logged_call(server, tool, *, request_id=None, request_key=None, arguments=No
                 call.replayed = call.replayed or exc.replayed
                 if exc.request_id != rid:
                     # A replay may have a new ID but belongs to an earlier dispatch.
-                    fields["mcp_original_request_id"] = _label(exc.request_id)
+                    fields["mcp_original_request_id"] = diagnostic_request_id(exc.request_id)
                     labels += f" original_request_id={fields['mcp_original_request_id']}"
                 call.diagnostic = exc.diagnostic or call.diagnostic
                 message = safe_message(str(exc)) if not call.diagnostic else _label(exc.code)
@@ -362,8 +369,10 @@ def logged_call(server, tool, *, request_id=None, request_key=None, arguments=No
                 fields["mcp_http_status"] = call.http_status
             if call.original_request_id and call.original_request_id != rid:
                 if "mcp_original_request_id" not in fields:
-                    fields["mcp_original_request_id"] = call.original_request_id
-                    labels += f" original_request_id={call.original_request_id}"
+                    fields["mcp_original_request_id"] = diagnostic_request_id(
+                        call.original_request_id
+                    )
+                    labels += f" original_request_id={fields['mcp_original_request_id']}"
             if call.attempt:
                 fields["mcp_attempt"] = call.attempt
             if (

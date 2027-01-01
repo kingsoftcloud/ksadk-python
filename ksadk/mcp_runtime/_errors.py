@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+from ksadk.common.diagnostics import mcp_public_request_id
+
 from ._diagnostics import Redactor, compact, unavailable
 
 
@@ -136,13 +138,13 @@ class _MCPCallError(RuntimeError):
             message += f" | {self.phase or 'mcp'}: {self.reason or 'UNKNOWN'}"
             if self.http_status is not None:
                 message += f" (HTTP {self.http_status})"
-        if self.request_id:
-            message += f" | RequestId: {self.request_id}"
+        if public_id := mcp_public_request_id(self.request_id):
+            message += f" | RequestId: {public_id}"
         return message
 
     def public_error(self, *, include_request_id=False):
         """Model-facing protocol failure. Keep provider detail on the exception."""
         result = {"error": self.code}
-        if include_request_id and self.request_id:
-            result["error_info"] = {"request_id": self.request_id}
+        if include_request_id and (public_id := mcp_public_request_id(self.request_id)):
+            result["error_info"] = {"request_id": public_id}
         return result

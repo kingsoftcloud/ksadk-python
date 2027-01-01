@@ -438,3 +438,58 @@ async def test_model_gets_only_stable_error_and_opted_in_id(monkeypatch, request
         expected["error_info"] = {"request_id": request_id}
     assert reply.status == "error" and json.loads(reply.content) == expected
     assert exc.rpc_code == -32603 and exc.http_status == 503
+
+
+@pytest.mark.parametrize("in_replay", [False, True])
+def test_private_request_id_stays_on_wire_not_logs_or_trace(in_replay, monkeypatch, caplog):
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from ksadk.mcp_runtime._request import log_provider_request_id, logged_call
+    from ksadk.tracing import setup
+
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(setup, "get_tracer", provider.get_tracer)
+    caplog.set_level(logging.INFO, "ksadk.mcp_runtime")
+    private = "test-13900000000"
+    active = "safe-repeat" if in_replay else private
+    with pytest.raises(MCPToolOutcomeUnknown) as caught:
+        with logged_call("sample", "Read", request_id=active) as call:
+            assert current_mcp_request_id() == call.request_id == active
+            log_provider_request_id(
+                "mcp", httpx.Response(200, headers={"X-Ksc-Request-Id": "upstream"})
+            )
+            raise MCPToolOutcomeUnknown(
+                "MCP_TOOL_OUTCOME_UNKNOWN",
+                request_id=private,
+                diagnostic={"source": "rpc", "message": "fixture"},
+            )
+    assert caught.value.request_id == private
+    assert current_mcp_request_id() is None
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["mcp.status"] == "failed"
+    if in_replay:
+        assert span.attributes["mcp.request_id"] == active
+    else:
+        assert "langfuse.observation.output" in span.attributes
+    assert private not in repr(dict(span.attributes))
+    assert private not in repr([vars(r) for r in caplog.records])
+    assert private not in str(caught.value)
+    provider.shutdown()
+
+
+def test_private_id_not_copied_to_exception_diagnostics_or_model():
+    from ksadk.mcp_runtime._request import logged_call
+
+    private = "test-13900000000"
+    with pytest.raises(ValueError) as caught:
+        with logged_call("sample", "Read", request_id=private):
+            raise ValueError("invalid")
+    assert private not in repr(caught.value.mcp_diagnostic)
+    assert private not in repr(caught.value.__notes__)
+    failure = BrokerError("FAILED", request_id=private)
+    assert failure.public_error(include_request_id=True) == {"error": "FAILED"}
+    assert failure.request_id == private

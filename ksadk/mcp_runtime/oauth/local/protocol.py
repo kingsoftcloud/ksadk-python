@@ -14,7 +14,7 @@ import httpx
 
 from ..._diagnostics import safe_log
 from .._extensions import oauth_error
-from ..._request import current_mcp_request_id
+from ..._request import current_mcp_request_id, diagnostic_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -487,7 +487,7 @@ class OAuthProtocol:
                 "OAuth phase=%s http_status=%s request_id=%s response=[REDACTED]",
                 phase,
                 response.status_code,
-                current_mcp_request_id() or "-",
+                diagnostic_request_id(current_mcp_request_id()),
             )
             raise OAuthError(
                 "TOKEN_EXCHANGE_FAILED",

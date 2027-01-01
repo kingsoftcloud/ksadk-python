@@ -224,6 +224,9 @@ Responses 的 `response.failed.error.code` 均为 `MCP_TOOL_OUTCOME_UNKNOWN`。
 显式编号限 1 到 128 个 ASCII 字符，首字符是字母、数字或下划线，后续还允许点、冒号和连字符。
 不要使用令牌、用户标识或会话内容。只有通过格式和敏感信息检查的下游编号才会记为
 `provider_request_id`。
+SDK 会将识别出含敏感信息的请求编号在诊断日志和追踪中替换为 `[REDACTED]`，
+并从模型错误消息和公开回执中省略。原始调用上下文、下游请求和派发去重规则保持不变。
+可信应用仍可读取原始异常的 `request_id`，请勿将它直接提供给用户。
 
 默认仅在应用内部关联。开启下方的单次请求功能后，SDK 仅为业务 `tools/call` POST 加入
 `X-Request-Id` 和同值的 `params._meta["com.ksyun.ksadk/requestId"]`。
@@ -261,7 +264,7 @@ SDK 会保留派发记录并报告 `MCP_TOOL_OUTCOME_UNKNOWN`。请先到下游�
 使用同一运行和 `request_key` 恢复不会再次派发，换一个键会被视为另一笔操作。
 
 `McpOAuthTools` 将协议失败交给模型时，默认只提供 `error` 错误码。
-通过 `mcp_request_context()` 显式绑定编号后，模型还可读取 `error_info.request_id`。
+通过 `mcp_request_context()` 显式绑定安全编号后，模型还可读取 `error_info.request_id`。
 工具返回的业务结果仍按原样交给应用。若 `structuredContent.success` 或
 `structuredContent.ok` 明确为布尔值 `false`，SDK 会记录业务失败诊断，保持
 `isError`、工具消息状态和回执不变。仅在缺少正文说明时，才从 `_meta.error.message`

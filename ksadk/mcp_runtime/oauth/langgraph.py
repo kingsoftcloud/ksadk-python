@@ -18,6 +18,7 @@ from .._metadata import check_headers, outbound, preflight
 from .._request import (
     capture_receipt,
     current_mcp_request_id,
+    diagnostic_request_id,
     logged_call,
 )
 from .._wire import Exchange, invoke_tool, session_exchange
@@ -401,7 +402,7 @@ async def _tool_session(config_id, request_key, credential):
                     logger,
                     logging.WARNING,
                     "MCP phase=teardown request_id=%s",
-                    current_mcp_request_id(),
+                    diagnostic_request_id(current_mcp_request_id()),
                 )
                 return
             while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
@@ -590,7 +591,7 @@ async def _call_mcp_tool(
                             "OAuth MCP dispatch failed phase=%s rpc=%s request_id=%s",
                             phase,
                             code if type(code) is int and -32768 <= code <= -32000 else "unknown",
-                            current_mcp_request_id(),
+                            diagnostic_request_id(current_mcp_request_id()),
                         )
                         raise
         except MCPToolOutcomeUnknown:
@@ -631,7 +632,7 @@ async def _call_mcp_tool(
                             logger,
                             logging.WARNING,
                             "MCP error summary unavailable request_id=%s error=%s",
-                            failure.request_id,
+                            diagnostic_request_id(failure.request_id),
                             type(storage_error).__name__,
                         )
                 if seen:

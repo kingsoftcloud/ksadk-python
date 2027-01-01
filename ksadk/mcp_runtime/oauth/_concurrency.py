@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 
 from .._diagnostics import safe_log
-from .._request import current_mcp_request_id
+from .._request import current_mcp_request_id, diagnostic_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ def timed(phase):
             "OAuth MCP phase=%s elapsed_ms=%.1f request_id=%s",
             phase,
             elapsed,
-            current_mcp_request_id() or "-",
+            diagnostic_request_id(current_mcp_request_id()),
         )
 
 
