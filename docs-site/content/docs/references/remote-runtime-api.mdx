@@ -686,11 +686,17 @@ data: [DONE]
 | `Total` | 全部过滤条件生效后、应用 `Offset` / `Limit` 前的事件总数 |
 | `Offset` | 当前偏移（缺省回填 `0`） |
 | `Limit` | 请求页大小（未传时为缺省值 `10`） |
-| `AfterSeqId` / `BeforeSeqId` | 请求中的 seq 游标原样回填；二者语义相反，不应混用 |
+| `AfterSeqId` / `BeforeSeqId` | 回显请求的序号下界和上界，均不含边界值 |
 
 过滤数组内部为 OR，两个过滤字段之间及与 seq 游标条件之间为 AND；空数组表示不启用对应过滤。
 响应回显规范化后的标量 `SessionId`、`CheckpointIds` 和 `EventTypes`。过滤和 `Total` 计算先于
-最新窗口分页，返回页仍按时间正序排列。
+最新窗口分页。事件时间和写入顺序可能不同。一次读取要始终使用同一种分页方式。
+
+- 使用 `Offset` 时，按本页实际返回的事件数推进偏移量。为恢复工具调用单独补读的事件不计入偏移量。
+- 按序号正向读取单个 Runtime 会话时，设置 `EventOrder="session_seq"`、`AfterSeqId=0`，省略 `Offset`。下一页将返回的 `NextCursor` 传给 `AfterSeqId`。
+- 从 Runtime 快照向前翻页时，先用 `BeforeSeqId=SnapshotSeqId+1` 按序号读取首屏，再将每个序号页最小的 `SeqId` 传给下一页的 `BeforeSeqId`。按时间读取的页可能缺少中间序号，不能用其最小序号推算续页位置。
+
+后续请求保持相同的过滤条件，并原样携带已返回的 `HistoryEpoch`、`SnapshotSeqId` 和 `CursorSource`。当 `HasMore` 为假时停止。快照变化时重新开始读取。旧接口若只支持偏移量，全程使用偏移量。
 
 </Tab>
 </Tabs>
